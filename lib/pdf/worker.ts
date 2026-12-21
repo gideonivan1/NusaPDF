@@ -6,6 +6,7 @@ import {
   PDFName,
   PDFRawStream,
   PDFNumber,
+  type PDFPage,
   type PDFRef,
 } from 'pdf-lib';
 
@@ -86,6 +87,12 @@ async function loadDocument(buffer: ArrayBuffer): Promise<PDFDocument> {
   }
 }
 
+/** Turns a page further, preserving its own rotation instead of overwriting it. */
+function rotateBy(page: PDFPage, extra: Rotation): void {
+  if (extra === 0) return;
+  page.setRotation(degrees((page.getRotation().angle + extra) % 360));
+}
+
 /* ==========================================================================
    Merge
    ========================================================================== */
@@ -100,12 +107,7 @@ async function merge(inputs: MergeInput[], onProgress?: ProgressFn): Promise<Uin
     const copied = await out.copyPages(source, input.pageIndices);
 
     copied.forEach((page, i) => {
-      const extra = input.rotations?.[i] ?? 0;
-      if (extra !== 0) {
-        // Preserve the page's own rotation instead of overwriting it.
-        const current = page.getRotation().angle;
-        page.setRotation(degrees((current + extra) % 360));
-      }
+      rotateBy(page, input.rotations?.[i] ?? 0);
       out.addPage(page);
       onProgress?.(++done, totalPages);
     });
@@ -126,6 +128,8 @@ async function split(
   buffer: ArrayBuffer,
   groups: number[][],
   baseName: string,
+  /** Extra rotation for every page of the source, indexed by page. */
+  rotations?: Rotation[],
   onProgress?: ProgressFn,
 ): Promise<SplitOutput[]> {
   const source = await loadDocument(buffer);
@@ -137,7 +141,10 @@ async function split(
 
     const out = await PDFDocument.create();
     const copied = await out.copyPages(source, pageIndices);
-    copied.forEach((page) => out.addPage(page));
+    copied.forEach((page, i) => {
+      rotateBy(page, rotations?.[pageIndices[i]] ?? 0);
+      out.addPage(page);
+    });
     out.setProducer('NusaPDF');
 
     // Name by the pages it actually contains — far easier to identify later

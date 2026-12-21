@@ -52,6 +52,7 @@ export function PdfToJpgTool() {
           format,
           scale,
           quality: 0.9,
+          rotations: selected.map((page) => page.rotation),
           signal,
           onProgress: (done, total) =>
             report(done, total, `Merender halaman ${done} dari ${total}…`),

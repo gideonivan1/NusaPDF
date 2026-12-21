@@ -202,6 +202,20 @@ console.log('\nmerge');
 
 /* --------------------------------------------------------------------- split */
 console.log('\nsplit');
+
+{
+  // Page 2 already carries its own 90°, so the extra turn must add to it.
+  const source = await PDFDocument.load(await makeFixture('R', 3));
+  source.getPage(1).setRotation({ type: 'degrees', angle: 90 });
+  const buffer = (await source.save()).buffer;
+  const outputs = await split(buffer, [[0], [1, 2]], 'putar', [270, 90, 0]);
+  const angles = [];
+  for (const output of outputs) {
+    const doc = await PDFDocument.load(output.bytes);
+    angles.push(doc.getPages().map((page) => page.getRotation().angle));
+  }
+  check('rotasi mengikuti halamannya dan menambah rotasi asli', angles, [[270], [180, 0]]);
+}
 {
   const a = await makeFixture('A', 5);
   const outputs = await split(a, [[0], [2], [4]], 'dokumen');

@@ -199,6 +199,8 @@ export interface PdfToImageOptions {
   /** 1 = 72dpi baseline. 2 ≈ 144dpi, the default for readable exports. */
   scale: number;
   quality: number;
+  /** Extra rotation per page, parallel to `pageNumbers`. */
+  rotations?: number[];
   signal?: AbortSignal;
   onProgress?: (done: number, total: number) => void;
 }
@@ -220,7 +222,11 @@ export async function pagesToImages(
     options.signal?.throwIfAborted();
 
     const page = await doc.getPage(pageNumber);
-    const viewport = page.getViewport({ scale: options.scale });
+    const viewport = page.getViewport({
+      scale: options.scale,
+      // pdf.js replaces the page's own rotation with this value, so add to it.
+      rotation: (page.rotate + (options.rotations?.[index] ?? 0)) % 360,
+    });
 
     const canvas = document.createElement('canvas');
     canvas.width = Math.floor(viewport.width * dpr);

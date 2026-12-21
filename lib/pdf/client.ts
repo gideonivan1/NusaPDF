@@ -91,6 +91,7 @@ export async function splitPdf(
   buffer: ArrayBuffer,
   groups: number[][],
   baseName: string,
+  rotations?: Rotation[],
   onProgress?: ProgressCallback,
 ): Promise<SplitOutput[]> {
   try {
@@ -98,6 +99,7 @@ export async function splitPdf(
       Comlink.transfer(buffer, [buffer]),
       groups,
       baseName,
+      rotations,
       onProgress ? Comlink.proxy(onProgress) : undefined,
     );
   } catch (error) {

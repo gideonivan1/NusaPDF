@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
 import { NusaError } from '@/lib/errors';
 import { useDocumentLoader } from '@/lib/hooks/useDocumentLoader';
 import { useFileIntake } from '@/lib/hooks/useFileIntake';
@@ -43,7 +43,6 @@ const MODES: { value: SplitMode; label: string; hint: string }[] = [
 
 export function SplitTool() {
   const files = useQueue((s) => s.files);
-  const setPageRange = useQueue((s) => s.setPageRange);
   const { onFiles, rejections, dismissRejections } = useFileIntake(tool);
   const { state, run, cancel, reset } = useToolRun();
 
@@ -59,11 +58,10 @@ export function SplitTool() {
   const parsedRanges = file ? parseRangeGroups(rangeText, pageCount) : null;
   const rangeInvalid = mode === 'ranges' && rangeText.trim().length > 0 && !parsedRanges;
 
-  // Reflect the typed ranges in the preview so the two never disagree.
-  useEffect(() => {
-    if (mode !== 'ranges' || !file || !parsedRanges) return;
-    setPageRange(file.localId, parsedRanges.flat().map((index) => index + 1));
-  }, [mode, file, parsedRanges, setPageRange]);
+  // In range mode the typed text is the only source of truth, so the preview is
+  // derived from it rather than copied into the store. Copying it back from an
+  // effect re-triggers that effect, and floods the undo history.
+  const rangeSelection = mode === 'ranges' ? new Set(parsedRanges?.flat()) : undefined;
 
   const selected = file?.pages.filter((p) => p.selected) ?? [];
 
@@ -88,8 +86,12 @@ export function SplitTool() {
       const buffer = await file.file.arrayBuffer();
       const baseName = stripExtension(file.file.name);
 
-      const outputs = await splitPdf(buffer, groups, baseName, (done, total) =>
-        report(done, total, 'Memisahkan halaman…'),
+      const outputs = await splitPdf(
+        buffer,
+        groups,
+        baseName,
+        file.pages.map((page) => page.rotation),
+        (done, total) => report(done, total, 'Memisahkan halaman…'),
       );
 
       return {
@@ -185,7 +187,11 @@ export function SplitTool() {
 
       {file && (
         <div className="mt-10">
-          <PagePreviewGrid file={file} selectable={mode !== 'every-page'} />
+          <PagePreviewGrid
+            file={file}
+            selectable={mode !== 'every-page'}
+            fixedSelection={rangeSelection}
+          />
         </div>
       )}
     </ToolShell>

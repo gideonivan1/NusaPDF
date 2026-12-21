@@ -60,7 +60,6 @@ interface QueueState {
 
   togglePage: (localId: string, pageIndex: number) => void;
   setAllPages: (localId: string, selected: boolean) => void;
-  setPageRange: (localId: string, pageNumbers: number[]) => void;
   rotatePage: (localId: string, pageIndex: number) => void;
 
   undo: () => void;
@@ -260,15 +259,6 @@ export const useQueue = create<QueueState>((set, get) => {
             ? { ...f, pages: f.pages.map((p) => ({ ...p, selected })) }
             : f,
         ),
-      ),
-
-    setPageRange: (localId, pageNumbers) =>
-      commit((files) =>
-        files.map((f) => {
-          if (f.localId !== localId) return f;
-          const wanted = new Set(pageNumbers.map((n) => n - 1));
-          return { ...f, pages: f.pages.map((p) => ({ ...p, selected: wanted.has(p.index) })) };
-        }),
       ),
 
     rotatePage: (localId, pageIndex) =>

@@ -11,11 +11,22 @@ interface Props {
   /** Split needs per-page selection; compress does not. */
   selectable?: boolean;
   rotatable?: boolean;
+  /**
+   * 0-indexed pages to show as selected in place of the store's selection. The
+   * tiles then only display it: whatever produced the set is what edits it.
+   */
+  fixedSelection?: ReadonlySet<number>;
 }
 
-export function PagePreviewGrid({ file, selectable = true, rotatable = true }: Props) {
+export function PagePreviewGrid({
+  file,
+  selectable = true,
+  rotatable = true,
+  fixedSelection,
+}: Props) {
   const setAllPages = useQueue((s) => s.setAllPages);
-  const selected = file.pages.filter((p) => p.selected).length;
+  const isSelected = (page: PageState) => fixedSelection?.has(page.index) ?? page.selected;
+  const selected = file.pages.filter(isSelected).length;
   const allSelected = selected === file.pages.length;
 
   if (file.pages.length === 0) return null;
@@ -34,7 +45,7 @@ export function PagePreviewGrid({ file, selectable = true, rotatable = true }: P
           )}
         </p>
 
-        {selectable && (
+        {selectable && !fixedSelection && (
           <button
             type="button"
             onClick={() => setAllPages(file.localId, !allSelected)}
@@ -54,8 +65,10 @@ export function PagePreviewGrid({ file, selectable = true, rotatable = true }: P
             <PageThumbnail
               localId={file.localId}
               page={page}
+              selected={isSelected(page)}
               total={file.pages.length}
               selectable={selectable}
+              readOnly={Boolean(fixedSelection)}
               rotatable={rotatable}
             />
           </li>
@@ -68,14 +81,18 @@ export function PagePreviewGrid({ file, selectable = true, rotatable = true }: P
 function PageThumbnail({
   localId,
   page,
+  selected,
   total,
   selectable,
+  readOnly,
   rotatable,
 }: {
   localId: string;
   page: PageState;
+  selected: boolean;
   total: number;
   selectable: boolean;
+  readOnly: boolean;
   rotatable: boolean;
 }) {
   const setThumbnail = useQueue((s) => s.setThumbnail);
@@ -142,7 +159,12 @@ function PageThumbnail({
         {...(selectable
           ? {
               role: 'checkbox' as const,
-              'aria-checked': page.selected,
+              'aria-checked': selected,
+              'aria-disabled': readOnly || undefined,
+            }
+          : {})}
+        {...(selectable && !readOnly
+          ? {
               tabIndex: 0,
               onClick: () => togglePage(localId, page.index),
               onKeyDown: (event: React.KeyboardEvent) => {
@@ -153,14 +175,14 @@ function PageThumbnail({
               },
             }
           : {})}
-        aria-label={selectable ? `${label}${page.selected ? ', terpilih' : ''}` : undefined}
+        aria-label={selectable ? `${label}${selected ? ', terpilih' : ''}` : undefined}
         className={cn(
           'relative flex aspect-[3/4] items-center justify-center overflow-hidden rounded-micro border-2 bg-white transition-all',
-          selectable && 'cursor-pointer',
-          page.selected && selectable
+          selectable && !readOnly && 'cursor-pointer',
+          selected && selectable
             ? 'border-ink shadow-nav'
             : 'border-dust/60 group-hover:border-slate',
-          selectable && !page.selected && 'opacity-55',
+          selectable && !selected && 'opacity-55',
         )}
       >
         {page.thumbnailUrl ? (
@@ -181,10 +203,10 @@ function PageThumbnail({
             aria-hidden
             className={cn(
               'absolute top-2 left-2 grid size-6 place-items-center rounded-full border-2 transition-colors',
-              page.selected ? 'border-ink bg-ink text-canvas' : 'border-dust bg-white/90',
+              selected ? 'border-ink bg-ink text-canvas' : 'border-dust bg-white/90',
             )}
           >
-            {page.selected && <Check className="size-3.5" strokeWidth={3} />}
+            {selected && <Check className="size-3.5" strokeWidth={3} />}
           </span>
         )}
 
