@@ -1,6 +1,7 @@
 import type { Metadata } from 'next';
 import Link from 'next/link';
 import { Callout, ContentPage } from '@/components/content/ContentPage';
+import { REPO_URL } from '@/lib/site';
 
 export const metadata: Metadata = {
   title: 'Cara kerja privasi kami',
@@ -91,6 +92,13 @@ export default function PrivasiPage() {
           Merge atau Compress. Anda akan melihat tidak ada permintaan yang memuat isi
           berkas. Ini klaim yang bisa Anda uji sendiri dalam waktu kurang dari satu menit —
           dan begitulah seharusnya sebuah klaim privasi disampaikan.
+        </p>
+        <p className="mt-3">
+          Ingin memeriksa lebih dalam? Seluruh kode NusaPDF terbuka dan dapat dibaca di{' '}
+          <a href={REPO_URL} target="_blank" rel="noopener noreferrer">
+            GitHub<span className="sr-only"> (membuka tab baru)</span>
+          </a>
+          .
         </p>
       </Callout>
 

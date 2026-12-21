@@ -1,5 +1,6 @@
 import Link from 'next/link';
-import { ChevronDown, HelpCircle, LifeBuoy, MapPin, ShieldCheck } from 'lucide-react';
+import { ArrowUpRight, ChevronDown, HelpCircle, LifeBuoy, MapPin, ShieldCheck } from 'lucide-react';
+import { REPO_URL } from '@/lib/site';
 import { TOOLS } from '@/lib/tools';
 
 const HELP_LINKS = [
@@ -68,9 +69,20 @@ export function Footer() {
             </button>
           </div>
 
-          <p className="mt-8 flex items-center gap-2 text-[14px] text-white/70">
+          <p className="mt-8 flex flex-wrap items-center gap-x-2 gap-y-1 text-[14px] text-white/70">
             <span aria-hidden className="size-[5px] rounded-full bg-signal-light" />
             Dibuat oleh Gideon Ivan
+            <span aria-hidden>·</span>
+            <a
+              href={REPO_URL}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex items-center gap-1 rounded-micro text-white/85 underline underline-offset-4 transition-colors hover:text-white"
+            >
+              Kode sumber di GitHub
+              <ArrowUpRight aria-hidden className="size-4" />
+              <span className="sr-only">(membuka tab baru)</span>
+            </a>
           </p>
         </div>
       </div>
