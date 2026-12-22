@@ -55,9 +55,9 @@ const TARGETS: Record<
     mime: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
     runLabel: 'Ubah jadi Excel',
     expectation:
-      'Posisi teks di tiap halaman dianalisis untuk menebak batas kolom, lalu dituang jadi satu lembar per halaman. Pada hasil pindai, tabel bergaris mengikuti garisnya, termasuk sel gabungan.',
+      'Setiap halaman menjadi satu lembar. Tabel bergaris mengikuti garisnya, termasuk sel gabungan; pada tabel tanpa garis, batas kolom ditebak dari posisi teksnya.',
     caveat:
-      'Paling akurat untuk tabel yang kolomnya rapi sejajar. Halaman berisi paragraf biasa akan jatuh menjadi satu kolom. Pada hasil pindai, logo, cap, dan tulisan yang tertimpa cap tidak ikut, dan bacaannya bisa keliru: cocokkan angka sebelum dipakai.',
+      'Paling akurat untuk tabel bergaris, atau yang kolomnya rapi sejajar. Halaman berisi paragraf biasa akan jatuh menjadi satu kolom. Pada hasil pindai, logo, cap, dan tulisan yang tertimpa cap tidak ikut, dan bacaannya bisa keliru: cocokkan angka sebelum dipakai.',
   },
 };
 

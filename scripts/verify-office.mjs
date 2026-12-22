@@ -451,6 +451,118 @@ console.log('\npdf-writer — gambar');
   checkThat('data URI rusak tidak menggagalkan konversi', doc.getPageCount() === 1);
 }
 
+/* =========================================================== PDF -> Excel */
+console.log('\nPDF -> Excel — tabel bergaris');
+{
+  const pdfjs = await import('pdfjs-dist/legacy/build/pdf.mjs');
+  const { StandardFonts } = await import('pdf-lib');
+  const { readPageContent } = await import('../lib/pdf/page-content.ts');
+  const { readRuledTables } = await import('../lib/office/pdf-to-docx/layout.ts');
+  const { layOutSheet } = await import('../lib/office/sheet-layout.ts');
+  const H = 842;
+  const HALF = 0.25;
+
+  /** Draws a page, then lays it out the way PDF to Excel does. */
+  const sheetOf = async (paint) => {
+    const pdf = await PDFDocument.create();
+    const font = await pdf.embedFont(StandardFonts.Helvetica);
+    const page = pdf.addPage([595, H]);
+    const bar = (x0, y0, x1, y1) => page.drawRectangle({ x: x0, y: H - y1, width: x1 - x0, height: y1 - y0 });
+    paint({
+      text: (text, x, y) => page.drawText(text, { x, y: H - y, size: 10, font }),
+      centered: (text, x0, x1, y) => page.drawText(text, { x: (x0 + x1 - font.widthOfTextAtSize(text, 10)) / 2, y: H - y, size: 10, font }),
+      across: (y, x0, x1) => bar(x0, y - HALF, x1, y + HALF),
+      down: (x, y0, y1) => bar(x - HALF, y0, x + HALF, y1),
+    });
+    const { promise } = pdfjs.getDocument({ data: await pdf.save(), verbosity: 0 });
+    const ruled = readRuledTables(await readPageContent(await (await promise).getPage(1), pdfjs.OPS));
+    return ruled && layOutSheet(ruled.lines, ruled.tables);
+  };
+  const texts = (sheet) => sheet?.rows.map((row) => row.map((cell) => cell.text));
+
+  const merged = await sheetOf(({ text, centered, across, down }) => {
+    text('Rekapitulasi anggaran', 72, 80);
+    for (const y of [100, 140, 180, 200]) across(y, 72, 500);
+    across(120, 220, 400);
+    for (const x of [72, 220, 400, 500]) down(x, 100, 200);
+    down(310, 120, 200);
+    centered('Uraian', 72, 220, 124);
+    centered('Pagu dan realisasi', 220, 400, 114);
+    centered('Pagu', 220, 310, 134);
+    centered('Realisasi', 310, 400, 134);
+    centered('Persen', 400, 500, 124);
+    text('Pembangunan sistem', 76, 154);
+    text('penyediaan air minum', 76, 168);
+    text('1.250.000', 255, 154);
+    text('940.500', 355, 154);
+    text('75,24%', 440, 154);
+    text('Persampahan', 76, 194);
+    text('2.400', 270, 194);
+    text('77,08%', 440, 194);
+    text('Sumber: laporan bulanan', 72, 230);
+  });
+  check('judul rata tengah dan teks terbungkus masuk ke selnya', texts(merged), [
+    ['Rekapitulasi anggaran'],
+    [],
+    ['Uraian', 'Pagu dan realisasi', '', 'Persen'],
+    ['', 'Pagu', 'Realisasi', ''],
+    ['Pembangunan sistem penyediaan air minum', '1.250.000', '940.500', '75,24%'],
+    ['Persampahan', '2.400', '', '77,08%'],
+    [],
+    ['Sumber: laporan bulanan'],
+  ]);
+  check('sel gabungan ikut digabung', merged?.merges, [
+    { row: 2, column: 0, rowSpan: 2, columnSpan: 1 },
+    { row: 2, column: 1, rowSpan: 1, columnSpan: 2 },
+    { row: 2, column: 3, rowSpan: 2, columnSpan: 1 },
+  ]);
+
+  // A common style: the heading is boxed, the body has upright rules only.
+  const upright = await sheetOf(({ text, across, down }) => {
+    for (const y of [100, 120, 190]) across(y, 72, 500);
+    for (const x of [72, 220, 360, 500]) down(x, 100, 190);
+    ['Nama', 'NIP', 'Honor'].forEach((heading, k) => text(heading, [76, 224, 364][k], 114));
+    [['Budi Santoso', '197001011995031001', '1.500.000'], ['Siti Rahayu', '198203042006042003', '2.750.000'], ['Andi Wijaya', '', '950.000']].forEach((row, i) =>
+      row.forEach((value, k) => value && text(value, [76, 224, 364][k], 136 + i * 18)),
+    );
+  });
+  check('badan tabel tanpa garis mendatar dipecah per baris', texts(upright), [
+    ['Nama', 'NIP', 'Honor'],
+    ['Budi Santoso', '197001011995031001', '1.500.000'],
+    ['Siti Rahayu', '198203042006042003', '2.750.000'],
+    ['Andi Wijaya', '', '950.000'],
+  ]);
+
+  // The last row has no upright rules, though its text keeps to the columns.
+  const open = await sheetOf(({ text, across, down }) => {
+    for (const y of [100, 120, 140]) across(y, 72, 500);
+    for (const x of [72, 500]) down(x, 100, 140);
+    for (const x of [220, 360]) down(x, 100, 120);
+    ['Bidang', 'Target', 'Capaian'].forEach((heading, k) => text(heading, [76, 224, 364][k], 114));
+    ['Air minum', '80%', '75%'].forEach((value, k) => text(value, [76, 224, 364][k], 134));
+  });
+  check('garis tegak yang hilang tidak menyatukan kolom', [texts(open), open?.merges], [
+    [['Bidang', 'Target', 'Capaian'], ['Air minum', '80%', '75%']],
+    [],
+  ]);
+
+  // Word draws a border piece by piece around the margins of a cell.
+  const pieces = await sheetOf(({ text, across, down }) => {
+    for (const y of [100, 120, 140]) across(y, 72, 400);
+    for (const x of [72, 220, 400]) for (const y of [100, 120]) {
+      down(x, y + 0.3, y + 2.5);
+      down(x, y + 2.5, y + 19.7);
+    }
+    text('Kode', 76, 114);
+    text('0123', 224, 114);
+    text('Kelas', 76, 134);
+    text('7', 224, 134);
+  });
+  check('garis tepi yang terputus-putus tetap satu tabel', texts(pieces), [['Kode', '0123'], ['Kelas', '7']]);
+
+  check('halaman tanpa tabel bergaris dibiarkan ke cara lama', await sheetOf(({ text, across }) => { text('Paragraf biasa', 72, 100); across(110, 72, 200); }), null);
+}
+
 /* ============================================================ PDF -> Word */
 console.log('\nPDF -> Word — rekonstruksi tata letak');
 {

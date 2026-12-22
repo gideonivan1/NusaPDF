@@ -113,11 +113,11 @@ export default function BantuanPage() {
           atau diedit.
         </li>
         <li>
-          <strong>PDF to Excel</strong> menganalisis posisi teks untuk menebak batas kolom,
-          lalu menuangkannya ke satu lembar per halaman. Paling akurat pada tabel yang
-          kolomnya rapi sejajar; halaman berisi paragraf biasa akan jatuh menjadi satu
-          kolom. Halaman hasil pindai dibaca dengan OCR dan tabelnya mengikuti garis
-          aslinya; sel yang meragukan diberi warna kuning supaya mudah diperiksa.
+          <strong>PDF to Excel</strong> menuangkan tiap halaman ke satu lembar. Tabel
+          bergaris mengikuti garis aslinya, termasuk sel gabungan; pada tabel tanpa garis,
+          batas kolom ditebak dari posisi teksnya. Halaman berisi paragraf biasa akan jatuh
+          menjadi satu kolom. Halaman hasil pindai dibaca dengan OCR; sel yang meragukan
+          diberi warna kuning supaya mudah diperiksa.
         </li>
       </ul>
 

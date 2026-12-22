@@ -132,9 +132,11 @@ Mesin dan modelnya disalin ke `public/tesseract/` saat build, sehingga tidak ada
 
 Akurasinya terbatas. Pada satu halaman tabel nyata (224 sel, huruf kecil), 81% sel terbaca tepat; 42 dari 43 sel yang salah termasuk yang ditandai meragukan. Angka romawi seperti "III/a" paling sering salah. Tulisan tangan belum didukung.
 
-### Hasil pindai → Excel
+### PDF → Excel
 
-**`lib/ocr/scan-sheet.ts`** memakai hasil ukur yang sama dengan PDF → Word. Tabel bergaris dituang sel demi sel beserta sel gabungannya; teks berkolom tanpa garis dipisah di celah putih yang menurun sepanjang barisnya; sisanya satu baris cetak per baris lembar kerja. Sel yang bacaannya meragukan, atau yang bertinta tetapi tidak terbaca, diberi warna kuning.
+**`lib/office/sheet-layout.ts`** menyusun lembar kerja dari baris cetak dan tabel bergaris. Tabel dituang sel demi sel beserta sel gabungannya; teks berkolom tanpa garis dipisah di celah putih yang menurun sepanjang barisnya; sisanya satu baris cetak per baris lembar kerja. Bila badan tabel hanya bergaris tegak, barisnya dikenali dari kolom angka, karena angka tidak pernah terbungkus ke baris berikutnya.
+
+Masukannya datang dari dua arah. Pada PDF digital, `readRuledTables` di `pdf-to-docx/layout.ts` memakai pengenal garis yang sama dengan PDF → Word; halaman tanpa tabel bergaris tetap memakai tebakan kolom di `extractTable`. Pada hasil pindai, **`lib/ocr/scan-sheet.ts`** memakai hasil ukur OCR, dan sel yang bacaannya meragukan, atau yang bertinta tetapi tidak terbaca, diberi warna kuning.
 
 **`lib/office/numbers.ts`** memutuskan mana yang angka, juga untuk PDF digital. "1.250" berarti seribu dua ratus lima puluh, kecuali angka lain di lembar itu jelas memakai titik desimal. NIP, nomor rekening, dan kode berawalan nol tetap teks, karena Excel hanya menyimpan 15 digit dan membuang nol di depan.
 

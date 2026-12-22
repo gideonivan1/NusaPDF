@@ -11,6 +11,9 @@ import {
   type Block,
 } from './pdf-writer';
 import { buildScanSheet } from '@/lib/ocr/scan-sheet';
+import { readPageContent } from '@/lib/pdf/page-content';
+import { readRuledTables } from './pdf-to-docx/layout';
+import { layOutSheet } from './sheet-layout';
 import { readWorkbook, writeWorkbook, type SheetDraft } from './xlsx';
 
 /**
@@ -292,6 +295,7 @@ export async function pdfToExcel(
     signal,
     onProgress: (done, label) => onProgress?.(done * SCAN_SHARE, 1, label),
   });
+  const { doc, OPS } = await getLoadedDocument(docId);
   const read = new Map(scans.map((scan) => [scan.pageNumber, scan]));
   const base = scans.length > 0 ? SCAN_SHARE : 0;
   const sheets: SheetDraft[] = [];
@@ -307,6 +311,13 @@ export async function pdfToExcel(
         name: `Halaman ${pageNumber}`,
         ...(sheet.rows.length > 0 ? sheet : { rows: [['(halaman tanpa teks)']] }),
       });
+      continue;
+    }
+
+    const ruled = readRuledTables(await readPageContent(await doc.getPage(pageNumber), OPS));
+    if (ruled) {
+      sheets.push({ name: `Halaman ${pageNumber}`, ...layOutSheet(ruled.lines, ruled.tables) });
+      await new Promise((resolve) => setTimeout(resolve, 0));
       continue;
     }
 

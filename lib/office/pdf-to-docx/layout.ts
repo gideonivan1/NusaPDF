@@ -26,6 +26,7 @@
  * the same geometry the browser sees.
  */
 
+import type { PrintedLine, RuledTable } from '@/lib/office/sheet-layout';
 import { intersect, type PageContent, type Rect, type Shape, type TextRun } from '@/lib/pdf/page-content';
 import type {
   Block,
@@ -536,10 +537,14 @@ function toRuleSegments(shape: Shape): RuleSegment[] {
   const base = { color: shape.color, shape };
 
   if (shape.paint === 'fill') {
-    if (h <= 3 && w >= Math.max(3, h * 2)) {
+    // Word draws the border beside a cell's top and bottom margin separately, so
+    // a stub of two points can be what holds a table together.
+    const isRule = (length: number, thickness: number) =>
+      thickness <= 3 && ((length >= 3 && length >= thickness * 2) || (length >= 1 && length >= thickness * 3));
+    if (isRule(w, h)) {
       return [{ ...base, orientation: 'h', position: (r.y0 + r.y1) / 2, start: r.x0, end: r.x1, thickness: h }];
     }
-    if (w <= 3 && h >= Math.max(3, w * 2)) {
+    if (isRule(h, w)) {
       return [{ ...base, orientation: 'v', position: (r.x0 + r.x1) / 2, start: r.y0, end: r.y1, thickness: w }];
     }
     return [];
@@ -561,6 +566,17 @@ function toRuleSegments(shape: Shape): RuleSegment[] {
     { ...base, orientation: 'v', position: r.x0 + inset, start: r.y0, end: r.y1, thickness: lw },
     { ...base, orientation: 'v', position: r.x1 - inset, start: r.y0, end: r.y1, thickness: lw },
   ];
+}
+
+/** Pieces of one line, end to end, as the line they make up. */
+function joinPieces(segments: RuleSegment[]): RuleSegment[] {
+  const lines: RuleSegment[] = [];
+  for (const segment of [...segments].sort((a, b) => a.start - b.start)) {
+    const line = lines.find((other) => Math.abs(other.position - segment.position) <= 1 && segment.start <= other.end + 1.5);
+    if (line) line.end = Math.max(line.end, segment.end);
+    else lines.push({ ...segment });
+  }
+  return lines;
 }
 
 function segmentRect(segment: RuleSegment): Rect {
@@ -632,12 +648,13 @@ function findTables(shapes: Shape[]): { tables: TableCandidate[]; used: Set<Shap
     const rect = group.map((index) => rects[index]).reduce(union);
     if (width(rect) < 20 || height(rect) < 8) continue;
 
+    // Only where a whole line ends can a cell end; its pieces end anywhere.
     const xs = clusterValues(
-      [...verticals.map((s) => s.position), ...horizontals.flatMap((s) => [s.start, s.end])],
+      [...verticals.map((s) => s.position), ...joinPieces(horizontals).flatMap((s) => [s.start, s.end])],
       2.5,
     );
     const ys = clusterValues(
-      [...horizontals.map((s) => s.position), ...verticals.flatMap((s) => [s.start, s.end])],
+      [...horizontals.map((s) => s.position), ...joinPieces(verticals).flatMap((s) => [s.start, s.end])],
       2.5,
     );
 
@@ -1440,6 +1457,90 @@ function buildTable(
   page: number,
   underlined: Set<TextRun>,
 ): TableBlock {
+  const { xs, ys } = candidate;
+  const cells = gridCells(candidate);
+  const cellRuns = runsByCell(cells, runs, claimed);
+
+// Padding is what Word calls the cell margin: the distance from the border
+  // to where left-aligned text starts. It is shared by the whole table.
+  const leftGaps: number[] = [];
+  for (const [cell, list] of cellRuns) {
+    const x = Math.min(...list.filter((run) => !isBlank(run.text)).map((run) => run.x0));
+    const gap = x - cell.rect.x0;
+    if (gap >= 0 && gap < 20) leftGaps.push(gap);
+  }
+  const cellPadding = Math.max(0, Math.min(10, percentile(leftGaps, 0.1, 5.4)));
+
+  // Tables are usually set tighter than body text; a one-line cell has no
+  // spacing of its own to measure, so it takes the table's.
+  const cellLines = new Map<TableCell, Line[]>();
+  for (const cell of cells) cellLines.set(cell, buildLines(cellRuns.get(cell) ?? []));
+  const local = pitchFromLineGroups([...cellLines.values()]);
+  const tableContext: Context = { ...context, pitch: new Map([...context.pitch, ...local]) };
+  if (local.size === 0) {
+    // No multi-line cell to learn from: single spacing for the table's text.
+    for (const lines of cellLines.values()) {
+      for (const line of lines) tableContext.pitch.set(Math.round(line.size * 2), line.size * 1.15);
+    }
+  }
+
+  for (const cell of cells) {
+    const lines = cellLines.get(cell) ?? [];
+
+    // A narrow column ("Jan", "Feb" in a timeline) may have been set with
+    // tighter margins than the rest; keeping the table's margin there would
+    // wrap "Apr" into "Ap / r".
+    const widest = Math.max(0, ...lines.map((line) => line.x1 - line.x0));
+    const room = (cell.rect.x1 - cell.rect.x0 - widest) / 2 - 0.6;
+    if (lines.length > 0 && room < cellPadding) cell.padding = Math.max(0, room);
+    const padding = cell.padding ?? cellPadding;
+    const container = { left: cell.rect.x0 + padding, right: cell.rect.x1 - padding };
+
+    const figures: Block[] = images
+      .filter((image) => contains(cell.rect, (image.rect.x0 + image.rect.x1) / 2, (image.rect.y0 + image.rect.y1) / 2))
+      .map((image) => ({
+        kind: 'figure' as const,
+        page,
+        rect: image.rect,
+        scale: Math.min(3, Math.max(2, image.nativeWidth / Math.max(1, width(image.rect)))),
+        format: 'jpeg' as const,
+      }));
+
+    const paragraphs = lines.length > 0 ? buildParagraphs(lines, container, tableContext, page, underlined) : [];
+    cell.blocks = [...paragraphs, ...figures].sort((a, b) => blockTop(a) - blockTop(b));
+
+    if (lines.length > 0) {
+      const top = Math.min(...lines.map((line) => line.top));
+      const bottom = Math.max(...lines.map((line) => line.bottom));
+      const above = top - cell.rect.y0;
+      const below = cell.rect.y1 - bottom;
+      if (above > 3 && below > 3 && Math.abs(above - below) < Math.max(2.5, (above + below) * 0.15)) {
+        cell.verticalAlign = 'center';
+      } else if (above > 3 && below <= 3 && above > below * 3) {
+        cell.verticalAlign = 'bottom';
+      }
+    }
+  }
+
+  return {
+    kind: 'table',
+    page,
+    rect: candidate.rect,
+    columnEdges: xs,
+    rows: Array.from({ length: ys.length - 1 }, (_, r) => ({
+      height: ys[r + 1] - ys[r],
+      top: ys[r],
+      page,
+      cells: cells.filter((cell) => cell.row === r),
+    })),
+    cellPadding,
+    layout: false,
+    endPage: page,
+  };
+}
+
+/** The cells the rules enclose. Where a rule is missing, neighbours are one cell. */
+function gridCells(candidate: TableCandidate): TableCell[] {
   const { xs, ys, segments } = candidate;
   const rows = ys.length - 1;
   const columns = xs.length - 1;
@@ -1511,7 +1612,11 @@ function buildTable(
     }
   }
 
-  /* ------------------------------------------------ cell content */
+  return cells;
+}
+
+/** Hands each run to the cell it stands in, and claims it. */
+function runsByCell(cells: TableCell[], runs: TextRun[], claimed: Set<TextRun>): Map<TableCell, TextRun[]> {
   const cellRuns = new Map<TableCell, TextRun[]>();
   for (const run of runs) {
     if (claimed.has(run) || isBlank(run.text)) continue;
@@ -1532,82 +1637,62 @@ function buildTable(
       cellRuns.get(cell)!.push(run);
     }
   }
+  return cellRuns;
+}
 
-  // Padding is what Word calls the cell margin: the distance from the border
-  // to where left-aligned text starts. It is shared by the whole table.
-  const leftGaps: number[] = [];
-  for (const [cell, list] of cellRuns) {
-    const x = Math.min(...list.filter((run) => !isBlank(run.text)).map((run) => run.x0));
-    const gap = x - cell.rect.x0;
-    if (gap >= 0 && gap < 20) leftGaps.push(gap);
-  }
-  const cellPadding = Math.max(0, Math.min(10, percentile(leftGaps, 0.1, 5.4)));
+/**
+ * The ruled tables on a page and the text around them, for conversions that want
+ * the contents of the cells rather than their looks. Null without such a table.
+ */
+export function readRuledTables(content: PageContent): { tables: RuledTable[]; lines: PrintedLine[] } | null {
+  const pageArea = content.width * content.height;
+  const { tables: found } = findTables(content.shapes.filter((shape) => area(shape.rect) < pageArea * 0.9));
+  // A single column of boxes is a frame around text more often than a table.
+  const candidates = found.filter(({ xs }) => xs.length > 2);
+  if (candidates.length === 0) return null;
 
-  // Tables are usually set tighter than body text; a one-line cell has no
-  // spacing of its own to measure, so it takes the table's.
-  const cellLines = new Map<TableCell, Line[]>();
-  for (const cell of cells) cellLines.set(cell, buildLines(cellRuns.get(cell) ?? []));
-  const local = pitchFromLineGroups([...cellLines.values()]);
-  const tableContext: Context = { ...context, pitch: new Map([...context.pitch, ...local]) };
-  if (local.size === 0) {
-    // No multi-line cell to learn from: single spacing for the table's text.
-    for (const lines of cellLines.values()) {
-      for (const line of lines) tableContext.pitch.set(Math.round(line.size * 2), line.size * 1.15);
-    }
-  }
+  const print = (runs: TextRun[]) => buildLines(runs).map(printedLine);
+  const claimed = new Set<TextRun>();
+  // Smallest first, so that a table within a cell keeps its own text.
+  const tables = candidates
+    .sort((a, b) => area(a.rect) - area(b.rect))
+    .map((candidate): RuledTable => {
+      const cells = gridCells(candidate);
+      const cellRuns = runsByCell(cells, content.runs, claimed);
+      return {
+        top: candidate.rect.y0,
+        rowCount: candidate.ys.length - 1,
+        columns: candidate.xs,
+        cells: cells.map((cell) => ({
+          row: cell.row,
+          column: cell.column,
+          rowSpan: cell.rowSpan,
+          columnSpan: cell.columnSpan,
+          lines: print(cellRuns.get(cell) ?? []),
+        })),
+      };
+    })
+    .filter(({ cells }) => cells.some(({ lines }) => lines.length > 0));
+  if (tables.length === 0) return null;
+  return { tables, lines: print(content.runs.filter((run) => !claimed.has(run))) };
+}
 
-  for (const cell of cells) {
-    const lines = cellLines.get(cell) ?? [];
-
-    // A narrow column ("Jan", "Feb" in a timeline) may have been set with
-    // tighter margins than the rest; keeping the table's margin there would
-    // wrap "Apr" into "Ap / r".
-    const widest = Math.max(0, ...lines.map((line) => line.x1 - line.x0));
-    const room = (cell.rect.x1 - cell.rect.x0 - widest) / 2 - 0.6;
-    if (lines.length > 0 && room < cellPadding) cell.padding = Math.max(0, room);
-    const padding = cell.padding ?? cellPadding;
-    const container = { left: cell.rect.x0 + padding, right: cell.rect.x1 - padding };
-
-    const figures: Block[] = images
-      .filter((image) => contains(cell.rect, (image.rect.x0 + image.rect.x1) / 2, (image.rect.y0 + image.rect.y1) / 2))
-      .map((image) => ({
-        kind: 'figure' as const,
-        page,
-        rect: image.rect,
-        scale: Math.min(3, Math.max(2, image.nativeWidth / Math.max(1, width(image.rect)))),
-        format: 'jpeg' as const,
-      }));
-
-    const paragraphs = lines.length > 0 ? buildParagraphs(lines, container, tableContext, page, underlined) : [];
-    cell.blocks = [...paragraphs, ...figures].sort((a, b) => blockTop(a) - blockTop(b));
-
-    if (lines.length > 0) {
-      const top = Math.min(...lines.map((line) => line.top));
-      const bottom = Math.max(...lines.map((line) => line.bottom));
-      const above = top - cell.rect.y0;
-      const below = cell.rect.y1 - bottom;
-      if (above > 3 && below > 3 && Math.abs(above - below) < Math.max(2.5, (above + below) * 0.15)) {
-        cell.verticalAlign = 'center';
-      } else if (above > 3 && below <= 3 && above > below * 3) {
-        cell.verticalAlign = 'bottom';
-      }
-    }
-  }
-
+function printedLine(line: Line): PrintedLine {
+  const nothing = new Set<TextRun>();
   return {
-    kind: 'table',
-    page,
-    rect: candidate.rect,
-    columnEdges: xs,
-    rows: Array.from({ length: rows }, (_, r) => ({
-      height: ys[r + 1] - ys[r],
-      top: ys[r],
-      page,
-      cells: cells.filter((cell) => cell.row === r),
+    top: line.top,
+    baseline: line.baseline,
+    segments: splitSegments(line).map((segment) => ({
+      x0: segment.x0,
+      x1: segment.x1,
+      text: runsOfSegment(segment, nothing)
+        .map((run) => run.text)
+        .join('')
+        // Word's code point for a bullet means nothing outside the Symbol font.
+        .replaceAll('\uF0B7', '•')
+        .replace(/\s+/g, ' ')
+        .trim(),
     })),
-    cellPadding,
-    layout: false,
-    endPage: page,
   };
 }
 

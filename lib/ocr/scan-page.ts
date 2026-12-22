@@ -19,7 +19,8 @@ export interface ScanWord extends Rect {
 
 export interface ScanTable extends Rect {
   rowCount: number;
-  columnCount: number;
+  /** Column boundaries, left to right. */
+  columns: number[];
   cells: {
     row: number;
     column: number;
@@ -157,7 +158,7 @@ export async function measureScan(page: PDFPageProxy, ops: OpsTable, options: Re
     tables: tables.map(({ rows, columns, cells: boxes }, t) => ({
       ...toPoints([columns[0], rows[0], columns.at(-1)!, rows.at(-1)!]),
       rowCount: rows.length - 1,
-      columnCount: columns.length - 1,
+      columns: columns.map((x) => x / scale),
       cells: boxes.map(({ row, column, box }, c) => ({
         row,
         column,
