@@ -16,6 +16,8 @@
     "verify:office": "node --import ./scripts/register-ts.mjs --experimental-strip-types scripts/verify-office.mjs",
     "convert:word": "node --import ./scripts/register-ts.mjs --experimental-strip-types scripts/pdf-to-word.mjs",
     "convert:pdf": "node --import ./scripts/register-ts.mjs --experimental-strip-types scripts/word-to-pdf.mjs",
+    "ocr:coba": "node --import ./scripts/register-ts.mjs --experimental-strip-types scripts/ocr-coba.mjs",
+    "verify:ocr": "node --import ./scripts/register-ts.mjs --experimental-strip-types scripts/verify-ocr.mjs",
     "convert:slides": "node --import ./scripts/register-ts.mjs --experimental-strip-types scripts/powerpoint-to-pdf.mjs",
     "doctor:ai": "node --import ./scripts/register-ts.mjs --conditions=react-server --experimental-strip-types scripts/doctor-ai.mjs",
     "repro:upload": "node scripts/repro-upload.mjs",
@@ -55,12 +57,15 @@
   },
   "devDependencies": {
     "@tailwindcss/postcss": "^4.3.3",
+    "@tesseract.js-data/eng": "^1.0.0",
+    "@tesseract.js-data/ind": "^1.0.0",
     "@types/node": "^26.2.0",
     "@types/react": "^19.2.18",
     "@types/react-dom": "^19.2.4",
     "linkedom": "^0.18.13",
     "postcss": "^8.5.26",
     "tailwindcss": "^4.3.3",
+    "tesseract.js": "^7.0.0",
     "typescript": "^7.0.2"
   }
 }

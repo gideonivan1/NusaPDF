@@ -59,6 +59,8 @@ Tanpa `.env.local`, aplikasi tetap berjalan dan AI PDF menampilkan pemberitahuan
 | `npm run convert:word -- <berkas.pdf>` | Jalankan PDF → Word dari terminal, dengan kode yang sama dengan peramban |
 | `npm run convert:pdf -- <berkas.docx>` | Jalankan Word → PDF dari terminal, dengan kode yang sama dengan peramban |
 | `npm run convert:slides -- <berkas.pptx>` | Jalankan PowerPoint → PDF dari terminal, dengan kode yang sama dengan peramban |
+| `npm run ocr:coba -- <berkas.pdf>` | Uji coba OCR untuk PDF pindai, di komputer sendiri. Belum menjadi fitur situs; kata yang meragukan ditandai `[?]` |
+| `npm run verify:ocr` | Uji OCR: tanda persen, kemiringan, dan garis tabel |
 
 ---
 
