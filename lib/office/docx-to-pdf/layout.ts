@@ -1139,7 +1139,10 @@ export class Typesetter {
     }
 
     this.y += before;
-    const paraTop = this.y;
+    // Where the paragraph starts on the page being filled: a floating object
+    // anchored in a line that ran over to the next page is placed from there.
+    let paraTop = this.y;
+    let paraPage = this.page;
 
     /* -------------------------------------- lines, page by page */
     const widow = props.widowControl !== false;
@@ -1186,7 +1189,11 @@ export class Typesetter {
           firstLineTop = this.y;
           this.context.onParagraph?.(paragraph, this.page.index, this.y, lines.map((l) => l.height));
         }
-        this.drawLine(line, paragraph, left, width, this.y, this.page.ops, this.page.anchors, lineIndex === 0 ? this.y : paraTop);
+        if (lineIndex === 0 || this.page !== paraPage) {
+          paraTop = this.y;
+          paraPage = this.page;
+        }
+        this.drawLine(line, paragraph, left, width, this.y, this.page.ops, this.page.anchors, paraTop);
         this.y += line.height;
         lineIndex++;
         if (line.pageBreak) {
@@ -1233,6 +1240,7 @@ export class Typesetter {
 
     this.y += before;
     let paraTop = this.y;
+    let paraPage = this.page;
     let firstTop = this.y;
     let started = false;
     const breaker = new LineBreaker(paragraph, items, width, this.context);
@@ -1266,6 +1274,10 @@ export class Typesetter {
         started = true;
         firstTop = this.y;
         this.context.onParagraph?.(paragraph, this.page.index, this.y, [full.line.height]);
+      }
+      if (this.page !== paraPage) {
+        paraTop = this.y;
+        paraPage = this.page;
       }
       for (const line of placed) {
         const count = this.page.anchors.length;

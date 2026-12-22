@@ -911,7 +911,8 @@ console.log('\nWord -> PDF — persamaan');
   const p = (content, align = 'left') => `<w:p><w:pPr><w:spacing w:before="0" w:after="0" w:line="240" w:lineRule="auto"/><w:jc w:val="${align}"/></w:pPr>${content}</w:p>`;
 
   /** Converts paragraphs and returns what stands where, y downwards. */
-  const typeset = async (...paragraphs) => {
+  const typeset = (...paragraphs) => typeset.page(1, ...paragraphs);
+  typeset.page = async (number, ...paragraphs) => {
     const docx = zipSync({
       '[Content_Types].xml': strToU8('<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"/>'),
       'word/document.xml': strToU8(`<w:document ${spaces}><w:body>${paragraphs.join('')}<w:sectPr><w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440" w:header="708" w:footer="708"/></w:sectPr></w:body></w:document>`),
@@ -919,7 +920,7 @@ console.log('\nWord -> PDF — persamaan');
     const bytes = await convertDocxToPdf(docx.buffer.slice(docx.byteOffset, docx.byteOffset + docx.byteLength), {
       loadFont: async (file) => new Uint8Array(readFileSync(new URL(`../public/fonts/${file}`, import.meta.url))),
     });
-    const page = await (await pdfjs.getDocument({ data: bytes, verbosity: 0 }).promise).getPage(1);
+    const page = await (await pdfjs.getDocument({ data: bytes, verbosity: 0 }).promise).getPage(number);
     const items = (await page.getTextContent()).items
       .filter((item) => item.str?.trim())
       .map((item) => ({ text: item.str.trim(), x: item.transform[4], y: 842 - item.transform[5], size: item.height, right: item.transform[4] + item.width }));
@@ -967,6 +968,11 @@ console.log('\nWord -> PDF — persamaan');
   checkThat('akar digambar mengelilingi isinya', signs.at('z') && signs.shapes === 1, JSON.stringify(signs.items));
 
   const kept = await typeset(p(words('Isi ') + eq(`<m:belumDikenal><m:e>${r('W')}</m:e></m:belumDikenal><w:del>${r('Z')}</w:del>`) + words(' utuh')));
+  // A shape 40 pt below its paragraph, anchored in the last of its lines.
+  const box = '<w:r><mc:AlternateContent xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"><mc:Choice Requires="wps"><w:drawing><wp:anchor xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing" behindDoc="0" relativeHeight="5" distT="0" distB="0" distL="0" distR="0"><wp:positionH relativeFrom="column"><wp:posOffset>0</wp:posOffset></wp:positionH><wp:positionV relativeFrom="paragraph"><wp:posOffset>508000</wp:posOffset></wp:positionV><wp:extent cx="1270000" cy="508000"/><wp:wrapNone/><a:graphic xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><a:graphicData uri="http://schemas.microsoft.com/office/word/2010/wordprocessingShape"><wps:wsp xmlns:wps="http://schemas.microsoft.com/office/word/2010/wordprocessingShape"><wps:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="1270000" cy="508000"/></a:xfrm><a:prstGeom prst="rect"/></wps:spPr><wps:txbx><w:txbxContent>' + p(words('Bagan')) + '</w:txbxContent></wps:txbx><wps:bodyPr tIns="0" bIns="0"/></wps:wsp></a:graphicData></a:graphic></wp:anchor></w:drawing></mc:Choice></mc:AlternateContent></w:r>';
+  const spill = await typeset.page(2, ...Array.from({ length: 48 }, () => p(words('Isi'))), p(words('kata '.repeat(90)) + box));
+  checkThat('bentuk di paragraf yang terpotong halaman dihitung dari puncak halaman barunya', near(spill.at('Bagan')?.y, 72 + 40 + 10.7, 2), JSON.stringify(spill.items.slice(-3)));
+
   checkThat('bentuk yang belum dikenal tetap tampil isinya, yang dihapus tidak', kept.at('W') && !kept.all.includes('Z'), kept.all);
 }
 
