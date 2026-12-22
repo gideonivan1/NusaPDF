@@ -1644,7 +1644,9 @@ function runsByCell(cells: TableCell[], runs: TextRun[], claimed: Set<TextRun>):
  * The ruled tables on a page and the text around them, for conversions that want
  * the contents of the cells rather than their looks. Null without such a table.
  */
-export function readRuledTables(content: PageContent): { tables: RuledTable[]; lines: PrintedLine[] } | null {
+export function readRuledTables(
+  content: PageContent,
+): { tables: RuledTable[]; lines: PrintedLine[]; outside: TextRun[] } | null {
   const pageArea = content.width * content.height;
   const { tables: found } = findTables(content.shapes.filter((shape) => area(shape.rect) < pageArea * 0.9));
   // A single column of boxes is a frame around text more often than a table.
@@ -1674,7 +1676,13 @@ export function readRuledTables(content: PageContent): { tables: RuledTable[]; l
     })
     .filter(({ cells }) => cells.some(({ lines }) => lines.length > 0));
   if (tables.length === 0) return null;
-  return { tables, lines: print(content.runs.filter((run) => !claimed.has(run))) };
+  const outside = content.runs.filter((run) => !claimed.has(run));
+  return { tables, lines: print(outside), outside };
+}
+
+/** The lines of a page as they are printed, each split where a wide gap separates columns. */
+export function readPrintedLines(runs: TextRun[]): PrintedLine[] {
+  return buildLines(runs).map(printedLine);
 }
 
 function printedLine(line: Line): PrintedLine {

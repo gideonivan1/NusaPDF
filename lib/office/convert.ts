@@ -1,7 +1,7 @@
 'use client';
 
 import { NusaError } from '@/lib/errors';
-import { extractParagraphs, extractTable, getLoadedDocument, pagesToImages } from '@/lib/pdf/render';
+import { extractTable, getLoadedDocument, pagesToImages } from '@/lib/pdf/render';
 import type { ScanPage } from '@/lib/ocr/scan-page';
 import { convertPdfToDocx, type CanvasBackend } from './pdf-to-docx';
 import {
@@ -13,6 +13,7 @@ import {
 import { buildScanSheet } from '@/lib/ocr/scan-sheet';
 import { readPageContent } from '@/lib/pdf/page-content';
 import { readRuledTables } from './pdf-to-docx/layout';
+import { addTextSlide, readSlideText } from './pdf-to-slides';
 import { layOutSheet } from './sheet-layout';
 import { readWorkbook, writeWorkbook, type SheetDraft } from './xlsx';
 
@@ -211,9 +212,9 @@ export async function pdfToPowerpoint(
 }
 
 /**
- * Text mode: each page becomes a slide whose first paragraph is the title and
- * the rest are bullets. Nothing about the original layout survives — this is
- * for decks people intend to rewrite, not to mirror.
+ * Text mode: each page becomes a slide with its title and its paragraphs.
+ * Nothing about the original layout survives — this is for decks people
+ * intend to rewrite, not to mirror.
  */
 async function pdfToPowerpointText(
   PptxGenJS: typeof import('pptxgenjs').default,
@@ -221,40 +222,14 @@ async function pdfToPowerpointText(
   pageNumbers: number[],
   onProgress?: Progress,
 ): Promise<Blob> {
+  const { doc, OPS } = await getLoadedDocument(docId);
   const pptx = new PptxGenJS();
   pptx.author = 'NusaPDF';
   pptx.layout = 'LAYOUT_16x9';
 
   for (const [index, pageNumber] of pageNumbers.entries()) {
     onProgress?.(index, pageNumbers.length, `Mengambil teks halaman ${pageNumber}…`);
-
-    const paragraphs = await extractParagraphs(docId, pageNumber);
-    const slide = pptx.addSlide();
-    slide.background = { color: 'FFFFFF' };
-
-    if (paragraphs.length === 0) {
-      slide.addText(`Halaman ${pageNumber} tidak memuat teks`, {
-        x: 0.6, y: 0.5, w: 8.8, h: 0.8, fontSize: 16, color: '696969', italic: true,
-      });
-      continue;
-    }
-
-    const [title, ...rest] = paragraphs;
-
-    slide.addText(title.slice(0, 180), {
-      x: 0.6, y: 0.4, w: 8.8, h: 0.9,
-      fontSize: 22, bold: true, color: '141413', valign: 'top',
-    });
-
-    if (rest.length > 0) {
-      slide.addText(
-        // A page of prose can far exceed one slide; capping keeps the text
-        // inside the frame instead of silently overflowing off-slide.
-        rest.slice(0, 8).map((text) => ({ text: text.slice(0, 300), options: { bullet: true } })),
-        { x: 0.6, y: 1.5, w: 8.8, h: 3.6, fontSize: 13, color: '555555', valign: 'top' },
-      );
-    }
-
+    addTextSlide(pptx, await readSlideText(await doc.getPage(pageNumber), OPS), pageNumber);
     await new Promise((resolve) => setTimeout(resolve, 0));
   }
 

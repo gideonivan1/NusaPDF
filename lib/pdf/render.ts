@@ -338,60 +338,6 @@ function median(values: number[]): number {
   return sorted[Math.floor(sorted.length / 2)];
 }
 
-function joinLine(line: PositionedItem[]): string {
-  let text = '';
-  let previousEnd: number | null = null;
-
-  for (const item of line) {
-    // pdf.js emits positioned fragments, not words. A gap wider than roughly a
-    // quarter of the glyph height means a real space; without this, adjacent
-    // fragments run together into "hargasatuan".
-    if (previousEnd !== null && item.x - previousEnd > item.height * 0.25) text += ' ';
-    text += item.text;
-    previousEnd = item.x + item.width;
-  }
-
-  return text.replace(/\s+/g, ' ').trim();
-}
-
-/**
- * Reconstructs paragraphs from a page.
- *
- * Lines are merged into a paragraph until the vertical gap grows noticeably
- * beyond the page's normal leading, which is the most reliable signal of a
- * paragraph break available without the original layout.
- */
-export async function extractParagraphs(id: string, pageNumber: number): Promise<string[]> {
-  const lines = toLines(await readItems(id, pageNumber));
-  if (lines.length === 0) return [];
-
-  const gaps: number[] = [];
-  for (let i = 1; i < lines.length; i++) {
-    gaps.push(Math.abs(lines[i - 1][0].y - lines[i][0].y));
-  }
-
-  const typicalGap = median(gaps.length > 0 ? gaps : [12]);
-  const paragraphs: string[] = [];
-  let buffer = joinLine(lines[0]);
-
-  for (let i = 1; i < lines.length; i++) {
-    const gap = Math.abs(lines[i - 1][0].y - lines[i][0].y);
-    const text = joinLine(lines[i]);
-    if (!text) continue;
-
-    if (gap > typicalGap * 1.6) {
-      if (buffer.trim()) paragraphs.push(buffer.trim());
-      buffer = text;
-    } else {
-      // Rejoin words split by a hyphen at the line break.
-      buffer = buffer.endsWith('-') ? buffer.slice(0, -1) + text : `${buffer} ${text}`;
-    }
-  }
-
-  if (buffer.trim()) paragraphs.push(buffer.trim());
-  return paragraphs;
-}
-
 /**
  * Reconstructs a page as a grid of cells.
  *

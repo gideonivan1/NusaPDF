@@ -890,6 +890,130 @@ console.log('\nWord -> PDF — tata letak ala Word');
   checkThat('baris tabel yang tinggi terpecah ke halaman berikutnya', firstRowPage === 0 && lastRowPage > 0, `Baris 1 di hal. ${firstRowPage + 1}, Baris 90 di hal. ${lastRowPage + 1}`);
 }
 
+/* ======================================================== PDF -> PowerPoint */
+console.log('\nPDF -> PowerPoint — mode teks');
+{
+  const PptxGenJS = (await import('pptxgenjs')).default;
+  const { unzipSync, strFromU8 } = await import('fflate');
+  const pdfjs = await import('pdfjs-dist/legacy/build/pdf.mjs');
+  const { StandardFonts, TextRenderingMode, degrees, setTextRenderingMode } = await import('pdf-lib');
+  const { readSlideText, addTextSlide } = await import('../lib/office/pdf-to-slides.ts');
+  const H = 842;
+  const SENTENCE = 'Pembangunan sarana air minum dilaksanakan bertahap sesuai kesiapan lahan dan dokumen perencanaan setempat.';
+
+  const slideOf = async (paint) => {
+    const pdf = await PDFDocument.create();
+    const regular = await pdf.embedFont(StandardFonts.Helvetica);
+    const heavy = await pdf.embedFont(StandardFonts.HelveticaBold);
+    const page = pdf.addPage([595, H]);
+    const text = (words, x, y, size = 11, bold = false) => page.drawText(words, { x, y: H - y, size, font: bold ? heavy : regular });
+    /** Sets a paragraph line by line and returns where the next line would go. */
+    const prose = (words, x, y, { width = 450, leading = 14, indent = 0 } = {}) => {
+      let line = '';
+      let left = x + indent;
+      for (const word of words.split(' ')) {
+        if (regular.widthOfTextAtSize(`${line} ${word}`, 11) > width - (left - x)) {
+          text(line, left, y);
+          [line, left, y] = [word, x, y + leading];
+        } else line = line ? `${line} ${word}` : word;
+      }
+      text(line, left, y);
+      return y + leading;
+    };
+    const bar = (x0, y0, x1, y1) => page.drawRectangle({ x: x0, y: H - y1, width: x1 - x0, height: y1 - y0 });
+    paint({ page, text, prose, bar, regular });
+    const { promise } = pdfjs.getDocument({ data: await pdf.save(), verbosity: 0 });
+    return readSlideText(await (await promise).getPage(1), pdfjs.OPS);
+  };
+  const lines = ({ body }) => body.map(({ text, kind }) => `${kind}: ${text}`);
+
+  const plain = await slideOf(({ text }) => {
+    text('Judul halaman', 40, 200, 26);
+    text('Isi contoh untuk uji slide.', 40, 300, 13);
+  });
+  check('judul besar terpisah dari satu baris isi', [plain.title, lines(plain)], ['Judul halaman', ['point: Isi contoh untuk uji slide.']]);
+
+  const report = await slideOf(({ text, prose }) => {
+    text('Laporan Kemajuan Pekerjaan', 72, 80, 20, true);
+    text('Tahun Anggaran 2026', 72, 106, 20, true);
+    let y = prose(`${SENTENCE} ${SENTENCE}`, 72, 150);
+    text('Kendala', 72, y + 10, 11, true);
+    text('•', 72, y + 28);
+    text('Lahan belum bebas', 90, y + 28);
+    text('1.', 72, y + 46);
+    text('Rapat koordinasi', 90, y + 46);
+    text('Halaman 3 dari 9', 260, 815, 9);
+  });
+  check('judul dua baris menyatu', report.title, 'Laporan Kemajuan Pekerjaan Tahun Anggaran 2026');
+  check('alinea, subjudul, poin, dan nomor dikenali; nomor halaman dilewati', lines(report), [
+    `point: ${SENTENCE} ${SENTENCE}`,
+    'heading: Kendala',
+    'point: Lahan belum bebas',
+    'numbered: 1. Rapat koordinasi',
+  ]);
+
+  const doubled = await slideOf(({ prose }) => {
+    const y = prose(`lanjutan ${SENTENCE} ${SENTENCE}`, 72, 80, { leading: 26 });
+    prose(`Berikutnya ${SENTENCE} ${SENTENCE}`, 72, y, { leading: 26, indent: 36 });
+  });
+  check('spasi ganda: dua alinea utuh, tanpa judul palsu', [doubled.title, doubled.body.map(({ text }) => text)], [
+    null,
+    [`lanjutan ${SENTENCE} ${SENTENCE}`, `Berikutnya ${SENTENCE} ${SENTENCE}`],
+  ]);
+
+  const columns = await slideOf(({ text, prose }) => {
+    text('Dua Kolom', 50, 60, 22, true);
+    prose(`Kiri ${SENTENCE} ${SENTENCE}`, 50, 100, { width: 230 });
+    prose(`Kanan ${SENTENCE} ${SENTENCE}`, 315, 100, { width: 230 });
+  });
+  check('kolom dibaca satu per satu', columns.body.map(({ text }) => text), [`Kiri ${SENTENCE} ${SENTENCE}`, `Kanan ${SENTENCE} ${SENTENCE}`]);
+
+  const loose = await slideOf(({ text }) => {
+    text('Daftar Harga', 72, 70, 18, true);
+    [['Bahan', 'Volume', 'Harga'], ['Semen', '50', '72.500'], ['Pasir', '15', '310.000']].forEach((row, index) =>
+      row.forEach((cell, column) => text(cell, 72 + column * 150, 110 + index * 20)),
+    );
+  });
+  check('tabel tanpa garis dibaca per baris', lines(loose), ['row: Bahan\tVolume\tHarga', 'row: Semen\t50\t72.500', 'row: Pasir\t15\t310.000']);
+
+  const ruled = await slideOf(({ text, bar }) => {
+    for (const y of [100, 140, 180]) bar(72, y - 0.25, 372, y + 0.25);
+    for (const x of [72, 172, 272, 372]) bar(x - 0.25, 100, x + 0.25, 180);
+    text('Kebutuhan', 78, 116);
+    text('kotor', 78, 130);
+    text('8', 278, 116);
+    text('Stok', 78, 156);
+    text('4', 178, 156);
+  });
+  check('tabel bergaris: sel utuh dan sel kosong tetap di tempatnya', lines(ruled), ['row: Kebutuhan kotor\t\t8', 'row: Stok\t4']);
+
+  const turned = await slideOf(({ page, regular }) => {
+    page.setRotation(degrees(90));
+    page.drawText('Lampiran Mendatar', { x: 60, y: 60, size: 24, font: regular, rotate: degrees(90) });
+    page.drawText('Isi lampiran.', { x: 110, y: 60, size: 12, font: regular, rotate: degrees(90) });
+  });
+  check('halaman yang diputar tetap terbaca', [turned.title, lines(turned)], ['Lampiran Mendatar', ['point: Isi lampiran.']]);
+
+  const hidden = await slideOf(({ page, text }) => {
+    page.pushOperators(setTextRenderingMode(TextRenderingMode.Invisible));
+    text('Hasil OCR', 72, 80, 20);
+    text('Teks di balik gambar.', 72, 130);
+  });
+  check('lapisan teks OCR yang tak terlihat ikut terbawa', [hidden.title, lines(hidden)], ['Hasil OCR', ['point: Teks di balik gambar.']]);
+
+  const deck = new PptxGenJS();
+  deck.layout = 'LAYOUT_16x9';
+  const many = Array.from({ length: 30 }, (_, index) => ({ text: `Alinea ${index + 1}. ${SENTENCE.repeat(4)}`, kind: 'point' }));
+  addTextSlide(deck, { title: 'Padat', body: many }, 1);
+  addTextSlide(deck, { title: null, body: [] }, 2);
+  addTextSlide(deck, ruled, 3);
+  const files = unzipSync(new Uint8Array(await deck.write({ outputType: 'nodebuffer' })));
+  const slide = (n) => strFromU8(files[`ppt/slides/slide${n}.xml`]);
+  checkThat('halaman padat: semua alinea masuk tanpa dipotong', many.every(({ text }) => slide(1).includes(text)));
+  checkThat('halaman kosong diberi keterangan', slide(2).includes('Halaman 2 tidak memuat teks'));
+  check('kolom tabel punya titik tab sendiri', (slide(3).match(/<a:tab /g) ?? []).length, 4);
+}
+
 /* ======================================================== PowerPoint -> PDF */
 console.log('\nPowerPoint -> PDF — slide digambar seperti di PowerPoint');
 {
