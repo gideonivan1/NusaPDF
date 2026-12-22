@@ -152,7 +152,7 @@ export function buildDocx(
 
   /* ------------------------------------------------------ paragraphs */
 
-  const paragraphOf = (block: ParagraphBlock, before: number, pageBreak: boolean): Docx.Paragraph => {
+  const paragraphOf = (block: ParagraphBlock, before: number, pageBreak: boolean, stretch = false): Docx.Paragraph => {
     if (block.rule) {
       return new Paragraph({
         children: [],
@@ -175,12 +175,14 @@ export function buildDocx(
 
     const firstLine = block.firstLine;
     return new Paragraph({
-      children: block.runs.flatMap(textRun),
-      alignment: alignment(block.align),
+      // Word leaves the last line of a paragraph ragged, but stretches one that
+      // ends in a line break.
+      children: [...block.runs.flatMap(textRun), ...(stretch ? [new TextRun({ break: 1 })] : [])],
+      alignment: stretch ? AlignmentType.JUSTIFIED : alignment(block.align),
       pageBreakBefore: pageBreak || undefined,
       indent: {
         left: twips(block.indentLeft),
-        right: Math.abs(block.indentRight) > 0.25 ? twips(block.indentRight) : undefined,
+        right: Math.abs(block.indentRight) > 0.25 && !(stretch && block.indentRight < 0) ? twips(block.indentRight) : undefined,
         firstLine: firstLine > 0.5 ? twips(firstLine) : undefined,
         hanging: firstLine < -0.5 ? twips(-firstLine) : undefined,
       },
@@ -348,7 +350,7 @@ export function buildDocx(
     blocks: Block[],
     container: { left: number; right: number },
     flow: Flow,
-    options: { pageStarts?: Set<Block>; topMargin?: number } = {},
+    options: { pageStarts?: Set<Block>; topMargin?: number; stretched?: Set<Block> } = {},
   ): Child[] {
     const out: Child[] = [];
 
@@ -371,6 +373,9 @@ export function buildDocx(
       const top = topOf(block);
       let gap = top - flow.cursor;
       let pageBreak = startsPage;
+      // Word cannot move a block up over the one before it, so what overlaps
+      // comes out this much lower. The next empty space makes up for it.
+      const late = Math.max(0, -gap);
 
       // Word drops "space before" on the first paragraph after a page break,
       // and a table cannot carry one at all — so either case gets a spacer
@@ -384,7 +389,8 @@ export function buildDocx(
       }
 
       if (block.kind === 'paragraph') {
-        out.push(paragraphOf(block, gap, pageBreak));
+        // Where the page runs late the extra line might not fit on it.
+        out.push(paragraphOf(block, gap, pageBreak, late === 0 && options.stretched?.has(block)));
         flow.cursor = block.rule
           ? top + 1 + block.rule.thickness
           : block.lastBaseline + (1 - WORD_BASELINE) * block.lineHeight;
@@ -400,6 +406,7 @@ export function buildDocx(
         flow.cursor = last.top + last.height + bottomBorder / 2;
         flow.page = block.endPage;
       }
+      flow.cursor += late;
     });
 
     return out;
@@ -455,6 +462,20 @@ export function buildDocx(
       });
     }
 
+    // The line break that stretches the last line of a page takes a line of its
+    // own, below it. The bottom margin makes room, as each page is broken anyway.
+    const lowest = model.footer ? model.footer.top - 2 : model.pageHeight - Math.min(36, model.margins.bottom);
+    const stretched = new Set<Block>();
+    let bottomMargin = model.margins.bottom;
+    for (const page of model.pages.slice(0, -1)) {
+      const block = page.blocks.findLast((candidate) => !isFloating(candidate));
+      if (block?.kind !== 'paragraph' || !block.goesOn) continue;
+      const end = block.lastBaseline + (2 - WORD_BASELINE) * block.lineHeight + 2;
+      if (end > lowest) continue;
+      stretched.add(block);
+      bottomMargin = Math.min(bottomMargin, model.pageHeight - end);
+    }
+
     // Pages that begin with continued content (a paragraph or table carried over)
     // have no block of their own at the top — the flow breaks there naturally.
     const flow: Flow = { cursor: topMargin, page: model.pages[0]?.pageNumber ?? 1 };
@@ -462,7 +483,7 @@ export function buildDocx(
       body,
       { left: contentLeft, right: model.pageWidth - model.margins.right },
       flow,
-      { pageStarts, topMargin },
+      { pageStarts, topMargin, stretched },
     );
     // Word adds a full line after a table that ends the document, on a new page
     // if need be; a paragraph of our own takes no room.
@@ -532,7 +553,7 @@ export function buildDocx(
           },
           margin: {
             top: twips(topMargin),
-            bottom: twips(model.margins.bottom),
+            bottom: twips(bottomMargin),
             left: twips(model.margins.left),
             right: twips(model.margins.right),
             footer: twips(footerDistance),

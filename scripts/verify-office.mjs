@@ -1002,6 +1002,8 @@ console.log('\nPDF -> Word — setiap halaman tetap satu halaman');
         text: (words, x, y, color = black) => page.drawText(words, { x, y: 842 - y, size: 11, font, color }),
         bar: (x0, y0, x1, y1, color = black) => page.drawRectangle({ x: x0, y: 842 - y1, width: x1 - x0, height: y1 - y0, color }),
         box: (x0, y0, x1, y1) => page.drawRectangle({ x: x0, y: 842 - y1, width: x1 - x0, height: y1 - y0, borderColor: black, borderWidth: 1 }),
+        // As Word draws it: the line and the head as one shape.
+        longArrow: (x, y0, y1) => page.drawSvgPath(`M -0.5 0 L 0.5 0 L 0.5 ${y1 - y0 - 6} L 3 ${y1 - y0 - 6} L 0 ${y1 - y0} L -3 ${y1 - y0 - 6} L -0.5 ${y1 - y0 - 6} Z`, { x, y: 842 - y0, color: black }),
         arrow: (x, y) => page.drawSvgPath('M -3 -6 L 3 -6 L 0 0 Z', { x, y: 842 - y, color: black }),
       });
     }
@@ -1042,6 +1044,21 @@ console.log('\nPDF -> Word — setiap halaman tetap satu halaman');
   const flowPage = await readPageContent(await flow.loaded.getPage(1), pdfjs.OPS);
   check('Excel: bagan alir tidak dibaca sebagai tabel', readRuledTables(flowPage)?.tables.length ?? 0, 0);
 
+  const wordFlow = await convert(({ box, bar, longArrow, text }) => {
+    for (const [index, x] of [100, 245, 390].entries()) {
+      box(x, 160, x + 110, 210);
+      text(`Langkah ${index + 1}`, x + 20, 188);
+      longArrow(x + 55, 140, 160.5);
+      bar(x + 54.75, 210, x + 55.25, 222);
+    }
+    bar(155, 139.75, 445, 140.25);
+    bar(155, 221.75, 445, 222.25);
+    longArrow(300, 222, 250);
+    box(245, 250, 355, 290);
+    text('Selesai', 275, 274);
+  });
+  check('bagan dengan panah gaya Word juga satu gambar', [wordFlow.tables, wordFlow.pictures], [0, 1]);
+
   const code = await convert(({ text, bar }) => {
     text('Keluaran program:', 72, 90);
     for (let row = 0; row < 3; row++) {
@@ -1079,6 +1096,105 @@ console.log('\nPDF -> Word — setiap halaman tetap satu halaman');
   });
   const colorOf = (words) => tinted.xml.split('<w:r>').find((run) => run.includes(words))?.match(/<w:color w:val="(\w+)"/)?.[1] ?? 'hitam';
   check('pengganjal putih tidak memutihkan teks sesudahnya', [colorOf('Lanjutan judul gambar'), colorOf('>|<')], ['hitam', 'FFFFFF']);
+}
+
+/* ============================================= PDF -> Word: justified text */
+console.log('\nPDF -> Word — tepi kanan paragraf');
+{
+  const docx = await import('docx');
+  const { unzipSync, strFromU8 } = await import('fflate');
+  const pdfjs = await import('pdfjs-dist/legacy/build/pdf.mjs');
+  const { StandardFonts } = await import('pdf-lib');
+  const { convertPdfToDocx } = await import('../lib/office/pdf-to-docx/index.ts');
+
+  const [LEFT, RIGHT, SIZE] = [72, 523, 12];
+  const WORDS = 'Persediaan bahan baku suatu produk yang dimanufaktur harus direncanakan dengan tepat oleh perusahaan agar proses produksi berjalan secara efektif dan kontinu'.split(' ');
+  /** Pages of justified text, set the way Word sets it: each word in its place. */
+  const paper = async (pitch, draws) => {
+    const pdf = await PDFDocument.create();
+    const font = await pdf.embedFont(StandardFonts.TimesRoman);
+    for (const draw of draws) {
+      const page = pdf.addPage([595, 842]);
+      const text = (words, x, y) => page.drawText(words, { x, y: 842 - y, size: SIZE, font });
+      const paragraph = (y, count, { first = LEFT, left = LEFT, open = false } = {}) => {
+        for (let line = 0, at = 0; line < count; line++, y += pitch) {
+          const x0 = line === 0 ? first : left;
+          const words = [];
+          let used = 0;
+          for (;;) {
+            const width = font.widthOfTextAtSize(WORDS[at % WORDS.length], SIZE);
+            if (used + width + words.length * 3 > RIGHT - x0) break;
+            words.push(WORDS[at++ % WORDS.length]);
+            used += width;
+          }
+          if (line === count - 1 && !open) text(words.slice(0, 3).join(' '), x0, y);
+          else {
+            const gap = (RIGHT - x0 - used) / (words.length - 1);
+            let x = x0;
+            for (const word of words) {
+              text(word, x, y);
+              x += font.widthOfTextAtSize(word, SIZE) + gap;
+            }
+          }
+        }
+        return y;
+      };
+      draw({ text, paragraph });
+    }
+    const loaded = await pdfjs.getDocument({ data: await pdf.save(), verbosity: 0 }).promise;
+    const { document } = await convertPdfToDocx(loaded, draws.map((_, index) => index + 1), { pdfjsOps: pdfjs.OPS, docx, canvas: undefined });
+    const xml = strFromU8(unzipSync(new Uint8Array(await docx.Packer.toBuffer(document)))['word/document.xml']);
+    return {
+      bottom: Number(/<w:pgMar[^>]*w:bottom="(\d+)"/.exec(xml)[1]) / 20,
+      paragraphs: (xml.match(/<w:p>.*?<\/w:p>/g) ?? [])
+        .map((p) => ({
+          words: [...p.matchAll(/<w:t[ >][^<]*|<w:tab\/>/g)].map(([tag]) => (tag === '<w:tab/>' ? '\t' : tag.replace(/^[^>]*>/, ''))).join(''),
+          align: /<w:jc w:val="(\w+)"/.exec(p)?.[1],
+          hanging: Number(/w:hanging="(\d+)"/.exec(p)?.[1] ?? 0) / 20,
+          line: Number(/w:line="(\d+)"/.exec(p)?.[1]) / 20,
+          stretched: /<w:br\/>/.test(p),
+        }))
+        .filter(({ words }) => words),
+    };
+  };
+
+  const double = await paper(27.6, [
+    ({ paragraph }) => paragraph(paragraph(100, 5, { first: 108 }), 4, { first: 108 }),
+    ({ paragraph }) => paragraph(100, 6, { first: 108 }),
+  ]);
+  check('spasi ganda: baris disambung jadi paragraf rata kiri-kanan', double.paragraphs.map(({ align, line }) => [align, line]), Array(3).fill(['both', 27.6]));
+
+  const list = await paper(27.6, [
+    ({ text, paragraph }) => {
+      let y = 100;
+      for (const n of [1, 2, 3]) {
+        text(`${n}.`, LEFT, y);
+        y = paragraph(y, 3, { first: 108, left: 108 });
+      }
+    },
+  ]);
+  check('butir bernomor dan lanjutannya jadi satu butir menggantung', list.paragraphs.map(({ words, align, hanging }) => [words.slice(0, 3), align, hanging]), [1, 2, 3].map((n) => [`${n}.\t`, 'both', 36]));
+
+  const across = await paper(27.6, [
+    ({ paragraph }) => paragraph(100, 8, { first: 108, open: true }),
+    ({ paragraph }) => paragraph(paragraph(100, 3), 5, { first: 108 }),
+  ]);
+  check('baris terakhir halaman ikut rata bila paragrafnya berlanjut', across.paragraphs.map(({ stretched }) => stretched), [true, false, false]);
+
+  const full = await paper(27.6, [({ paragraph }) => paragraph(100, 26, { first: 108, open: true }), ({ paragraph }) => paragraph(100, 3)]);
+  checkThat('tanpa ruang untuk baris tambahan, halaman tidak dipaksa', !full.paragraphs[0].stretched && full.paragraphs.length === 2, JSON.stringify(full.paragraphs.map(({ stretched }) => stretched)));
+
+  const contents = await paper(27.6, [
+    ({ text, paragraph }) => {
+      let y = 100;
+      for (const title of ['Pendahuluan', 'Landasan teori', 'Hasil dan pembahasan']) {
+        text(`${title} ${'.'.repeat(Math.floor((RIGHT - LEFT - 125) / 3))} 12`, LEFT, y);
+        y += 27.6;
+      }
+      paragraph(y + 30, 6, { first: 108 });
+    },
+  ]);
+  check('daftar isi berspasi ganda tidak disatukan', contents.paragraphs.length, 4);
 }
 
 /* ==================================================== control characters */

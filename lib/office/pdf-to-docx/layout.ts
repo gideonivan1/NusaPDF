@@ -670,7 +670,7 @@ interface TableCandidate {
   shapes: Set<Shape>;
 }
 
-/** Largest arrowhead, in points. */
+/** Widest arrow, in points. Word draws its line and its head as one shape, of any length. */
 const ARROWHEAD = 14;
 
 /**
@@ -691,6 +691,8 @@ function isDiagram(rules: RuleSegment[], rect: Rect, arrowheads: Shape[]): boole
   };
   const positions = horizontals.map((rule) => rule.position);
   const boxes = new Set(rules.map((rule) => rule.shape).filter(({ paint, rect: box }) => paint !== 'fill' && width(box) >= 15 && height(box) >= 8));
+  const arrowAtBox = () => arrowheads.some((arrow) => rules.some((rule) => touches(segmentRect(rule), arrow.rect, 1)));
+  if (boxes.size >= 2 && arrowAtBox()) return true;
   if (boxes.size >= 2 && Math.min(covered(Math.min(...positions)), covered(Math.max(...positions))) < 0.5) return true;
 
   return rules.some(({ orientation, position, start, end }) =>
@@ -720,7 +722,7 @@ function findTables(shapes: Shape[]): { tables: TableCandidate[]; used: Set<Shap
   );
 
   const arrowheads = shapes.filter(
-    (shape) => shape.paint === 'fill' && !shape.axisAligned && Math.max(width(shape.rect), height(shape.rect)) <= ARROWHEAD,
+    (shape) => shape.paint === 'fill' && !shape.axisAligned && Math.min(width(shape.rect), height(shape.rect)) <= ARROWHEAD,
   );
   const tables: TableCandidate[] = [];
 
@@ -783,6 +785,12 @@ interface Context {
   /** Typical baseline-to-baseline distance, keyed by font size ×2. */
   pitch: Map<number, number>;
   /**
+   * Baseline distances paragraphs are set at, keyed the same way. A thesis is
+   * double spaced with single spaced tables and captions: the typical distance
+   * is one of several, and lines at any of them can belong together.
+   */
+  running: Map<number, number[]>;
+  /**
    * Left edges many lines on the current page start at. A line starting on one
    * of these is aligned to it, however centred it happens to look.
    */
@@ -811,6 +819,24 @@ interface WorkingParagraph {
   markerEnd: number | null;
   textX: number | null;
   tabbed: boolean;
+}
+
+/** An entry of a table of contents, which ends its paragraph wherever it ends. */
+const isContentsEntry = (line: Line) => TOC_LEADER.test(line.runs.map((run) => run.text).join(''));
+
+/**
+ * True for a list item whose text goes on below, under its own first word. The
+ * gap after its marker can be as wide as one between columns.
+ */
+function isHangingItem(segments: Segment[], textX: number | undefined, line: Line, next: Line | undefined): boolean {
+  if (segments.length !== 2 || textX === undefined || !next) return false;
+  return (
+    Math.abs(segments[1].x0 - textX) < 0.5 &&
+    Math.abs(next.x0 - textX) <= 2.5 &&
+    Math.abs(next.size - line.size) <= 0.75 &&
+    splitSegments(next).length === 1 &&
+    !markerOf(next)
+  );
 }
 
 /** The text after a list marker starts here, if the line opens with one. */
@@ -877,10 +903,10 @@ function buildParagraphs(
 ): ParagraphBlock[] {
   const working: WorkingParagraph[] = [];
 
-  for (const line of lines) {
+  for (const [index, line] of lines.entries()) {
     const segments = splitSegments(line);
     const marker = markerOf(line);
-    const tabbed = segments.length > 1;
+    const tabbed = segments.length > 1 && !isHangingItem(segments, marker?.textX, line, lines[index + 1]);
     const current = working[working.length - 1];
 
     const continues = (() => {
@@ -893,7 +919,9 @@ function buildParagraphs(
         current.lines.length >= 2
           ? current.lines[current.lines.length - 1].baseline - current.lines[current.lines.length - 2].baseline
           : pitchFor(context, line.size);
-      if (gap < line.size * 0.6 || gap > expected * 1.18 + 0.5) return false;
+      const usual = current.lines.length === 1 && (context.running.get(Math.round(line.size * 2)) ?? []).some((pitch) => Math.abs(gap - pitch) <= 0.4);
+      if (gap < line.size * 0.6 || (gap > expected * 1.18 + 0.5 && !usual)) return false;
+      if (isContentsEntry(previous) || isContentsEntry(line)) return false;
 
       if (isCentered(previous, container, context) || isCentered(line, container, context)) return false;
 
@@ -1121,9 +1149,12 @@ function finishParagraph(
     if (slack < 24) indentRight = Math.min(indentRight, slack - 12);
   }
 
+  const goesOn = !paragraph.tabbed && !leader && (align === 'justify' || (align === 'left' && lines.length === 1)) && Math.abs(last.x1 - container.right) <= 3;
+
   return {
     kind: 'paragraph',
     page,
+    goesOn,
     runs,
     align,
     indentLeft,
@@ -1623,7 +1654,10 @@ function withLabels(rect: Rect, runs: TextRun[], page: Rect): Rect {
     if (area(next) === area(grown)) break;
     grown = next;
   }
-  return intersect(grown, page) ?? rect;
+  // The caption below stays text, so the top of its letters is kept off the picture.
+  const caption = labels.filter((label) => label.y0 > grown.y1 - 8 && (label.y0 + label.y1) / 2 > grown.y1 && label.x0 < grown.x1 && label.x1 > grown.x0);
+  const y1 = Math.min(grown.y1, ...caption.map((label) => label.y0));
+  return intersect({ ...grown, y1 }, page) ?? rect;
 }
 
 /** Pieces of the same sideways label, joined. */
@@ -1676,7 +1710,7 @@ function buildTable(
   const cellLines = new Map<TableCell, Line[]>();
   for (const cell of cells) cellLines.set(cell, buildLines(cellRuns.get(cell) ?? []));
   const local = pitchFromLineGroups([...cellLines.values()]);
-  const tableContext: Context = { ...context, pitch: new Map([...context.pitch, ...local]) };
+  const tableContext: Context = { ...context, pitch: new Map([...context.pitch, ...local]), running: new Map() };
   if (local.size === 0) {
     // No multi-line cell to learn from: single spacing for the table's text.
     for (const lines of cellLines.values()) {
@@ -1917,6 +1951,34 @@ function computePitch(pages: PageContent[]): Map<number, number> {
   return pitchFromLineGroups(pages.map((page) => buildLines(page.runs)));
 }
 
+/**
+ * The distances between a line that fills the column and the one below it, per
+ * font size, where they recur often enough to be a paragraph's line spacing.
+ */
+function computeRunning(pages: PageContent[], right: number): Map<number, number[]> {
+  const samples = new Map<number, number[]>();
+  for (const page of pages) {
+    const lines = buildLines(page.runs);
+    for (let i = 1; i < lines.length; i++) {
+      const [a, b] = [lines[i - 1], lines[i]];
+      const gap = b.baseline - a.baseline;
+      if (Math.abs(a.size - b.size) > 0.3 || Math.abs(a.x1 - right) > 3 || b.x0 > a.x0 + 40) continue;
+      if (gap < a.size || gap > a.size * 3.2) continue;
+      const key = Math.round(a.size * 2);
+      samples.set(key, [...(samples.get(key) ?? []), gap]);
+    }
+  }
+  const running = new Map<number, number[]>();
+  for (const [key, gaps] of samples) {
+    const often = clusterValues(gaps, 0.2).filter((pitch) => {
+      const count = gaps.filter((gap) => Math.abs(gap - pitch) <= 0.4).length;
+      return count >= 3 && count >= gaps.length * 0.1;
+    });
+    if (often.length > 0) running.set(key, often);
+  }
+  return running;
+}
+
 /** Typical baseline distance per font size, from groups of consecutive lines. */
 function pitchFromLineGroups(groups: Line[][]): Map<number, number> {
   const samples = new Map<number, number[]>();
@@ -2050,7 +2112,13 @@ export function analyzeDocument(pages: PageContent[], order = pages.map((page) =
 
   const chrome = detectChrome(pages, order);
   const margins = computeMargins(pages, chrome);
-  const context: Context = { margins, pageWidth: pages[0].width, pitch: computePitch(pages), edges: [] };
+  const context: Context = {
+    margins,
+    pageWidth: pages[0].width,
+    pitch: computePitch(pages),
+    running: computeRunning(pages, pages[0].width - margins.right),
+    edges: [],
+  };
 
   // Content split by a page break stays split, deliberately. Rejoining it
   // hands pagination back to Word, whose widow control and page capacity do not

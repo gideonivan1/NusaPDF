@@ -48,6 +48,8 @@ export interface ParagraphBlock {
   lineCount: number;
   /** Dominant font size, used for spacing decisions. */
   size: number;
+  /** Its last line reaches the right edge, so the text goes on on the next page. */
+  goesOn?: boolean;
   /** A horizontal rule rendered as this paragraph's bottom border. */
   rule?: { color: string; thickness: number };
 }
