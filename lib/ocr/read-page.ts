@@ -7,7 +7,7 @@
 import type { PDFPageProxy, PageViewport } from 'pdfjs-dist';
 import { readPageContent, type OpsTable } from '../pdf/page-content';
 import type { OcrEngine } from './engine';
-import { detectSkew, detectTables, toGray } from './grid';
+import { detectSkew, detectTables, toGray, type GrayImage, type Grid, type Rule } from './grid';
 import type { MergedWord } from './merge';
 
 /** A word as the text layer needs it: PDF points, in the page's own axes. */
@@ -76,7 +76,38 @@ export async function isScanned(page: PDFPageProxy, ops: OpsTable): Promise<bool
   return covered >= width * height * 0.5 && all - visible <= MIN_TEXT;
 }
 
-export async function readScannedPage(page: PDFPageProxy, options: ReadOptions): Promise<PageReading> {
+/**
+ * True for a page PDF to Word should read rather than copy: a picture of a page,
+ * whether or not an earlier OCR laid invisible text over it. Digital text may
+ * only sit near the edges, where signature footers go; text across the middle of
+ * a picture is a designed cover, which is better kept as it looks.
+ */
+export async function isPictureOfPage(page: PDFPageProxy, ops: OpsTable): Promise<boolean> {
+  const { runs, images, width, height } = await readPageContent(page, ops);
+  const covered = images.reduce((sum, { rect }) => sum + (rect.x1 - rect.x0) * (rect.y1 - rect.y0), 0);
+  const edge = height * 0.12;
+  return (
+    covered >= width * height * 0.5 &&
+    runs.every((run) => !run.text.trim() || run.baseline < edge || run.baseline > height - edge)
+  );
+}
+
+/** A page straightened and read, everything in pixels of the straightened page. */
+export interface SheetReading {
+  /** The page before anything was painted over. */
+  gray: GrayImage;
+  tables: Grid[];
+  /** Horizontal rules outside the tables. */
+  rules: Rule[];
+  /** Lines outside the tables. */
+  around: MergedWord[][];
+  /** Lines per cell, in the order of each table's `cells`. */
+  cells: MergedWord[][][][];
+  viewport: PageViewport;
+  skew: number;
+}
+
+export async function readSheet(page: PDFPageProxy, options: ReadOptions): Promise<SheetReading> {
   const { engine, onProgress } = options;
   const rotation = (page.rotate + (options.rotation ?? 0)) % 360;
   const paper = page.getViewport({ scale: 1, rotation });
@@ -103,36 +134,23 @@ export async function readScannedPage(page: PDFPageProxy, options: ReadOptions):
   let sheet = blank(viewport.width, viewport.height);
   await page.render({ canvas: sheet.canvas, canvasContext: sheet.context, viewport }).promise;
 
-  const { width, height } = sheet.canvas;
-  const skew = detectSkew(grayOf(sheet));
+  let gray = grayOf(sheet);
+  const skew = detectSkew(gray);
   if (skew !== 0) {
+    const { width, height } = sheet.canvas;
     const straight = blank(width, height);
-    straight.context.translate(width / 2, height / 2);
-    straight.context.rotate((-skew * Math.PI) / 180);
-    straight.context.drawImage(sheet.canvas, -width / 2, -height / 2);
-    straight.context.resetTransform();
+    straighten(straight.context, sheet.canvas, skew);
     release(sheet);
     sheet = straight;
+    gray = grayOf(sheet);
   }
 
-  const existing = await existingText(page, viewport);
-  const place = placer(viewport, skew, width, height);
-  const finish = (lines: MergedWord[][], offsetX = 0, offsetY = 0) =>
-    lines
-      .map((line) =>
-        line
-          .map((word) => place(word, offsetX, offsetY))
-          .filter(({ box }) => !existing.some((other) => coveredBy(box, other)))
-          .map(({ word }) => word),
-      )
-      .filter((line) => line.length > 0);
-
-  const tables = detectTables(grayOf(sheet));
+  const { tables, rules } = detectTables(gray);
   const total = tables.reduce((sum, { cells }) => sum + cells.length, 1);
   let done = 0;
   const tick = () => onProgress?.(++done, total);
 
-  const readCell = async ([x0, y0, x1, y1]: Box) => {
+  const readCell = async ([x0, y0, x1, y1]: Box): Promise<MergedWord[][]> => {
     const [left, top] = [x0 + INSET, y0 + INSET];
     const [w, h] = [x1 - INSET - left, y1 - INSET - top];
     if (w < 8 || h < 8) return [];
@@ -140,20 +158,25 @@ export async function readScannedPage(page: PDFPageProxy, options: ReadOptions):
     cell.context.drawImage(sheet.canvas, left, top, w, h, PADDING, PADDING, w, h);
     const lines = await engine.read(cell.canvas, 'block');
     release(cell);
-    return finish(lines, left - PADDING, top - PADDING);
+    const [dx, dy] = [left - PADDING, top - PADDING];
+    return lines.map((line) =>
+      line.map((word) => {
+        const [a, b, c, d] = word.box;
+        return { ...word, box: [a + dx, b + dy, c + dx, d + dy], baseline: word.baseline + dy };
+      }),
+    );
   };
 
-  const readTables = await Promise.all(
-    tables.map(async ({ rows, columns, cells }) => {
-      const grid: PlacedWord[][][][] = rows.slice(1).map(() => columns.slice(1).map(() => []));
-      await Promise.all(
-        cells.map(async ({ box, row, column }) => {
-          grid[row][column] = await readCell(box);
+  const cells = await Promise.all(
+    tables.map((table) =>
+      Promise.all(
+        table.cells.map(async ({ box }) => {
+          const lines = await readCell(box);
           tick();
+          return lines;
         }),
-      );
-      return grid;
-    }),
+      ),
+    ),
   );
 
   // Whatever surrounds the tables is read as ordinary text.
@@ -166,6 +189,33 @@ export async function readScannedPage(page: PDFPageProxy, options: ReadOptions):
   release(sheet);
   tick();
 
+  return { gray, tables, rules, around, cells, viewport, skew };
+}
+
+/** Draws a page so that lines tilted by `skew` degrees come out level. */
+export function straighten(context: CanvasRenderingContext2D, page: HTMLCanvasElement, skew: number): void {
+  const { width, height } = page;
+  context.translate(width / 2, height / 2);
+  context.rotate((-skew * Math.PI) / 180);
+  context.drawImage(page, -width / 2, -height / 2);
+  context.resetTransform();
+}
+
+export async function readScannedPage(page: PDFPageProxy, options: ReadOptions): Promise<PageReading> {
+  const { gray, tables, around, cells, viewport, skew } = await readSheet(page, options);
+
+  const existing = await existingText(page, viewport);
+  const place = placer(viewport, skew, gray.width, gray.height);
+  const finish = (lines: MergedWord[][]) =>
+    lines
+      .map((line) =>
+        line
+          .map(place)
+          .filter(({ box }) => !existing.some((other) => coveredBy(box, other)))
+          .map(({ word }) => word),
+      )
+      .filter((line) => line.length > 0);
+
   // Text above a table goes before it, so a copied page reads in order.
   const blocks: Block[] = [];
   const tops = tables.map(({ rows }) => rows[0]);
@@ -173,7 +223,12 @@ export async function readScannedPage(page: PDFPageProxy, options: ReadOptions):
     const [from, to] = [tops[i - 1] ?? -Infinity, tops[i] ?? Infinity];
     const lines = finish(around.filter(([word]) => word && word.box[1] >= from && word.box[1] < to));
     if (lines.length > 0) blocks.push({ kind: 'text', lines });
-    if (i < tables.length) blocks.push({ kind: 'table', rows: readTables[i] });
+    if (i < tables.length) {
+      const { rows, columns } = tables[i];
+      const grid: PlacedWord[][][][] = rows.slice(1).map(() => columns.slice(1).map(() => []));
+      for (const [k, { row, column }] of tables[i].cells.entries()) grid[row][column] = finish(cells[i][k]);
+      blocks.push({ kind: 'table', rows: grid });
+    }
   }
 
   return {
@@ -183,7 +238,12 @@ export async function readScannedPage(page: PDFPageProxy, options: ReadOptions):
   };
 }
 
-type Box = [number, number, number, number];
+export type Box = [number, number, number, number];
+
+/** Where the word stands. Tesseract's own figure is sometimes off by a line. */
+export function baselineOf({ box, baseline }: MergedWord): number {
+  return baseline > box[1] && baseline <= box[3] * 2 - box[1] ? baseline : box[3];
+}
 
 /** Turns pixels on the straightened page into PDF points on the page as it is. */
 function placer(viewport: PageViewport, skew: number, width: number, height: number) {
@@ -194,21 +254,21 @@ function placer(viewport: PageViewport, skew: number, width: number, height: num
     return [fromX * cos - fromY * sin + width / 2, fromX * sin + fromY * cos + height / 2];
   };
 
-  return (word: MergedWord, offsetX: number, offsetY: number): { word: PlacedWord; box: Box } => {
+  return (word: MergedWord): { word: PlacedWord; box: Box } => {
     const [x0, y0, x1, y1] = word.box;
-    // Tesseract's line metrics are occasionally wild on short lines; the word's
-    // own box is then the better guide.
+    // The line height is occasionally wild on short lines; the word's own box is
+    // then the better guide.
     const tall = y1 - y0;
-    const baseline = word.baseline > y0 && word.baseline <= y1 + tall ? word.baseline : y1;
+    const baseline = baselineOf(word);
     const size = word.size >= tall * 0.8 && word.size <= tall * 3 ? word.size : tall;
 
-    const start = unturn(x0 + offsetX, baseline + offsetY);
-    const end = unturn(x1 + offsetX, baseline + offsetY);
+    const start = unturn(x0, baseline);
+    const end = unturn(x1, baseline);
     const [x, y] = viewport.convertToPdfPoint(...start) as [number, number];
     const [endX, endY] = viewport.convertToPdfPoint(...end) as [number, number];
 
-    const [left, middle] = unturn(x0 + offsetX, (y0 + y1) / 2 + offsetY);
-    const [right] = unturn(x1 + offsetX, (y0 + y1) / 2 + offsetY);
+    const [left, middle] = unturn(x0, (y0 + y1) / 2);
+    const [right] = unturn(x1, (y0 + y1) / 2);
     return {
       word: {
         text: word.text,
@@ -241,7 +301,7 @@ async function existingText(page: PDFPageProxy, viewport: PageViewport): Promise
   });
 }
 
-function coveredBy(word: Box, other: Box): boolean {
+export function coveredBy(word: Box, other: Box): boolean {
   const width = Math.min(word[2], other[2]) - Math.max(word[0], other[0]);
   const height = Math.min(word[3], other[3]) - Math.max(word[1], other[1]);
   return width > 0 && height > 0 && width * height > (word[2] - word[0]) * (word[3] - word[1]) * 0.5;

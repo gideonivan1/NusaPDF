@@ -44,6 +44,8 @@ export interface TextRun {
   font: FontStyle;
   /** `#rrggbb`. */
   color: string;
+  /** Read by OCR, and possibly wrong. */
+  uncertain?: boolean;
 }
 
 export interface Shape {
@@ -73,6 +75,12 @@ export interface PageContent {
   runs: TextRun[];
   shapes: Shape[];
   images: ImagePlacement[];
+  /**
+   * Ink on a scan that is not text. Kept apart from `images` because it lies
+   * behind the text rather than in line with it: a stamp overlaps a name.
+   * `source` is where it is on the page, `rect` where it goes in Word.
+   */
+  pictures?: { rect: Rect; source: Rect }[];
 }
 
 type Matrix = [number, number, number, number, number, number];

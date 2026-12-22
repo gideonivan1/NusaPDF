@@ -102,9 +102,10 @@ export default function BantuanPage() {
       </p>
       <ul>
         <li>
-          <strong>PDF to Word</strong> mengambil teks tiap halaman dan menyusunnya kembali
-          menjadi paragraf yang bisa langsung diedit. Tata letak asli — kolom, kotak teks,
-          posisi gambar — tidak direkonstruksi.
+          <strong>PDF to Word</strong> menyusun ulang tiap halaman mengikuti tata letak
+          aslinya, dengan paragraf dan tabel yang bisa langsung diedit. Halaman hasil pindai
+          dibaca dengan OCR; kata yang meragukan diberi stabilo kuning supaya mudah
+          diperiksa.
         </li>
         <li>
           <strong>PDF to PowerPoint</strong> menjadikan setiap halaman satu slide berisi

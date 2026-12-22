@@ -17,6 +17,8 @@ export interface StyledRun {
   size: number;
   color: string;
   underline?: boolean;
+  /** Marked for the reader to check. */
+  highlight?: boolean;
 }
 
 export interface TabStop {
@@ -60,6 +62,10 @@ export interface FigureBlock {
   format: 'jpeg' | 'png';
   /** A page drawn as a single picture, placed behind everything at 0,0. */
   fullPage?: boolean;
+  /** Placed on the page behind the text, taking no room in the flow. */
+  floating?: boolean;
+  /** Where to cut it from, when that is not where it goes. */
+  source?: Rect;
 }
 
 export interface Border {

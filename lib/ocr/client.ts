@@ -4,7 +4,8 @@ import { NusaError, toErrorCode } from '@/lib/errors';
 import type { TextLayer } from '@/lib/pdf/client';
 import { getLoadedDocument } from '@/lib/pdf/render';
 import { openEngine, type OcrEngine } from './engine';
-import { isScanned, readScannedPage } from './read-page';
+import { isPictureOfPage, isScanned, readScannedPage, type ReadOptions } from './read-page';
+import { measureScan, type ScanPage } from './scan-page';
 
 /** Copied here by scripts/copy-pdf-worker.mjs. */
 const ASSETS = '/tesseract';
@@ -27,23 +28,50 @@ export interface OcrResult {
   skipped: number;
 }
 
+interface RunOptions {
+  signal: AbortSignal;
+  onProgress: (done: number, label: string) => void;
+}
+
 /**
  * Reads scanned pages on this device. The engine and its language models are
  * downloaded from our own origin; the pages themselves go nowhere.
  */
-export async function recognizePages(
-  jobs: OcrJob[],
-  { signal, onProgress }: { signal: AbortSignal; onProgress: (done: number, label: string) => void },
-): Promise<OcrResult> {
-  onProgress(0, 'Memeriksa halaman…');
+export async function recognizePages(jobs: OcrJob[], options: RunOptions): Promise<OcrResult> {
+  options.onProgress(0, 'Memeriksa halaman…');
   const scanned: OcrJob[] = [];
   for (const job of jobs) {
-    signal.throwIfAborted();
+    options.signal.throwIfAborted();
     const { doc, OPS } = await getLoadedDocument(job.id);
     if (await isScanned(await doc.getPage(job.pageIndex + 1), OPS)) scanned.push(job);
   }
-  const skipped = jobs.length - scanned.length;
-  if (scanned.length === 0) return { pages: [], skipped };
+
+  const pages = await readAll(scanned, options, async (job, reading) => {
+    const { doc } = await getLoadedDocument(job.id);
+    const { lines } = await readScannedPage(await doc.getPage(job.pageIndex + 1), { ...reading, rotation: job.rotation });
+    return { id: job.id, pageIndex: job.pageIndex, lines };
+  });
+  return { pages, skipped: jobs.length - scanned.length };
+}
+
+/** Measures the scanned pages among `pageNumbers`, for PDF to Word to rebuild. */
+export async function measureScans(id: string, pageNumbers: number[], options: RunOptions): Promise<ScanPage[]> {
+  const { doc, OPS } = await getLoadedDocument(id);
+  const scanned: number[] = [];
+  for (const pageNumber of pageNumbers) {
+    options.signal.throwIfAborted();
+    if (await isPictureOfPage(await doc.getPage(pageNumber), OPS)) scanned.push(pageNumber);
+  }
+  return readAll(scanned, options, async (pageNumber, reading) => measureScan(await doc.getPage(pageNumber), OPS, reading));
+}
+
+/** Runs `read` over every job, two at a time where the device can take it. */
+async function readAll<Job, Result>(
+  jobs: Job[],
+  { signal, onProgress }: RunOptions,
+  read: (job: Job, reading: ReadOptions) => Promise<Result>,
+): Promise<Result[]> {
+  if (jobs.length === 0) return [];
 
   // Two workers per page read at once, each holding a model in memory.
   const cores = navigator.hardwareConcurrency ?? 2;
@@ -58,9 +86,39 @@ export async function recognizePages(
     signal.addEventListener('abort', () => reject(new NusaError('E_CANCELED')), { once: true });
   });
 
+  const work = async () => {
+    const engine = await opening;
+    const results: Result[] = [];
+    const progress = jobs.map(() => 0);
+    let finished = 0;
+    const report = () => {
+      const done = progress.reduce((sum, value) => sum + value, 0) / jobs.length;
+      onProgress(done, `Membaca halaman ${Math.min(finished + 1, jobs.length)} dari ${jobs.length}…`);
+    };
+    report();
+
+    const queue = jobs.entries();
+    const readNext = async () => {
+      for (const [index, job] of queue) {
+        signal.throwIfAborted();
+        results[index] = await read(job, {
+          engine,
+          createCanvas: (width, height) => Object.assign(document.createElement('canvas'), { width, height }),
+          onProgress: (done, total) => {
+            progress[index] = done / total;
+            report();
+          },
+        });
+        finished++;
+        report();
+      }
+    };
+    await Promise.all(Array.from({ length: parallel }, readNext));
+    return results;
+  };
+
   try {
-    const pages = await Promise.race([readAll(scanned, opening, parallel, signal, onProgress), cancelled]);
-    return { pages, skipped };
+    return await Promise.race([work(), cancelled]);
   } catch (error) {
     if (error instanceof NusaError) throw error;
     // Tesseract rejects with bare strings, and a crashed module says "Aborted",
@@ -70,47 +128,6 @@ export async function recognizePages(
   } finally {
     void opening.then((engine) => engine.close()).catch(() => {});
   }
-}
-
-async function readAll(
-  jobs: OcrJob[],
-  opening: Promise<OcrEngine>,
-  parallel: number,
-  signal: AbortSignal,
-  onProgress: (done: number, label: string) => void,
-): Promise<OcrPage[]> {
-  const engine = await opening;
-  const pages: OcrPage[] = [];
-  const progress = jobs.map(() => 0);
-  let finished = 0;
-  const report = () => {
-    const done = progress.reduce((sum, value) => sum + value, 0) / jobs.length;
-    onProgress(done, `Membaca halaman ${Math.min(finished + 1, jobs.length)} dari ${jobs.length}…`);
-  };
-  report();
-
-  const queue = jobs.entries();
-  const readNext = async () => {
-    for (const [index, job] of queue) {
-      signal.throwIfAborted();
-      const { doc } = await getLoadedDocument(job.id);
-      const page = await doc.getPage(job.pageIndex + 1);
-      const { lines } = await readScannedPage(page, {
-        engine,
-        rotation: job.rotation,
-        createCanvas: (width, height) => Object.assign(document.createElement('canvas'), { width, height }),
-        onProgress: (done, total) => {
-          progress[index] = done / total;
-          report();
-        },
-      });
-      pages.push({ id: job.id, pageIndex: job.pageIndex, lines });
-      finished++;
-      report();
-    }
-  };
-  await Promise.all(Array.from({ length: parallel }, readNext));
-  return pages;
 }
 
 async function openBrowserEngine(parallel: number): Promise<OcrEngine> {

@@ -58,6 +58,16 @@ function union(a: Rect, b: Rect): Rect {
   };
 }
 
+/**
+ * Whether the gaps between words are as wide as a plain space, where that can be
+ * told. One full line says nothing about justification otherwise.
+ */
+function hasNaturalSpacing({ runs, size }: Line): boolean {
+  if (runs.length < 2 || runs.some((run) => /\S\s+\S/.test(run.text))) return false;
+  const gaps = runs.slice(1).map((run, i) => run.x0 - runs[i].x1);
+  return gaps.every((gap) => gap > 0) && gaps.reduce((sum, gap) => sum + gap, 0) / gaps.length < size * 0.36;
+}
+
 function expand(r: Rect, by: number): Rect {
   return { x0: r.x0 - by, y0: r.y0 - by, x1: r.x1 + by, y1: r.y1 + by };
 }
@@ -264,6 +274,7 @@ function toStyled(run: TextRun, text: string, underline: boolean): StyledRun {
     size: Math.round(run.size * 2) / 2,
     color: run.color,
     underline: underline || undefined,
+    highlight: run.uncertain || undefined,
   };
 }
 
@@ -274,7 +285,8 @@ function sameStyle(a: StyledRun, b: StyledRun): boolean {
     a.font.italic === b.font.italic &&
     a.size === b.size &&
     a.color === b.color &&
-    Boolean(a.underline) === Boolean(b.underline)
+    Boolean(a.underline) === Boolean(b.underline) &&
+    Boolean(a.highlight) === Boolean(b.highlight)
   );
 }
 
@@ -960,7 +972,8 @@ function finishParagraph(
       const rights = inner.map((line) => line.x1);
       const maxRight = Math.max(...rights);
       const spread = maxRight - Math.min(...rights);
-      if (spread <= 2.5 && inner.length >= 1) {
+      // A last line longer than the ones above it rules out justified text.
+      if (spread <= 2.5 && inner.length >= 1 && lines.at(-1)!.x1 <= maxRight + 2.5 && !(inner.length === 1 && hasNaturalSpacing(inner[0]))) {
         align = 'justify';
         indentRight = Math.max(0, container.right - maxRight - 1.5);
       }
@@ -1397,7 +1410,10 @@ function analyzePage(content: PageContent, chrome: Chrome, context: Context): Pa
   };
 
   const tree = cut(atoms);
-  const blocks = renderRegion(tree, container, context, page, underline.runs);
+  const floating = (content.pictures ?? []).map(
+    ({ rect, source }): FigureBlock => ({ kind: 'figure', page, rect, source, scale: 3, format: 'jpeg', floating: true }),
+  );
+  const blocks = [...floating, ...renderRegion(tree, container, context, page, underline.runs)];
 
   return { pageNumber: page, width: content.width, height: content.height, blocks };
 }
@@ -1667,7 +1683,9 @@ function computeMargins(pages: PageContent[], chrome: Chrome): DocumentModel['ma
   // document inserts a page break before each original page, so a margin
   // that is too generous would push the last lines onto a page of their own.
   const top = Math.max(14, Math.min(72, percentile(tops, 0.05, 72) - 2));
-  let bottom = Math.max(14, Math.min(72, H - Math.max(...bottoms, H - 72) - 4));
+  // Scanned pages are measured less exactly, so they get more room to spare.
+  const spare = pages.some((page) => page.pictures) ? 34 : 4;
+  let bottom = Math.max(14, Math.min(72, H - Math.max(...bottoms, H - 72) - spare));
   if (chrome.footer) bottom = Math.max(14, Math.min(bottom, H - chrome.footer.top - 2));
 
   return { top, bottom, left, right };

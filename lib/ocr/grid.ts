@@ -73,7 +73,7 @@ const REACH = 12;
  */
 const MIN_DRAWN = 0.25;
 
-interface Rule {
+export interface Rule {
   /** Where it sits across its own direction: y of a horizontal rule. */
   position: number;
   from: number;
@@ -189,8 +189,12 @@ export interface Grid {
   cells: Cell[];
 }
 
-/** The ruled tables on the page, top to bottom. A table is a set of rules that touch. */
-export function detectTables(image: GrayImage): Grid[] {
+/**
+ * The ruled tables on the page, top to bottom, and the horizontal rules that
+ * belong to none: underlines and the lines under a letterhead. A table is a set
+ * of rules that touch.
+ */
+export function detectTables(image: GrayImage): { tables: Grid[]; rules: Rule[] } {
   const horizontal = findRules(image, false);
   const vertical = findRules(image, true);
 
@@ -203,13 +207,17 @@ export function detectTables(image: GrayImage): Grid[] {
     }
   }
 
+  const rules: Rule[] = [];
   const tables = collect().flatMap((members): Grid[] => {
     const across = members.filter((i) => i < horizontal.length).map((i) => horizontal[i]);
     const down = members.filter((i) => i >= horizontal.length).map((i) => vertical[i - horizontal.length]);
     const rows = linesOf(across);
     const columns = linesOf(down);
     // Two lines each way is a frame around something, not a table.
-    if (rows.length < 2 || columns.length < 3) return [];
+    if (rows.length < 2 || columns.length < 3) {
+      rules.push(...across);
+      return [];
+    }
     return [{ rows, columns, cells: cellsOf(rows, columns, across, down) }];
   });
 
@@ -218,10 +226,11 @@ export function detectTables(image: GrayImage): Grid[] {
     a.columns.at(-1)! < b.columns.at(-1)! &&
     a.rows[0] > b.rows[0] &&
     a.rows.at(-1)! < b.rows.at(-1)!;
-  return tables
+  const outer = tables
     // A table within a cell is read as part of that cell, not a second time.
     .filter((table) => !tables.some((other) => other !== table && inside(table, other)))
     .sort((a, b) => a.rows[0] - b.rows[0]);
+  return { tables: outer, rules };
 }
 
 function cellsOf(rows: number[], columns: number[], across: Rule[], down: Rule[]): Cell[] {

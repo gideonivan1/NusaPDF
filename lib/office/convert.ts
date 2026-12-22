@@ -2,6 +2,7 @@
 
 import { NusaError } from '@/lib/errors';
 import { extractParagraphs, extractTable, getLoadedDocument, pagesToImages } from '@/lib/pdf/render';
+import type { ScanPage } from '@/lib/ocr/scan-page';
 import { convertPdfToDocx, type CanvasBackend } from './pdf-to-docx';
 import {
   A4_LANDSCAPE,
@@ -67,6 +68,25 @@ const browserCanvas: CanvasBackend = {
   },
 };
 
+/** `teks` reads scanned pages with OCR; `gambar` places them as pictures. */
+export type ScanMode = 'teks' | 'gambar';
+
+export interface WordOptions {
+  scans: ScanMode;
+  /** Highlight the words OCR was unsure of. */
+  markUncertain: boolean;
+  onProgress?: Progress;
+  signal: AbortSignal;
+}
+
+export interface WordResult {
+  blob: Blob;
+  scannedPages: number;
+  /** Words read from scans, and how many of them may be wrong. */
+  words: number;
+  doubtful: number;
+}
+
 /**
  * Rebuilds the PDF as an editable Word document that keeps its layout: real
  * paragraphs with their fonts, spacing, indents and alignment; real tables
@@ -76,21 +96,40 @@ const browserCanvas: CanvasBackend = {
 export async function pdfToWord(
   docId: string,
   pageNumbers: number[],
-  onProgress?: Progress,
-  signal?: AbortSignal,
-): Promise<Blob> {
+  { scans: scanMode, markUncertain, onProgress, signal }: WordOptions,
+): Promise<WordResult> {
   const [docx, { doc, OPS }] = await Promise.all([import('docx'), getLoadedDocument(docId)]);
+
+  // Reading takes nearly all of the time, so it gets most of the bar.
+  let read = 0;
+  let scans: ScanPage[] = [];
+  if (scanMode === 'teks') {
+    const { measureScans } = await import('@/lib/ocr/client');
+    scans = await measureScans(docId, pageNumbers, {
+      signal,
+      onProgress: (done, label) => onProgress?.(done * 0.85, 1, label),
+    });
+    if (scans.length > 0) read = 0.85;
+  }
 
   const { document } = await convertPdfToDocx(doc, pageNumbers, {
     pdfjsOps: OPS,
     docx,
     canvas: browserCanvas,
-    onProgress,
+    scans,
+    markUncertain,
+    onProgress: (done, total, label) => onProgress?.(read + (1 - read) * (done / total), 1, label),
     signal,
   });
 
   onProgress?.(1, 1, 'Menyusun dokumen Word…');
-  return docx.Packer.toBlob(document);
+  const words = scans.filter((scan) => !scan.mostlyPicture).flatMap((scan) => scan.lines.flatMap((line) => line.words));
+  return {
+    blob: await docx.Packer.toBlob(document),
+    scannedPages: scans.length,
+    words: words.length,
+    doubtful: words.filter((word) => word.uncertain).length,
+  };
 }
 
 /* ==========================================================================

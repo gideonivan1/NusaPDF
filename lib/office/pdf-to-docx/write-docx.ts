@@ -42,8 +42,12 @@ const WORD_BASELINE = 0.8;
 /** Word's paragraph mark under an inline picture adds a sliver of descent. */
 const PICTURE_DESCENT = 0.3;
 
+/** Height of a paragraph that only anchors a picture to the page, in points. */
+const ANCHOR = 1;
+
 const twips = (points: number) => Math.round(points * 20);
 const pixels = (points: number) => Math.max(1, Math.round((points * 96) / 72));
+const emu = (points: number) => Math.round(points * 12700);
 const hex = (color: string) => color.replace('#', '').toUpperCase();
 
 interface Flow {
@@ -101,6 +105,7 @@ export function buildDocx(
       italics: run.font.italic || undefined,
       color: run.color && run.color !== '#000000' ? hex(run.color) : undefined,
       underline: run.underline ? {} : undefined,
+      highlight: run.highlight ? ('yellow' as const) : undefined,
     };
 
     if (run.pageField) return [new TextRun({ ...base, children: [PageNumber.CURRENT] })];
@@ -153,7 +158,8 @@ export function buildDocx(
       return new Paragraph({
         children: [],
         pageBreakBefore: pageBreak || undefined,
-        spacing: { before: twips(before), after: 0, line: twips(1), lineRule: LineRuleType.EXACT },
+        // Word reads a negative distance as an enormous one.
+        spacing: { before: twips(Math.max(0, before)), after: 0, line: twips(1), lineRule: LineRuleType.EXACT },
         indent: { left: twips(block.indentLeft), right: twips(block.indentRight) },
         border: {
           bottom: {
@@ -206,7 +212,7 @@ export function buildDocx(
     const w = block.rect.x1 - block.rect.x0;
     const h = block.rect.y1 - block.rect.y0;
 
-    if (block.fullPage) {
+    if (block.fullPage || block.floating) {
       return new Paragraph({
         children: [
           new ImageRun({
@@ -214,8 +220,8 @@ export function buildDocx(
             data: image.data,
             transformation: { width: pixels(w), height: pixels(h) },
             floating: {
-              horizontalPosition: { relative: HorizontalPositionRelativeFrom.PAGE, offset: 0 },
-              verticalPosition: { relative: VerticalPositionRelativeFrom.PAGE, offset: 0 },
+              horizontalPosition: { relative: HorizontalPositionRelativeFrom.PAGE, offset: emu(block.rect.x0) },
+              verticalPosition: { relative: VerticalPositionRelativeFrom.PAGE, offset: emu(block.rect.y0) },
               behindDocument: true,
               allowOverlap: true,
               wrap: { type: TextWrappingType.NONE },
@@ -223,7 +229,7 @@ export function buildDocx(
           }),
         ],
         pageBreakBefore: pageBreak || undefined,
-        spacing: { before: 0, after: 0, line: twips(1), lineRule: LineRuleType.EXACT },
+        spacing: { before: 0, after: 0, line: twips(ANCHOR), lineRule: LineRuleType.EXACT },
         run: { size: 2 },
         widowControl: false,
       });
@@ -354,6 +360,15 @@ export function buildDocx(
         flow.page = block.page;
       }
 
+      // Its paragraph only anchors the picture; the text carries on from where
+      // it was.
+      if (block.kind === 'figure' && block.floating) {
+        const anchor = figureOf(block, container, 0, startsPage);
+        if (anchor) out.push(anchor);
+        flow.cursor += ANCHOR;
+        return;
+      }
+
       const top = topOf(block);
       let gap = top - flow.cursor;
       let pageBreak = startsPage;
@@ -415,7 +430,10 @@ export function buildDocx(
     0,
     Math.min(
       model.margins.top,
-      ...model.pages.filter((page) => page.blocks.length > 0 && !isFullPage(page.blocks[0])).map((page) => topOf(page.blocks[0])),
+      ...model.pages
+        .map((page) => page.blocks.find((block) => !isFloating(block)))
+        .filter((block) => block !== undefined && !isFullPage(block))
+        .map((block) => topOf(block!)),
     ),
   );
 
@@ -536,6 +554,10 @@ function fitLayoutRows(blocks: Block[]): void {
     }
     if (block.layout) block.rect = { ...block.rect, y0: block.rows[0].top };
   }
+}
+
+function isFloating(block: Block): boolean {
+  return block.kind === 'figure' && Boolean(block.floating);
 }
 
 function isFullPage(block: Block): boolean {

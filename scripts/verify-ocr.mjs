@@ -1,7 +1,7 @@
 /**
  * Verifies OCR end to end: scans are drawn with the bundled fonts, so every
  * word and its place on the page are known, then read and turned into a
- * searchable PDF by the same code the site runs.
+ * searchable PDF, or a Word document, by the same code the site runs.
  *
  * Also guards the reason two models are needed: `ind` alone turns "87,5%" into
  * "87,526".
@@ -10,10 +10,14 @@
  */
 import { fileURLToPath } from 'node:url';
 import { createCanvas, GlobalFonts } from '@napi-rs/canvas';
+import * as docx from 'docx';
+import { strFromU8, unzipSync } from 'fflate';
 import { degrees, PDFDocument, StandardFonts } from 'pdf-lib';
 import { detectSkew, detectTables, toGray } from '../lib/ocr/grid.ts';
 import { mergeReadings } from '../lib/ocr/merge.ts';
-import { isScanned, readScannedPage } from '../lib/ocr/read-page.ts';
+import { isPictureOfPage, isScanned, readScannedPage } from '../lib/ocr/read-page.ts';
+import { measureScan } from '../lib/ocr/scan-page.ts';
+import { convertPdfToDocx } from '../lib/office/pdf-to-docx/index.ts';
 import { addTextLayer } from '../lib/pdf/worker.ts';
 import { openNodeEngine } from './ocr-engine.mjs';
 
@@ -109,7 +113,7 @@ console.log('\nkemiringan dan garis tabel');
   const skew = detectSkew(grayOf(sheet(ruled, 1.2)));
   checkThat('kemiringan 1,2° terukur', Math.abs(skew - 1.2) <= 0.1, `terukur ${skew.toFixed(2)}°`);
 
-  const tables = detectTables(grayOf(sheet(ruled)));
+  const { tables } = detectTables(grayOf(sheet(ruled)));
   const cells = tables[0]?.cells.map(({ box }) => box.map((v) => Math.round(v / 50) * 50).join(','));
   checkThat(
     'sel gabungan mendatar dan menurun terbaca sebagai satu sel',
@@ -117,9 +121,9 @@ console.log('\nkemiringan dan garis tabel');
       JSON.stringify(['150,300,1500,400', '150,400,600,700', '600,400,1050,550', '1050,400,1500,550', '600,550,1050,700', '1050,550,1500,700']),
     JSON.stringify(cells),
   );
-  checkThat('halaman teks tidak dikira tabel', detectTables(grayOf(sheet(writeText))).length === 0);
+  checkThat('halaman teks tidak dikira tabel', detectTables(grayOf(sheet(writeText))).tables.length === 0);
 
-  const two = detectTables(
+  const { tables: two } = detectTables(
     grayOf(
       sheet((context) => {
         ruled(context);
@@ -135,7 +139,7 @@ console.log('\nkemiringan dan garis tabel');
     context.strokeRect(100, 150, 1450, 1000);
     writeText(context);
   });
-  checkThat('bingkai di sekeliling teks bukan tabel', detectTables(grayOf(framed)).length === 0);
+  checkThat('bingkai di sekeliling teks bukan tabel', detectTables(grayOf(framed)).tables.length === 0);
 }
 
 /* ============================================= PDF pindai -> PDF bisa dicari */
@@ -190,6 +194,78 @@ const readings = await Promise.all(
   pageNumbers.slice(0, 5).map(async (number) =>
     readScannedPage(await scans.getPage(number), { engine, createCanvas, rotation: PAGES[number - 1]?.rotation }),
   ),
+);
+
+/* ---------------------------------------------- surat pindai untuk Word */
+
+for (const [file, name] of [['Regular', 'Surat'], ['Bold', 'Surat Tebal']]) {
+  GlobalFonts.registerFromPath(fileURLToPath(new URL(`../public/fonts/LiberationSerif-${file}.ttf`, import.meta.url)), name);
+}
+const OPENING =
+  'Sehubungan dengan pelaksanaan kegiatan Tahun Anggaran 2025, bersama ini kami sampaikan bahwa realisasi keuangan sampai dengan bulan September telah mencapai 72,4% dari pagu yang tersedia.';
+const CLOSING =
+  'Berdasarkan hasil evaluasi, terdapat keterlambatan pengadaan material di beberapa lokasi pekerjaan. Untuk itu diminta perhatian Saudara agar pekerjaan dapat selesai tepat waktu sesuai kontrak.';
+
+const pt = (points) => (points * DPI) / 72;
+/** Justified text 450pt wide, the way a letter is set. */
+const paragraph = (context, text, x, y) => {
+  context.font = `${pt(12)}px Surat`;
+  const width = (line) => context.measureText(line.join('')).width;
+  const lines = [[]];
+  let room = pt(450 - 36);
+  for (const word of text.split(' ')) {
+    if (context.measureText([...lines.at(-1), word].join(' ')).width > room) {
+      lines.push([]);
+      room = pt(450);
+    }
+    lines.at(-1).push(word);
+  }
+  lines.forEach((line, i) => {
+    let at = pt(x + (i === 0 ? 36 : 0));
+    const natural = context.measureText(' ').width;
+    const gap = i === lines.length - 1 ? natural : (pt(450 - (i === 0 ? 36 : 0)) - width(line)) / (line.length - 1);
+    for (const word of line) {
+      context.fillText(word, at, pt(y + i * 18));
+      at += context.measureText(word).width + gap;
+    }
+  });
+};
+const letter = (x) => (context) => {
+  context.font = `${pt(14)}px Surat Tebal`;
+  context.textAlign = 'center';
+  context.fillText('LAPORAN PELAKSANAAN KEGIATAN', pt(x + 225), pt(112));
+  context.textAlign = 'left';
+  paragraph(context, OPENING, x, 140);
+  paragraph(context, CLOSING, x, 206);
+
+  for (const y of [280, 310, 340]) context.fillRect(pt(x), pt(y), pt(450), 3);
+  for (const at of [0, 300, 450]) context.fillRect(pt(x + at), pt(280), 3, pt(60) + 3);
+  context.font = `${pt(12)}px Surat`;
+  context.fillText('Pembangunan jaringan perpipaan', pt(x + 6), pt(299));
+  context.fillText('75,20%', pt(x + 350), pt(299));
+  context.fillText('Rehabilitasi gedung sekolah', pt(x + 6), pt(329));
+  context.fillText('64,05%', pt(x + 350), pt(329));
+
+  context.strokeStyle = '#2040a0';
+  context.lineWidth = 5;
+  context.beginPath();
+  context.arc(pt(x + 330), pt(480), pt(45), 0, 2 * Math.PI);
+  context.stroke();
+};
+
+const letters = await PDFDocument.create();
+for (const [x, tilt] of [[72, 0.8], [84, -0.5]]) {
+  const page = letters.addPage([595.4, 842]);
+  page.drawImage(await letters.embedJpg(await sheet(letter(x), tilt).encode('jpeg', 80)), { x: 0, y: 0, width: 595.4, height: 842 });
+}
+letters.addPage([595.4, 842]).drawText('Halaman digital biasa di akhir berkas', {
+  x: 84, y: 740, size: 12, font: await letters.embedFont(StandardFonts.Helvetica),
+});
+const letterPdf = await open(await letters.save());
+const chosen = [];
+for (const number of [1, 2, 3]) chosen.push(await isPictureOfPage(await letterPdf.getPage(number), pdfjs.OPS));
+const measured = await Promise.all(
+  [1, 2].map(async (number) => measureScan(await letterPdf.getPage(number), pdfjs.OPS, { engine, createCanvas })),
 );
 await engine.close();
 
@@ -266,6 +342,61 @@ console.log('\ntampilan');
     equal.push((await render(scans, number, turn)).equals(await render(output, number, turn)));
   }
   checkThat('setiap halaman tampak sama persis dengan aslinya', equal.every(Boolean), String(equal));
+}
+
+console.log('\nPDF pindai -> Word');
+{
+  const toWord = async (scans, markUncertain) => {
+    const { document } = await convertPdfToDocx(letterPdf, [1, 2, 3], {
+      pdfjsOps: pdfjs.OPS,
+      docx,
+      canvas: {
+        create: createCanvas,
+        encode: async (canvas, format) => new Uint8Array(await canvas.encode(format)),
+      },
+      scans,
+      markUncertain,
+    });
+    const files = unzipSync(new Uint8Array(await docx.Packer.toBuffer(document)));
+    const xml = strFromU8(files['word/document.xml']);
+    return {
+      xml,
+      paragraphs: [...xml.matchAll(/<w:p>.*?<\/w:p>/gs)].map(([source]) => ({
+        source,
+        text: [...source.matchAll(/<w:t[^>]*>([^<]*)/g)].map((match) => match[1]).join(''),
+      })),
+    };
+  };
+
+  checkThat('hanya halaman pindai yang dibaca', String(chosen) === 'true,true,false', String(chosen));
+  const { xml, paragraphs } = await toWord(measured, true);
+  const all = (text) => paragraphs.filter((other) => other.text === text);
+  const texts = JSON.stringify(paragraphs.map(({ text }) => text));
+
+  checkThat('baris tersambung menjadi satu paragraf utuh', all(OPENING).length === 2 && all(CLOSING).length === 2, texts);
+  checkThat('paragrafnya rata kiri-kanan', [...all(OPENING), ...all(CLOSING)].every(({ source }) => source.includes('w:val="both"')));
+  checkThat('baris pertama menjorok', all(OPENING).every(({ source }) => /w:firstLine="7\d\d"/.test(source)), all(OPENING)[0]?.source);
+  const faces = new Set([...xml.matchAll(/w:ascii="([^"]+)"/g)].map((match) => match[1]));
+  checkThat('jenis huruf dikenali', faces.has('Times New Roman') && faces.size <= 2, [...faces].join());
+  checkThat('ukuran isi 12 pt', all(OPENING).every(({ source }) => source.includes('<w:sz w:val="24"/>')));
+  const titles = all('LAPORAN PELAKSANAAN KEGIATAN').map(({ source }) => source);
+  checkThat(
+    'judul 14 pt, tebal, di tengah',
+    titles.length === 2 && titles.every((t) => t.includes('<w:sz w:val="28"/>') && t.includes('<w:b/>') && t.includes('w:val="center"')),
+    titles[0] ?? texts,
+  );
+  checkThat('isi tidak ikut tebal', all(OPENING).every(({ source }) => !source.includes('<w:b/>')));
+  checkThat('tabel menjadi tabel Word', xml.split('<w:tbl>').length - 1 === 2 && all('75,20%').length === 2 && all('Rehabilitasi gedung sekolah').length === 2, texts);
+  checkThat('cap dibawa sebagai gambar di belakang teks', xml.split('behindDoc="1"').length - 1 === 2, `${xml.split('<w:drawing>').length - 1} gambar`);
+  checkThat('halaman digital tetap dibaca seperti biasa', all('Halaman digital biasa di akhir berkas').length === 1, texts);
+  // Word reads a negative distance as an enormous one and breaks the page.
+  checkThat('tidak ada jarak negatif', !/w:(before|after|line)="-/.test(xml));
+
+  const doubtful = structuredClone(measured);
+  for (const { words } of doubtful[0].lines) for (const word of words) word.uncertain = word.text === 'Sehubungan';
+  const marked = (await toWord(doubtful, true)).paragraphs.filter(({ source }) => source.includes('w:highlight w:val="yellow"'));
+  checkThat('kata meragukan diberi stabilo', marked.some(({ text }) => text === OPENING), JSON.stringify(marked.map(({ text }) => text)));
+  checkThat('stabilo bisa dimatikan', !(await toWord(doubtful, false)).xml.includes('w:highlight'));
 }
 
 console.log(failures === 0 ? '\nSemua pemeriksaan lolos.\n' : `\n${failures} pemeriksaan GAGAL.\n`);

@@ -8,6 +8,8 @@
  *   npm run convert:word -- laporan.pdf            -> laporan.docx
  *   npm run convert:word -- laporan.pdf out.docx
  *   npm run convert:word -- laporan.pdf out.docx --pages 3-6
+ *
+ * Scanned pages are read with OCR, as on the site.
  */
 import { readFileSync, writeFileSync } from 'node:fs';
 import { basename, extname, resolve } from 'node:path';
@@ -17,6 +19,8 @@ import * as docx from 'docx';
 
 const pdfjs = await import('pdfjs-dist/legacy/build/pdf.mjs');
 const { convertPdfToDocx } = await import('../lib/office/pdf-to-docx/index.ts');
+const { isPictureOfPage } = await import('../lib/ocr/read-page.ts');
+const { measureScan } = await import('../lib/ocr/scan-page.ts');
 
 const args = process.argv.slice(2);
 const pagesFlag = args.indexOf('--pages');
@@ -48,10 +52,27 @@ const backend = {
 };
 
 const started = Date.now();
+
+const pictures = [];
+for (const number of pages) {
+  const page = await pdf.getPage(number);
+  if (await isPictureOfPage(page, pdfjs.OPS)) pictures.push(page);
+}
+const scans = [];
+if (pictures.length > 0) {
+  const { openNodeEngine } = await import('./ocr-engine.mjs');
+  const engine = await openNodeEngine(2);
+  scans.push(...(await Promise.all(pictures.map((page) => measureScan(page, pdfjs.OPS, { engine, createCanvas })))));
+  await engine.close();
+  console.log(`  ${scans.length} halaman pindai dibaca dengan OCR`);
+}
+
 const { document } = await convertPdfToDocx(pdf, pages, {
   pdfjsOps: pdfjs.OPS,
   docx,
   canvas: backend,
+  scans,
+  markUncertain: true,
   onProgress: (done, total, label) => process.stdout.write(`\r  ${Math.round((done / total) * 100)}%  ${label ?? ''}`.padEnd(70)),
 });
 

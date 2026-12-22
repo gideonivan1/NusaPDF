@@ -60,7 +60,7 @@ Tanpa `.env.local`, aplikasi tetap berjalan dan AI PDF menampilkan pemberitahuan
 | `npm run convert:pdf -- <berkas.docx>` | Jalankan Word → PDF dari terminal, dengan kode yang sama dengan peramban |
 | `npm run convert:slides -- <berkas.pptx>` | Jalankan PowerPoint → PDF dari terminal, dengan kode yang sama dengan peramban |
 | `npm run convert:ocr -- <berkas.pdf>` | OCR dari terminal: PDF yang bisa dicari, plus .txt dengan kata meragukan ditandai `[?]` |
-| `npm run verify:ocr` | Uji OCR dari pindaian buatan sampai PDF yang bisa dicari: isi, letak teks, tabel, dan rotasi |
+| `npm run verify:ocr` | Uji OCR dari pindaian buatan sampai PDF yang bisa dicari dan dokumen Word: isi, letak teks, tabel, huruf, dan rotasi |
 
 ---
 
@@ -104,7 +104,14 @@ Tiga keputusan yang tidak kelihatan dari hasilnya:
 - **Potongan halaman mengikuti PDF, bukan Word.** Paragraf atau tabel yang terpotong di akhir halaman tetap dua bagian. Menyambungnya menyerahkan paginasi ke Word, yang widow control dan kapasitas halamannya tidak sama dengan aplikasi pembuat PDF — potongannya bergeser satu baris dan semua halaman sesudahnya ikut bergeser.
 - **Gambar dipotong dari render halaman, bukan diekstrak dari stream-nya.** Hasilnya persis seperti yang dilihat pembaca: mask, ruang warna, clipping, gambar yang saling menumpuk, dan diagram vektor beserta labelnya semuanya benar.
 
-Batas yang dinyatakan di panel alat: halaman yang didominasi gambar dengan teks di atasnya (sampul) dibawa sebagai satu gambar penuh, demikian pula diagram dan teks yang menempel di atas gambar; PDF hasil pindai belum punya lapisan teks untuk dibaca.
+Batas yang dinyatakan di panel alat: halaman yang didominasi gambar dengan teks di atasnya (sampul) dibawa sebagai satu gambar penuh, demikian pula diagram dan teks yang menempel di atas gambar.
+
+Halaman hasil pindai dibaca dulu dengan OCR (lihat bagian berikutnya), lalu melewati penata letak yang sama. Yang ditambahkan untuk itu:
+
+1. **`lib/ocr/scan-page.ts`** mengukur tiap kata (letak, garis dasar, tebal goresan), garis tabel, dan garis lepas. Tinta yang tersisa, seperti logo, cap, dan tanda tangan, dibawa sebagai gambar di belakang teks.
+2. **`lib/ocr/scan-content.ts`** menebak jenis huruf dengan mencocokkan lebar kata terhadap `font-widths.ts`, lalu ukuran dan tebalnya. Hasil ukur selalu sedikit meleset, sedangkan penata letaknya menuntut angka tepat, jadi tepi yang hampir sama disamakan dan kolom teks tiap halaman diluruskan ke posisi yang sama.
+
+Kata meragukan diberi stabilo kuning. Nama yang tertimpa cap atau tanda tangan dan tidak terbaca utuh tetap menjadi gambar. Huruf miring dan warna teks belum dikenali.
 
 Untuk memeriksa dokumen nyata tanpa membuka UI — jalur kodenya sama persis dengan yang dipakai peramban:
 
@@ -283,7 +290,7 @@ Tiga aturan yang paling mudah dilanggar:
 
 **Selesai:** Merge · Split · Compress · OCR PDF · PDF to JPG · JPG to PDF · PDF ke Word/PowerPoint/Excel · Word/PowerPoint/Excel ke PDF · AI PDF dengan RAG · kolam 4 kunci Gemini · skema Supabase + RLS + pgvector · kuota · degradasi tanpa kredensial · 8 halaman konten
 
-**Belum:** Edit PDF, OCR ke Word/Excel, riwayat percakapan (`/riwayat`), halaman auth (`/masuk`), suite Playwright + axe di CI
+**Belum:** Edit PDF, OCR ke Excel, riwayat percakapan (`/riwayat`), halaman auth (`/masuk`), suite Playwright + axe di CI
 
 **Perlu telaah:** keempat halaman legal berstatus draf dan menampilkan penanda status di halamannya — telaah hukum adalah butir terbuka Q4 pada PRD.
 

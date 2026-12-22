@@ -1,8 +1,8 @@
 'use client';
 
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { NusaError } from '@/lib/errors';
-import type { SlideMode } from '@/lib/office/convert';
+import type { ScanMode, SlideMode, WordResult } from '@/lib/office/convert';
 import { useDocumentLoader } from '@/lib/hooks/useDocumentLoader';
 import { useFileIntake } from '@/lib/hooks/useFileIntake';
 import { useToolRun } from '@/lib/hooks/useToolRun';
@@ -37,7 +37,7 @@ const TARGETS: Record<
     expectation:
       'Setiap halaman disusun ulang di Word mengikuti tata letak aslinya: jenis dan ukuran huruf, spasi, perataan, daftar bernomor, tabel lengkap dengan sel gabungan dan arsiran, gambar pada posisinya, serta footer dan nomor halaman. Teksnya tetap bisa diedit.',
     caveat:
-      'Yang dibawa sebagai gambar, bukan teks: halaman yang didominasi gambar seperti sampul, diagram, dan tulisan yang menempel di atas gambar. PDF hasil pindai (scan) belum dapat dibaca teksnya.',
+      'Yang dibawa sebagai gambar, bukan teks: halaman yang didominasi gambar seperti sampul, diagram, dan tulisan yang menempel di atas gambar. Pada hasil pindai, jenis dan ukuran huruf ditebak dari bentuknya, dan bacaannya bisa keliru: cocokkan angka dan nama sebelum dipakai.',
   },
   powerpoint: {
     slug: 'pdf-to-powerpoint',
@@ -69,10 +69,14 @@ export function PdfToOfficeTool({ target }: { target: Target }) {
   const { onFiles, rejections, dismissRejections } = useFileIntake(tool);
   const { state, run, cancel, reset } = useToolRun();
 
-  // Only PDF to PowerPoint offers a choice; the other two have nothing to pick.
   const [slideMode, setSlideMode] = useState<SlideMode>('gambar');
+  const [scanMode, setScanMode] = useState<ScanMode>('teks');
+  const [markUncertain, setMarkUncertain] = useState(true);
 
   useDocumentLoader(files);
+
+  // Reading scans takes long enough that people leave midway; the workers must stop.
+  useEffect(() => cancel, [cancel]);
 
   const file = files.findLast((f) => f.status === 'ready') ?? null;
   const selected = file?.pages.filter((p) => p.selected) ?? [];
@@ -86,12 +90,15 @@ export function PdfToOfficeTool({ target }: { target: Target }) {
       const progress = (done: number, total: number, label?: string) =>
         report(done, total, label);
 
-      const blob =
+      const word =
         target === 'word'
-          ? await pdfToWord(file.localId, pageNumbers, progress, signal)
-          : target === 'powerpoint'
-            ? await pdfToPowerpoint(file.localId, pageNumbers, slideMode, progress)
-            : await pdfToExcel(file.localId, pageNumbers, progress);
+          ? await pdfToWord(file.localId, pageNumbers, { scans: scanMode, markUncertain, onProgress: progress, signal })
+          : null;
+      const blob = word
+        ? word.blob
+        : target === 'powerpoint'
+          ? await pdfToPowerpoint(file.localId, pageNumbers, slideMode, progress)
+          : await pdfToExcel(file.localId, pageNumbers, progress);
 
       return {
         outputs: [
@@ -101,7 +108,10 @@ export function PdfToOfficeTool({ target }: { target: Target }) {
           },
         ],
         originalBytes: file.file.size,
-        note: `${formatCount(pageNumbers.length)} halaman dikonversi`,
+        note:
+          `${formatCount(pageNumbers.length)} halaman dikonversi` +
+          (word && word.words > 0 ? ` · ${formatCount(word.words)} kata dibaca dari hasil pindai` : ''),
+        warning: word ? scanWarning(word, markUncertain) : undefined,
       };
     }, 'Menyiapkan dokumen…');
 
@@ -123,54 +133,70 @@ export function PdfToOfficeTool({ target }: { target: Target }) {
       options={
         <div>
           {target === 'powerpoint' && (
-            <fieldset className="mb-7">
-              <legend className="text-[17px] font-medium tracking-[-0.01em]">Bentuk slide</legend>
-              <div className="mt-4 flex flex-col gap-1.5">
-                {(
-                  [
-                    {
-                      value: 'gambar' as const,
-                      label: 'Gambar halaman',
-                      hint: 'Tampilan persis seperti PDF aslinya, tetapi teksnya tidak bisa diedit.',
-                    },
-                    {
-                      value: 'teks' as const,
-                      label: 'Teks yang bisa diedit',
-                      hint: 'Judul dan poin jadi kotak teks. Tata letak asli tidak dipertahankan.',
-                    },
-                  ]
-                ).map((option) => (
-                  <label
-                    key={option.value}
-                    className={`cursor-pointer rounded-micro px-4 py-3 transition-colors ${
-                      slideMode === option.value ? 'bg-white shadow-nav' : 'hover:bg-white/60'
-                    }`}
-                  >
-                    <span className="flex items-start gap-3">
-                      <input
-                        type="radio"
-                        name="slide-mode"
-                        checked={slideMode === option.value}
-                        onChange={() => setSlideMode(option.value)}
-                        className="mt-1 size-4 shrink-0 accent-[var(--color-ink)]"
-                      />
-                      <span className="min-w-0">
-                        <span className="block text-[15px] font-medium">{option.label}</span>
-                        <span className="mt-0.5 block text-[13px] leading-snug text-slate">
-                          {option.hint}
-                        </span>
-                      </span>
-                    </span>
-                  </label>
-                ))}
-              </div>
+            <div className="mb-7">
+              <ChoiceList
+                legend="Bentuk slide"
+                name="slide-mode"
+                value={slideMode}
+                onChange={setSlideMode}
+                options={[
+                  {
+                    value: 'gambar',
+                    label: 'Gambar halaman',
+                    hint: 'Tampilan persis seperti PDF aslinya, tetapi teksnya tidak bisa diedit.',
+                  },
+                  {
+                    value: 'teks',
+                    label: 'Teks yang bisa diedit',
+                    hint: 'Judul dan poin jadi kotak teks. Tata letak asli tidak dipertahankan.',
+                  },
+                ]}
+              />
               {/* Neither option is strictly better, and pretending otherwise
                   would set the wrong expectation for whichever they pick. */}
               <p className="mt-3 text-[13px] leading-snug text-slate">
                 Tidak ada pilihan yang memberi keduanya sekaligus — itu memerlukan mesin tata
                 letak yang tidak dimiliki peramban.
               </p>
-            </fieldset>
+            </div>
+          )}
+
+          {target === 'word' && (
+            <div className="mb-7">
+              <ChoiceList
+                legend="Halaman hasil pindai"
+                name="scan-mode"
+                value={scanMode}
+                onChange={setScanMode}
+                options={[
+                  {
+                    value: 'teks',
+                    label: 'Teks yang bisa diedit',
+                    hint: 'Tulisannya dibaca dengan OCR di perangkat Anda. Perlu beberapa detik per halaman.',
+                  },
+                  {
+                    value: 'gambar',
+                    label: 'Gambar halaman',
+                    hint: 'Tampilan persis seperti pindaiannya, tetapi teksnya tidak bisa diedit.',
+                  },
+                ]}
+              />
+              {scanMode === 'teks' && (
+                <label className="mt-3 flex cursor-pointer items-start gap-3 px-4 text-[14px] leading-snug text-granite">
+                  <input
+                    type="checkbox"
+                    checked={markUncertain}
+                    onChange={(event) => setMarkUncertain(event.target.checked)}
+                    className="mt-0.5 size-4 shrink-0 accent-[var(--color-ink)]"
+                  />
+                  Beri stabilo kuning pada kata yang bacaannya meragukan
+                </label>
+              )}
+              <p className="mt-3 text-[13px] leading-snug text-slate">
+                Hanya berlaku untuk halaman hasil pindai. Pemakaian pertama mengunduh mesin
+                pembaca sekitar 6 MB.
+              </p>
+            </div>
           )}
 
           <h2 className="text-[17px] font-medium tracking-[-0.01em]">Cara kerjanya</h2>
@@ -202,5 +228,63 @@ export function PdfToOfficeTool({ target }: { target: Target }) {
         </div>
       )}
     </ToolShell>
+  );
+}
+
+function scanWarning({ scannedPages, words, doubtful }: WordResult, marked: boolean): string | undefined {
+  if (scannedPages === 0) return undefined;
+  if (words === 0) {
+    return 'Tulisan di halaman hasil pindai tidak terbaca, jadi halamannya dibawa sebagai gambar.';
+  }
+  if (doubtful > words / 2) {
+    return 'Sebagian besar kata sulit dibaca. Bila halamannya menyamping atau terbalik, putar dulu di alat OCR PDF, lalu ubah hasilnya ke Word.';
+  }
+  if (doubtful > 0) {
+    return `${formatCount(doubtful)} kata mungkin keliru${marked ? ' dan diberi stabilo kuning di Word' : ''}. Periksa kembali angka dan nama yang penting.`;
+  }
+  return undefined;
+}
+
+function ChoiceList<Value extends string>({
+  legend,
+  name,
+  value,
+  onChange,
+  options,
+}: {
+  legend: string;
+  name: string;
+  value: Value;
+  onChange: (value: Value) => void;
+  options: { value: Value; label: string; hint: string }[];
+}) {
+  return (
+    <fieldset>
+      <legend className="text-[17px] font-medium tracking-[-0.01em]">{legend}</legend>
+      <div className="mt-4 flex flex-col gap-1.5">
+        {options.map((option) => (
+          <label
+            key={option.value}
+            className={`cursor-pointer rounded-micro px-4 py-3 transition-colors ${
+              value === option.value ? 'bg-white shadow-nav' : 'hover:bg-white/60'
+            }`}
+          >
+            <span className="flex items-start gap-3">
+              <input
+                type="radio"
+                name={name}
+                checked={value === option.value}
+                onChange={() => onChange(option.value)}
+                className="mt-1 size-4 shrink-0 accent-[var(--color-ink)]"
+              />
+              <span className="min-w-0">
+                <span className="block text-[15px] font-medium">{option.label}</span>
+                <span className="mt-0.5 block text-[13px] leading-snug text-slate">{option.hint}</span>
+              </span>
+            </span>
+          </label>
+        ))}
+      </div>
+    </fieldset>
   );
 }
