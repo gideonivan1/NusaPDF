@@ -730,13 +730,16 @@ function roman(value: number): string {
 
 export interface Settings {
   defaultTabStop: number;
+  /** Even pages have headers and footers of their own. */
+  evenAndOdd: boolean;
 }
 
 export function parseSettings(xml: string | null): Settings {
-  const settings: Settings = { defaultTabStop: 36 };
+  const settings: Settings = { defaultTabStop: 36, evenAndOdd: false };
   if (!xml) return settings;
   const root = parseXml(xml).documentElement;
   const tab = num(val(child(root, 'defaultTabStop')));
   if (tab) settings.defaultTabStop = tab / 20;
+  settings.evenAndOdd = toggle(child(root, 'evenAndOddHeaders')) ?? false;
   return settings;
 }

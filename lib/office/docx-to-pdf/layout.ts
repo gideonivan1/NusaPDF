@@ -806,6 +806,8 @@ interface PageState {
   /** Page number within the numbering sequence. */
   number: number;
   firstOfSection: boolean;
+  /** An empty sheet that only keeps odd pages odd: no header, no footer. */
+  blank: boolean;
   ops: Layered[];
   anchors: AnchorRequest[];
   exclusions: Exclusion[];
@@ -1016,6 +1018,10 @@ export class Typesetter {
   private page!: PageState;
   private y = 0;
   private pageNumberCounter = 0;
+  /** The section being set: the next page is its page. */
+  private flowing: { section: Section; index: number } | null = null;
+  /** Heights of headers and footers, by the width they are set to. */
+  private readonly chromeHeights = new Map<Block[], Map<number, number>>();
   /** Style of the previous paragraph in the flow, for contextual spacing. */
   private previous: { styleId?: string; after: number; contextual: boolean } | null = null;
   private pendingPageBreak = false;
@@ -1034,24 +1040,64 @@ export class Typesetter {
 
   private newPage(section: Section, sectionIndex: number, firstOfSection: boolean) {
     const restart = firstOfSection && section.pageNumberStart !== undefined;
-    this.pageNumberCounter = restart ? section.pageNumberStart! : this.pageNumberCounter + 1;
+    const last = this.pageNumberCounter;
+    this.pageNumberCounter = restart ? section.pageNumberStart! : last + 1;
+    if (firstOfSection && this.pages.length > 0) {
+      const odd = this.pageNumberCounter % 2 !== 0;
+      const wrongSide = (section.type === 'oddPage' && !odd) || (section.type === 'evenPage' && odd);
+      if (wrongSide) this.pageNumberCounter++;
+      // The side a page falls on is kept with a blank sheet. Measured: a
+      // number set by hand moves without one, unless even pages differ.
+      const blank = this.doc.settings.evenAndOdd ? (this.pageNumberCounter - last) % 2 === 0 : wrongSide && !restart;
+      if (blank) this.addPage(section, sectionIndex, false, true);
+    }
+    this.addPage(section, sectionIndex, firstOfSection, false);
+  }
+
+  private addPage(section: Section, sectionIndex: number, firstOfSection: boolean, blank: boolean) {
     const page: PageState = {
       index: this.pages.length,
       section,
       sectionIndex,
       number: this.pageNumberCounter,
       firstOfSection,
+      blank,
       ops: [],
       anchors: [],
       exclusions: [],
       bodyTop: section.margins.top,
       bodyBottom: section.height - section.margins.bottom,
     };
+    // A header or footer taller than its margin pushes the text away.
+    if (!section.exactTop) page.bodyTop = Math.max(page.bodyTop, section.margins.header + this.chromeHeight(page, section.headers));
+    if (!section.exactBottom) page.bodyBottom = Math.min(page.bodyBottom, section.height - section.margins.footer - this.chromeHeight(page, section.footers));
     this.pages.push(page);
     this.page = page;
     this.y = page.bodyTop;
     this.previous = null;
     this.pendingPageBreak = false;
+  }
+
+  /** The header or footer a page shows, out of its section's set. */
+  private chrome(page: PageState, set: Section['headers']): Block[] | undefined {
+    if (page.blank) return undefined;
+    if (page.firstOfSection && page.section.titlePage) return set.first;
+    if (this.doc.settings.evenAndOdd && page.number % 2 === 0) return set.even;
+    return set.default;
+  }
+
+  private chromeHeight(page: PageState, set: Section['headers']): number {
+    const blocks = this.chrome(page, set);
+    if (!blocks) return 0;
+    const width = page.section.width - page.section.margins.left - page.section.margins.right;
+    const heights = this.chromeHeights.get(blocks) ?? new Map<number, number>();
+    this.chromeHeights.set(blocks, heights);
+    let height = heights.get(width);
+    if (height === undefined) {
+      height = this.frame(blocks, width, { pageNumber: page.number }).height;
+      heights.set(width, height);
+    }
+    return height;
   }
 
   private atPageTop(): boolean {
@@ -1061,14 +1107,19 @@ export class Typesetter {
   run(): void {
     this.doc.sections.forEach((section, sectionIndex) => {
       const continuous = section.type === 'continuous' && this.pages.length > 0;
+      this.flowing = { section, index: sectionIndex };
       if (!continuous) this.newPage(section, sectionIndex, true);
+      // Numbering that starts over in mid-page counts from this page, but
+      // shows from the next one on: the page belongs to the section before.
+      else if (section.pageNumberStart !== undefined) this.pageNumberCounter = section.pageNumberStart;
       this.flowBlocks(section.blocks, section.margins.left, section.width - section.margins.left - section.margins.right);
     });
     if (this.pages.length === 0 && this.doc.sections[0]) this.newPage(this.doc.sections[0], 0, true);
   }
 
   private breakPage() {
-    this.newPage(this.page.section, this.page.sectionIndex, false);
+    const { section, index } = this.flowing ?? { section: this.page.section, index: this.page.sectionIndex };
+    this.newPage(section, index, false);
   }
 
   /* ---------------------------------------------------------- blocks */
@@ -2128,12 +2179,10 @@ export class Typesetter {
 
     for (const page of this.pages) {
       const section = page.section;
-      const firstPage = page.firstOfSection && section.titlePage;
-      const pick = (set: Section['footers']) => (firstPage ? set.first : set.default) ?? (firstPage ? undefined : set.default);
       const context = { pageNumber: page.number, totalPages: total, pageFormat: section.pageNumberFormat };
       const width = section.width - section.margins.left - section.margins.right;
 
-      const footer = pick(section.footers);
+      const footer = this.chrome(page, section.footers);
       if (footer) {
         const frame = this.frame(footer, width, context);
         // Word stacks the footer upward from its distance to the page edge.
@@ -2146,7 +2195,7 @@ export class Typesetter {
         }
       }
 
-      const header = pick(section.headers);
+      const header = this.chrome(page, section.headers);
       if (header) {
         const frame = this.frame(header, width, context);
         const top = section.margins.header;

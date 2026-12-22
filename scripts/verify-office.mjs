@@ -890,6 +890,124 @@ console.log('\nWord -> PDF — tata letak ala Word');
   checkThat('baris tabel yang tinggi terpecah ke halaman berikutnya', firstRowPage === 0 && lastRowPage > 0, `Baris 1 di hal. ${firstRowPage + 1}, Baris 90 di hal. ${lastRowPage + 1}`);
 }
 
+/* =============================== Word -> PDF: sections and page numbers */
+console.log('\nWord -> PDF — bagian dan nomor halaman');
+{
+  const { zipSync, strToU8 } = await import('fflate');
+  const pdfjs = await import('pdfjs-dist/legacy/build/pdf.mjs');
+  const { convertDocxToPdf } = await import('../lib/office/docx-to-pdf/index.ts');
+
+  const W = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"';
+  const REL = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
+  const MIME = 'application/vnd.openxmlformats-officedocument.wordprocessingml';
+  const run = (content) => `<w:r><w:rPr><w:rFonts w:ascii="Times New Roman" w:hAnsi="Times New Roman"/><w:sz w:val="24"/></w:rPr>${content}</w:r>`;
+  const words = (text) => run(`<w:t xml:space="preserve">${text}</w:t>`);
+  const BREAK = run('<w:br w:type="page"/>');
+  const PAGE = `<w:fldSimple w:instr=" PAGE ">${words('0')}</w:fldSimple>`;
+  const p = (content = '', properties = '', section = '') =>
+    `<w:p><w:pPr>${properties}<w:spacing w:before="0" w:after="0" w:line="400" w:lineRule="exact"/>${section}</w:pPr>${content}</w:p>`;
+  const refer = (where, kind, id) => `<w:${where}Reference w:type="${kind}" r:id="${id}"/>`;
+  const sect = ({ refs = '', type = '', number = '', title = false, top = 1440, wide = false } = {}) =>
+    `<w:sectPr>${refs}${type && `<w:type w:val="${type}"/>`}<w:pgSz ${wide ? 'w:w="16838" w:h="11906" w:orient="landscape"' : 'w:w="11906" w:h="16838"'}/><w:pgMar w:top="${top}" w:right="1440" w:bottom="1440" w:left="1440" w:header="708" w:footer="708" w:gutter="0"/>${number && `<w:pgNumType ${number}/>`}${title ? '<w:titlePg/>' : ''}</w:sectPr>`;
+  /** Paragraphs, then the empty one that ends their section. */
+  const ends = (content, options) => content + p('', '', sect(options));
+  const lines = (count, name) => Array.from({ length: count }, (_, index) => p(words(`${name}${index}`))).join('');
+
+  /** `parts` are headers (h…) and footers (f…) by relationship id. */
+  const pages = async (body, { parts = {}, evenAndOdd = false } = {}) => {
+    const kind = (name) => (name.startsWith('f') ? 'footer' : 'header');
+    const names = Object.keys(parts);
+    const files = {
+      '[Content_Types].xml': `<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="${MIME}.document.main+xml"/><Override PartName="/word/settings.xml" ContentType="${MIME}.settings+xml"/>${names.map((name) => `<Override PartName="/word/${name}.xml" ContentType="${MIME}.${kind(name)}+xml"/>`).join('')}</Types>`,
+      '_rels/.rels': `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="doc" Type="${REL}/officeDocument" Target="word/document.xml"/></Relationships>`,
+      'word/document.xml': `<w:document ${W} xmlns:r="${REL}"><w:body>${body}</w:body></w:document>`,
+      'word/settings.xml': `<w:settings ${W}>${evenAndOdd ? '<w:evenAndOddHeaders/>' : ''}</w:settings>`,
+      'word/_rels/document.xml.rels': `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="set" Type="${REL}/settings" Target="settings.xml"/>${names.map((name) => `<Relationship Id="${name}" Type="${REL}/${kind(name)}" Target="${name}.xml"/>`).join('')}</Relationships>`,
+    };
+    for (const name of names) {
+      const tag = kind(name) === 'footer' ? 'ftr' : 'hdr';
+      files[`word/${name}.xml`] = `<w:${tag} ${W}>${parts[name]}</w:${tag}>`;
+    }
+    const docx = zipSync(Object.fromEntries(Object.entries(files).map(([name, xml]) => [name, strToU8(xml)])));
+    const bytes = await convertDocxToPdf(docx.buffer.slice(docx.byteOffset, docx.byteOffset + docx.byteLength), {
+      loadFont: async (file) => new Uint8Array(readFileSync(new URL(`../public/fonts/${file}`, import.meta.url))),
+    });
+    const pdf = await pdfjs.getDocument({ data: bytes, verbosity: 0 }).promise;
+    const result = [];
+    for (let number = 1; number <= pdf.numPages; number++) {
+      const page = await pdf.getPage(number);
+      const height = page.view[3];
+      const items = (await page.getTextContent()).items
+        .filter((item) => item.str?.trim())
+        .map((item) => ({ text: item.str.trim(), y: height - item.transform[5] }))
+        .sort((a, b) => a.y - b.y);
+      const line = (from, to) => items.filter((item) => item.y >= from && item.y < to).map((item) => item.text).join(' ');
+      result.push({ top: line(0, 72), body: line(72, 770), bottom: line(770, 842), at: (text) => items.find((item) => item.text === text)?.y });
+    }
+    return result;
+  };
+  const h1 = p(words('H ') + PAGE);
+  const h2 = p(words('G ') + PAGE);
+  const withH1 = { refs: refer('header', 'default', 'h1') };
+
+  // What is expected below is what Word makes of the same documents.
+  const inherited = await pages(
+    ends(p(words('a')) + p(BREAK) + p(words('b')), { refs: withH1.refs + refer('footer', 'first', 'f1'), title: true, number: 'w:fmt="lowerRoman"' }) +
+      ends(p(words('c')) + p(BREAK) + p(words('d')), { title: true, number: 'w:fmt="lowerRoman"' }) +
+      ends(p(words('e')), { refs: refer('header', 'default', 'h2') }) +
+      p(words('f')) + sect({ title: true }),
+    { parts: { h1, h2, f1: p(PAGE) } },
+  );
+  check(
+    'kepala dan kaki halaman diwarisi dari bagian sebelumnya, tiap jenis sendiri-sendiri',
+    inherited.map((page) => [page.body, page.top, page.bottom]),
+    [['a', '', 'i'], ['b', 'H ii', ''], ['c', '', 'iii'], ['d', 'H iv', ''], ['e', 'G 5', ''], ['f', '', '6']],
+  );
+
+  const evens = await pages(lines(80, 'b') + sect({ refs: withH1.refs + refer('header', 'even', 'h2') }), { parts: { h1, h2 }, evenAndOdd: true });
+  check('halaman genap memakai kepala halamannya sendiri', evens.map((page) => page.top), ['H 1', 'G 2', 'H 3']);
+
+  const marks = await pages(
+    ends(p(words('a')) + p(BREAK)) +
+      ends(lines(34, 'b')) +
+      p(words('c')) + p('', '<w:pageBreakBefore/>', sect()) +
+      ends(p(words('d')) + p(BREAK) + p()) +
+      p(words('e')) + sect(),
+  );
+  check('paragraf kosong penutup bagian tidak membuka halaman sendiri', marks.map((page) => page.body.split(' ')[0]), ['a', 'b0', 'c', 'd', '', 'e']);
+
+  const sides = await pages(
+    ends(p(words('a')), withH1) +
+      ends(p(words('b')), { type: 'oddPage' }) +
+      ends(p(words('c')), { type: 'evenPage' }) +
+      ends(p(words('d')), { type: 'evenPage' }) +
+      p(words('e')) + sect({ type: 'oddPage', number: 'w:start="1"' }),
+    { parts: { h1 } },
+  );
+  check(
+    'bagian yang harus mulai di halaman ganjil atau genap didahului lembar kosong bila perlu',
+    sides.map((page) => [page.top, page.body]),
+    [['H 1', 'a'], ['', ''], ['H 3', 'b'], ['H 4', 'c'], ['', ''], ['H 6', 'd'], ['H 1', 'e']],
+  );
+
+  const joined = await pages(
+    ends(p(words('a')), withH1) + p(words('b')) + p(BREAK) + p(words('c')) + sect({ refs: refer('header', 'default', 'h2'), type: 'continuous', number: 'w:start="50"' }),
+    { parts: { h1, h2 } },
+  );
+  check('bagian yang menyambung di tengah halaman: kepala dan nomornya berlaku mulai halaman berikut', joined.map((page) => page.top), ['H 1', 'G 51']);
+
+  const tall = await pages(ends(p(words('a')), withH1) + p(words('b')) + sect({ top: -1440 }), { parts: { h1: lines(5, 'h') } });
+  const [pushed, fixed] = [tall[0].at('a'), tall[1]?.at('b')];
+  checkThat('kepala halaman yang tinggi mendorong isi, kecuali margin atasnya dikunci', Math.abs(pushed - 151.8) < 1 && Math.abs(fixed - 88.4) < 1, `${pushed} dan ${fixed}`);
+
+  const turned = await pages(
+    ends(p(words('a')), withH1) + ends(p(words('b')), { wide: true }) + p(words('c')) + sect(),
+    { parts: { h1: p(words('kata panjang sekali untuk kepala halaman ini '.repeat(9))) } },
+  );
+  const starts = ['a', 'b', 'c'].map((name, index) => turned[index].at(name));
+  checkThat('kepala halaman yang diwarisi diukur ulang di halaman melintang', starts[0] - starts[1] > 30 && Math.abs(starts[0] - starts[2]) < 0.1, starts.join(', '));
+}
+
 /* ================================================== Word -> PDF: equations */
 console.log('\nWord -> PDF — persamaan');
 {

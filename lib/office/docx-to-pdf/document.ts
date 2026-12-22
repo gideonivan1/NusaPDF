@@ -173,6 +173,9 @@ export interface Section {
   width: number;
   height: number;
   margins: { top: number; bottom: number; left: number; right: number; header: number; footer: number };
+  /** Set as "exactly" (a negative margin): a tall header or footer runs into the text. */
+  exactTop: boolean;
+  exactBottom: boolean;
   headers: Partial<Record<'default' | 'first' | 'even', Block[]>>;
   footers: Partial<Record<'default' | 'first' | 'even', Block[]>>;
   titlePage: boolean;
@@ -288,9 +291,12 @@ class Parser {
         const name = localName(node);
         if (name === 'p') {
           const paragraph = this.paragraph(node, context);
-          if (paragraph) current.push(paragraph);
-          // A paragraph carrying sectPr closes the section it belongs to.
+          // A paragraph carrying sectPr closes the section it belongs to. Left
+          // empty it is only a mark: it takes no room, and never a page of its
+          // own — measured, even right after a page break or on a full page.
           const sectPr = path(node, 'pPr', 'sectPr');
+          const mark = sectPr !== undefined && paragraph?.inlines.length === 0 && !paragraph.label && current.length > 0;
+          if (paragraph && !mark) current.push(paragraph);
           if (sectPr) {
             sections.push(this.section(sectPr, current, context));
             current = [];
@@ -317,6 +323,12 @@ class Parser {
       else sections.push(this.section(undefined, current, context));
     }
     for (const section of sections) section.blocks = joinHiddenMarks(section.blocks);
+    // A header or footer a section does not name is the previous section's,
+    // each kind (default, first, even) on its own.
+    for (let index = 1; index < sections.length; index++) {
+      sections[index].headers = { ...sections[index - 1].headers, ...sections[index].headers };
+      sections[index].footers = { ...sections[index - 1].footers, ...sections[index].footers };
+    }
 
     return { sections, images: this.images, theme: this.theme, settings: this.settings, styles: this.styles };
   }
@@ -344,6 +356,8 @@ class Parser {
         header: twip(margins, 'header', 35.4),
         footer: twip(margins, 'footer', 35.4),
       },
+      exactTop: twip(margins, 'top', 72) < 0,
+      exactBottom: twip(margins, 'bottom', 72) < 0,
       headers: {},
       footers: {},
       titlePage: toggle(child(sectPr, 'titlePg')) ?? false,
