@@ -978,6 +978,109 @@ console.log('\nPDF -> Word — halaman terputar dan ukuran kertas campuran');
   }
 }
 
+/* ============================================= PDF -> Word: one page each */
+console.log('\nPDF -> Word — setiap halaman tetap satu halaman');
+{
+  const { createCanvas } = await import('@napi-rs/canvas');
+  const docx = await import('docx');
+  const { unzipSync, strFromU8 } = await import('fflate');
+  const pdfjs = await import('pdfjs-dist/legacy/build/pdf.mjs');
+  const { StandardFonts, rgb } = await import('pdf-lib');
+  const { convertPdfToDocx } = await import('../lib/office/pdf-to-docx/index.ts');
+  const { readPageContent } = await import('../lib/pdf/page-content.ts');
+  const { readRuledTables } = await import('../lib/office/pdf-to-docx/layout.ts');
+
+  const black = rgb(0, 0, 0);
+  const convert = async (...draws) => {
+    const pdf = await PDFDocument.create();
+    const font = await pdf.embedFont(StandardFonts.Helvetica);
+    for (const draw of draws) {
+      const page = pdf.addPage([595, 842]);
+      draw({
+        page,
+        font,
+        text: (words, x, y, color = black) => page.drawText(words, { x, y: 842 - y, size: 11, font, color }),
+        bar: (x0, y0, x1, y1, color = black) => page.drawRectangle({ x: x0, y: 842 - y1, width: x1 - x0, height: y1 - y0, color }),
+        box: (x0, y0, x1, y1) => page.drawRectangle({ x: x0, y: 842 - y1, width: x1 - x0, height: y1 - y0, borderColor: black, borderWidth: 1 }),
+        arrow: (x, y) => page.drawSvgPath('M -3 -6 L 3 -6 L 0 0 Z', { x, y: 842 - y, color: black }),
+      });
+    }
+    const loaded = await pdfjs.getDocument({ data: await pdf.save(), verbosity: 0 }).promise;
+    const canvas = {
+      create: (width, height) => createCanvas(width, height),
+      encode: async (image, format) => new Uint8Array(await image.encode(format)),
+    };
+    const { document } = await convertPdfToDocx(loaded, draws.map((_, index) => index + 1), { pdfjsOps: pdfjs.OPS, docx, canvas });
+    const files = unzipSync(new Uint8Array(await docx.Packer.toBuffer(document)));
+    const xml = strFromU8(files['word/document.xml']);
+    return {
+      xml,
+      loaded,
+      tables: (xml.match(/<w:tbl>/g) ?? []).length,
+      pictures: (xml.match(/<w:drawing>/g) ?? []).length,
+      words: [...xml.matchAll(/<w:t[ >][^<]*/g)].map(([tag]) => tag.replace(/^[^>]*>/, '')).join(' '),
+    };
+  };
+
+  const chart = ({ text, box, bar, arrow }) => {
+    text('Alur pekerjaan ditunjukkan pada gambar berikut.', 72, 90);
+    box(220, 120, 340, 150);
+    text('Mulai', 262, 139);
+    for (const [index, x] of [100, 220, 340].entries()) {
+      box(x, 200, x + 100, 230);
+      text(`Langkah ${index + 1}`, x + 20, 219);
+      bar(x + 49.5, 175, x + 50.5, 195);
+      arrow(x + 50, 200);
+    }
+    bar(150, 174.5, 390, 175.5);
+    bar(279.5, 150, 280.5, 175);
+    text('Gambar 1 Alur pekerjaan', 220, 260);
+  };
+  const flow = await convert(chart);
+  check('bagan alir jadi satu gambar, bukan tabel', [flow.tables, flow.pictures], [0, 1]);
+  checkThat('teks di luar bagan tetap teks, isinya tidak dobel', /Alur pekerjaan ditunjukkan/.test(flow.words) && /Gambar 1/.test(flow.words) && !/Langkah|Mulai/.test(flow.words), flow.words);
+  const flowPage = await readPageContent(await flow.loaded.getPage(1), pdfjs.OPS);
+  check('Excel: bagan alir tidak dibaca sebagai tabel', readRuledTables(flowPage)?.tables.length ?? 0, 0);
+
+  const code = await convert(({ text, bar }) => {
+    text('Keluaran program:', 72, 90);
+    for (let row = 0; row < 3; row++) {
+      for (const x of [72, 130, 188]) {
+        bar(x, 110 + row * 14, x + 36, 124 + row * 14, rgb(0.2, 0.2, 0.2));
+        text(`${row}.${x}`, x + 2, 121 + row * 14, rgb(1, 1, 1));
+      }
+    }
+  });
+  check('potongan berlatar gelap yang bersebelahan jadi satu gambar', code.pictures, 1);
+
+  // The corner above the row labels is open, so half the top edge is missing.
+  const grid = ({ text, box }) => {
+    for (const x of [272, 372]) box(x, 100, x + 100, 125);
+    for (const y of [125, 150]) for (const [x0, x1] of [[72, 272], [272, 372], [372, 472]]) box(x0, y, x1, y + 25);
+    text('Volume', 280, 117);
+    text('Harga', 380, 117);
+    text('Semen', 80, 142);
+    text('50', 280, 142);
+    text('72.500', 380, 142);
+    text('Pasir', 80, 167);
+    text('15', 280, 167);
+    text('310.000', 380, 167);
+  };
+  const table = await convert(grid);
+  check('tabel dari kotak dengan pojok terbuka tetap tabel', [table.tables, table.pictures], [1, 0]);
+  checkThat('tabel di ujung dokumen tidak memicu halaman kosong', /<\/w:tbl><w:p><w:pPr>(?:(?!<\/w:p>).)*w:line="\d{1,2}" w:lineRule="exact"/.test(table.xml), table.xml.slice(-700));
+
+  const gap = await convert(({ text }) => text('Halaman pertama.', 72, 90), () => {}, ({ text }) => text('Halaman ketiga.', 72, 90));
+  check('halaman kosong di tengah tetap dihitung', (gap.xml.match(/<w:pageBreakBefore\/>|<w:br w:type="page"\/>/g) ?? []).length, 2);
+
+  const tinted = await convert(({ text, font }) => {
+    text('|', 72, 90, rgb(1, 1, 1));
+    text('Lanjutan judul gambar', 72 + font.widthOfTextAtSize('|', 11), 90);
+  });
+  const colorOf = (words) => tinted.xml.split('<w:r>').find((run) => run.includes(words))?.match(/<w:color w:val="(\w+)"/)?.[1] ?? 'hitam';
+  check('pengganjal putih tidak memutihkan teks sesudahnya', [colorOf('Lanjutan judul gambar'), colorOf('>|<')], ['hitam', 'FFFFFF']);
+}
+
 /* ==================================================== control characters */
 {
   const { withoutControls } = await import('../lib/pdf/page-content.ts');

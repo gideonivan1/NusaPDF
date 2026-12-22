@@ -464,7 +464,9 @@ export function buildDocx(
       flow,
       { pageStarts, topMargin },
     );
-    if (children.length === 0) children.push(spacer(1));
+    // Word adds a full line after a table that ends the document, on a new page
+    // if need be; a paragraph of our own takes no room.
+    if (children.length === 0 || lastIsTable(children)) children.push(spacer(1));
 
     const firstPage = model.pages[0];
     const coverIsPicture = firstPage?.blocks.length === 1 && firstPage.blocks[0].kind === 'figure' && firstPage.blocks[0].fullPage;
@@ -545,7 +547,28 @@ export function buildDocx(
     };
   };
 
-  return new Document({ creator: 'NusaPDF', sections: sections.map(sectionOf) });
+  const document = new Document({ creator: 'NusaPDF', sections: sections.map(sectionOf) });
+  flattenSectionBreaks(document, docx);
+  return document;
+}
+
+/**
+ * docx ends each section with an empty paragraph of ordinary height, which on a
+ * full page starts another one. The library offers no say in it, so its height
+ * is set on the finished document.
+ */
+function flattenSectionBreaks(document: Docx.Document, { LineRuleType, ParagraphProperties, SectionProperties }: DocxModule): void {
+  type Node = { root?: unknown[] };
+  const nodes = (node: unknown) => ((node as Node | undefined)?.root ?? []) as Node[];
+  const body = (document as unknown as { Document: { View: { Body: Node } } }).Document?.View?.Body;
+  for (const paragraph of nodes(body)) {
+    const ending = nodes(paragraph).find((child) => nodes(child).some((part) => part instanceof SectionProperties));
+    const flat = new ParagraphProperties({
+      spacing: { before: 0, after: 0, line: 1, lineRule: LineRuleType.EXACT },
+      run: { size: 2 },
+    });
+    ending?.root?.unshift(...nodes(flat));
+  }
 }
 
 /**

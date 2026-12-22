@@ -670,10 +670,42 @@ interface TableCandidate {
   shapes: Set<Shape>;
 }
 
-function findTables(shapes: Shape[]): { tables: TableCandidate[]; used: Set<Shape> } {
+/** Largest arrowhead, in points. */
+const ARROWHEAD = 14;
+
+/**
+ * True for boxes joined by lines, as in a flowchart. They cross like the rules
+ * of a table do, but no rule of a table ends in an arrowhead, and one drawn as
+ * boxes has a whole edge above and below, not a box here and there.
+ */
+function isDiagram(rules: RuleSegment[], rect: Rect, arrowheads: Shape[]): boolean {
+  const horizontals = rules.filter((rule) => rule.orientation === 'h');
+  const covered = (edge: number) => {
+    let reached = rect.x0;
+    let sum = 0;
+    for (const { start, end } of horizontals.filter((rule) => Math.abs(rule.position - edge) <= 3).sort((a, b) => a.start - b.start)) {
+      sum += Math.max(0, end - Math.max(start, reached));
+      reached = Math.max(reached, end);
+    }
+    return sum / width(rect);
+  };
+  const positions = horizontals.map((rule) => rule.position);
+  const boxes = new Set(rules.map((rule) => rule.shape).filter(({ paint, rect: box }) => paint !== 'fill' && width(box) >= 15 && height(box) >= 8));
+  if (boxes.size >= 2 && Math.min(covered(Math.min(...positions)), covered(Math.max(...positions))) < 0.5) return true;
+
+  return rules.some(({ orientation, position, start, end }) =>
+    [start, end].some((tip) => {
+      const [x, y] = orientation === 'h' ? [tip, position] : [position, tip];
+      return arrowheads.some((arrow) => contains(arrow.rect, x, y, 2));
+    }),
+  );
+}
+
+function findTables(shapes: Shape[]): { tables: TableCandidate[]; used: Set<Shape>; diagrams: Rect[] } {
   const segments = shapes.flatMap(toRuleSegments);
   const used = new Set<Shape>();
-  if (segments.length < 4) return { tables: [], used };
+  const diagrams: Rect[] = [];
+  if (segments.length < 4) return { tables: [], used, diagrams };
 
   const rects = segments.map(segmentRect);
   const uf = new UnionFind(segments.length);
@@ -687,6 +719,9 @@ function findTables(shapes: Shape[]): { tables: TableCandidate[]; used: Set<Shap
     (shape) => shape.paint === 'fill' && shape.axisAligned && !isWhitish(shape.color) && toRuleSegments(shape).length === 0,
   );
 
+  const arrowheads = shapes.filter(
+    (shape) => shape.paint === 'fill' && !shape.axisAligned && Math.max(width(shape.rect), height(shape.rect)) <= ARROWHEAD,
+  );
   const tables: TableCandidate[] = [];
 
   for (const group of uf.groups()) {
@@ -697,6 +732,10 @@ function findTables(shapes: Shape[]): { tables: TableCandidate[]; used: Set<Shap
 
     const rect = group.map((index) => rects[index]).reduce(union);
     if (width(rect) < 20 || height(rect) < 8) continue;
+    if (isDiagram(members, rect, arrowheads)) {
+      diagrams.push(rect);
+      continue;
+    }
 
     // Only where a whole line ends can a cell end; its pieces end anywhere.
     const xs = clusterValues(
@@ -731,7 +770,7 @@ function findTables(shapes: Shape[]): { tables: TableCandidate[]; used: Set<Shap
   // with the other drawings.
   const real = tables.filter((table) => table.xs.length > 2 || table.ys.length > 2);
   for (const table of real) for (const shape of table.shapes) used.add(shape);
-  return { tables: real, used };
+  return { tables: real, used, diagrams };
 }
 
 /* ==========================================================================
@@ -1374,7 +1413,7 @@ function analyzePage(content: PageContent, chrome: Chrome, context: Context): Pa
   context.edges = commonEdges(buildLines(runs));
 
   /* ----------------------------------------------------------- tables */
-  const { tables, used } = findTables(shapes);
+  const { tables, used, diagrams } = findTables(shapes);
 
   const allSegments = shapes.filter((shape) => !used.has(shape)).flatMap(toRuleSegments);
   const underline = underlineRuns(runs, allSegments);
@@ -1397,6 +1436,7 @@ function analyzePage(content: PageContent, chrome: Chrome, context: Context): Pa
     ...drawings.map((shape) => ({ rect: shape.rect, image: false, shape })),
   ];
 
+  const loose: FigureBlock[] = [];
   const uf = new UnionFind(items.length);
   for (let i = 0; i < items.length; i++) {
     for (let j = i + 1; j < items.length; j++) {
@@ -1404,9 +1444,9 @@ function analyzePage(content: PageContent, chrome: Chrome, context: Context): Pa
     }
   }
 
-  for (const group of uf.groups()) {
-    const members = group.map((index) => items[index]);
-    const rect = members.map((member) => member.rect).reduce(union);
+  for (const group of joinDrawings(uf.groups().map((indices) => indices.map((index) => items[index])), diagrams)) {
+    const { members, diagram } = group;
+    const rect = diagram ? withLabels(group.rect, runs.filter((run) => !claimed.has(run)), pageRect) : group.rect;
     const hasImage = members.some((member) => member.image);
 
     // A lone horizontal line is a rule, not a picture.
@@ -1454,7 +1494,10 @@ function analyzePage(content: PageContent, chrome: Chrome, context: Context): Pa
       scale,
       format: hasImage ? 'jpeg' : 'png',
     };
-    atoms.push({ kind: 'block', block: figure, rect: figure.rect });
+    // Below the bottom margin Word would move it to the next page, so there it
+    // is placed on the page instead of in the text.
+    if (rect.y1 > content.height - context.margins.bottom) loose.push({ ...figure, floating: true, inFront: true });
+    else atoms.push({ kind: 'block', block: figure, rect: figure.rect });
   }
 
   for (const table of tableBlocks) atoms.push({ kind: 'block', block: table, rect: table.rect });
@@ -1477,7 +1520,10 @@ function analyzePage(content: PageContent, chrome: Chrome, context: Context): Pa
   };
 
   // Sideways text outside every picture would be lost, so it becomes one itself.
-  const pictured = atoms.filter((atom) => atom.kind === 'block' && atom.block.kind === 'figure').map((atom) => atom.rect);
+  const pictured = [
+    ...atoms.filter((atom) => atom.kind === 'block' && atom.block.kind === 'figure').map((atom) => atom.rect),
+    ...loose.map((figure) => figure.rect),
+  ];
   const labels = groupLabels(
     (content.sideways ?? [])
       .map((rect) => intersect(rect, pageRect))
@@ -1489,9 +1535,95 @@ function analyzePage(content: PageContent, chrome: Chrome, context: Context): Pa
   const floating = (content.pictures ?? []).map(
     ({ rect, source }): FigureBlock => ({ kind: 'figure', page, rect, source, scale: 3, format: 'jpeg', floating: true }),
   );
-  const blocks = [...floating, ...labels, ...renderRegion(tree, container, context, page, underline.runs)];
+  const blocks = [...floating, ...loose, ...labels, ...renderRegion(tree, container, context, page, underline.runs)];
+
+  // An empty page still counts: without it every page after moves up one.
+  if (!blocks.some((block) => block.kind !== 'figure' || !block.floating)) {
+    blocks.push({
+      kind: 'paragraph',
+      page,
+      runs: [],
+      align: 'left',
+      indentLeft: 0,
+      indentRight: 0,
+      firstLine: 0,
+      tabs: [],
+      lineHeight: 1,
+      firstBaseline: context.margins.top + 1,
+      lastBaseline: context.margins.top + 1,
+      endPage: page,
+      lineCount: 1,
+      size: 1,
+    });
+  }
 
   return { pageNumber: page, width: content.width, height: content.height, blocks };
+}
+
+interface Drawing<Member> {
+  members: Member[];
+  rect: Rect;
+  diagram: boolean;
+}
+
+/** Drawings no farther apart than this, side by side, are one picture. */
+const BESIDE = 60;
+
+/**
+ * Drawings that belong together. In Word each would go below the one before it,
+ * so pieces of one picture that lie over or beside each other have to be one.
+ */
+function joinDrawings<Member extends { rect: Rect; image: boolean }>(groups: Member[][], diagrams: Rect[]): Drawing<Member>[] {
+  const drawings = groups.map((members): Drawing<Member> => {
+    const rect = members.map((member) => member.rect).reduce(union);
+    return { members, rect, diagram: diagrams.some((other) => intersect(expand(rect, 1), other)) };
+  });
+
+  const together = (a: Drawing<Member>, b: Drawing<Member>) => {
+    // A rule under a heading is no part of the drawing next to it.
+    const isRule = ({ rect }: Drawing<Member>) => height(rect) <= 3.5 && width(rect) >= 20;
+    if (!a.diagram && !b.diagram && (isRule(a) || isRule(b))) return false;
+    if (touches(a.rect, b.rect)) return true;
+    if (a.members.some((member) => member.image) || b.members.some((member) => member.image)) return false;
+    const shared = Math.min(a.rect.y1, b.rect.y1) - Math.max(a.rect.y0, b.rect.y0);
+    const apart = Math.max(a.rect.x0, b.rect.x0) - Math.min(a.rect.x1, b.rect.x1);
+    return shared >= Math.min(height(a.rect), height(b.rect)) * 0.5 && apart < BESIDE;
+  };
+
+  for (let i = 0; i < drawings.length; i++) {
+    for (let j = i + 1; j < drawings.length; j++) {
+      if (!together(drawings[i], drawings[j])) continue;
+      const [other] = drawings.splice(j, 1);
+      drawings[i] = {
+        members: [...drawings[i].members, ...other.members],
+        rect: union(drawings[i].rect, other.rect),
+        diagram: drawings[i].diagram || other.diagram,
+      };
+      // It has grown, and may now reach what it did not before.
+      j = i;
+      if (i > 0) {
+        i = -1;
+        break;
+      }
+    }
+  }
+  return drawings;
+}
+
+/** A diagram with the words beside its lines, which are only partly within it. */
+function withLabels(rect: Rect, runs: TextRun[], page: Rect): Rect {
+  const labels = buildLines(runs)
+    .flatMap(splitSegments)
+    .map((line): Rect => ({ x0: line.x0, x1: line.x1, y0: line.top, y1: line.bottom }));
+  let grown = rect;
+  for (let round = 0; round < 5; round++) {
+    const next = labels
+      .filter((label) => label.x0 < grown.x1 && label.x1 > grown.x0 && contains({ ...grown, x0: label.x0, x1: label.x1 }, label.x0, (label.y0 + label.y1) / 2))
+      .reduce(union, grown);
+    if (area(next) === area(grown)) break;
+    grown = next;
+  }
+  return intersect(grown, page) ?? rect;
 }
 
 /** Pieces of the same sideways label, joined. */

@@ -186,6 +186,8 @@ interface TextPaint {
   y: number;
   color: string;
   invisible: boolean;
+  /** What it writes, without spaces. */
+  letters: string;
 }
 
 /** Only the OPS entries this walker reacts to. */
@@ -408,6 +410,7 @@ export async function readPageContent(
           // Mode 3 is invisible text — the OCR layer of a scanned page. It is
           // real text for searching, but drawing it in Word would double up.
           invisible: renderMode === 3 || renderMode === 7,
+          letters: lettersOf(args as unknown[]),
         });
         break;
       }
@@ -511,20 +514,63 @@ async function readRuns(
 
     const width = item.width * (Math.abs(view[0]) || 1);
 
-    runs.push({
-      text,
-      x0: x,
-      x1: x + width,
-      baseline,
-      top: baseline - ascent * size,
-      bottom: baseline + descent * size,
-      size,
-      font: parseFontName(fontName),
-      color: paint?.color ?? '#000000',
-    });
+    for (const part of splitByColor(text, x, x + width, baseline, paints) ?? [{ text, x0: x, x1: x + width, color: paint?.color ?? '#000000' }]) {
+      runs.push({
+        ...part,
+        baseline,
+        top: baseline - ascent * size,
+        bottom: baseline + descent * size,
+        size,
+        font: parseFontName(fontName),
+      });
+    }
   }
 
   return { runs, sideways };
+}
+
+const withoutSpaces = (text: string) => text.replace(/\s+/g, '');
+
+/** The letters of a show-text operation: glyphs, with numbers for kerning. */
+function lettersOf(args: unknown[]): string {
+  const glyphs = args.find(Array.isArray) as ({ unicode?: string } | number | null)[] | undefined;
+  return withoutSpaces((glyphs ?? []).map((glyph) => (glyph && typeof glyph === 'object' ? (glyph.unicode ?? '') : '')).join(''));
+}
+
+/**
+ * pdf.js joins neighbouring pieces of text even where the colour changes. Taking
+ * the first one's colour for all of it hides a line that starts with a white
+ * filler, so it is cut where the colour changes. Null when it is all one colour,
+ * or when the pieces do not spell out the text.
+ */
+function splitByColor(
+  text: string,
+  x0: number,
+  x1: number,
+  baseline: number,
+  paints: TextPaint[],
+): { text: string; x0: number; x1: number; color: string }[] | null {
+  const inside = paints
+    .filter((paint) => paint.letters && !paint.invisible && Math.abs(paint.y - baseline) <= 1.5 && paint.x >= x0 - 1 && paint.x < x1)
+    .sort((a, b) => a.x - b.x);
+  if (inside.every((paint) => paint.color === inside[0].color)) return null;
+  if (inside.map((paint) => paint.letters).join('') !== withoutSpaces(text)) return null;
+
+  const parts: { text: string; x0: number; x1: number; color: string }[] = [];
+  let at = 0;
+  for (const paint of inside) {
+    const start = at;
+    for (let left = paint.letters.length; left > 0; at++) if (text[at].trim() !== '') left--;
+    while (at < text.length && text[at].trim() === '') at++;
+    const last = parts.at(-1);
+    if (last?.color === paint.color) {
+      last.text += text.slice(start, at);
+      continue;
+    }
+    if (last) last.x1 = paint.x;
+    parts.push({ text: text.slice(start, at), x0: last ? paint.x : x0, x1, color: paint.color });
+  }
+  return parts;
 }
 
 /**
