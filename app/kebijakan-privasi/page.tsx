@@ -27,7 +27,7 @@ export default function KebijakanPrivasiPage() {
       <h2>2. Prinsip dasar</h2>
       <p>
         Sebagian besar layanan kami dirancang agar dokumen Anda tidak pernah kami terima.
-        Sebelas dari dua belas alat — termasuk seluruh konversi ke dan dari Word,
+        Dua belas dari tiga belas alat — termasuk seluruh konversi ke dan dari Word,
         PowerPoint, serta Excel — berjalan sepenuhnya di peramban Anda. Untuk alat-alat
         tersebut, kami tidak memproses isi dokumen Anda dalam bentuk apa pun, karena isi itu
         tidak pernah sampai kepada kami.

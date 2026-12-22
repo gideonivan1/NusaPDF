@@ -16,7 +16,7 @@
     "verify:office": "node --import ./scripts/register-ts.mjs --experimental-strip-types scripts/verify-office.mjs",
     "convert:word": "node --import ./scripts/register-ts.mjs --experimental-strip-types scripts/pdf-to-word.mjs",
     "convert:pdf": "node --import ./scripts/register-ts.mjs --experimental-strip-types scripts/word-to-pdf.mjs",
-    "ocr:coba": "node --import ./scripts/register-ts.mjs --experimental-strip-types scripts/ocr-coba.mjs",
+    "convert:ocr": "node --import ./scripts/register-ts.mjs --experimental-strip-types scripts/pdf-ocr.mjs",
     "verify:ocr": "node --import ./scripts/register-ts.mjs --experimental-strip-types scripts/verify-ocr.mjs",
     "convert:slides": "node --import ./scripts/register-ts.mjs --experimental-strip-types scripts/powerpoint-to-pdf.mjs",
     "doctor:ai": "node --import ./scripts/register-ts.mjs --conditions=react-server --experimental-strip-types scripts/doctor-ai.mjs",
@@ -37,6 +37,8 @@
     "@supabase/supabase-js": "^2.112.3",
     "@tanstack/react-query": "^5.101.4",
     "@tanstack/react-virtual": "^3.14.10",
+    "@tesseract.js-data/eng": "^1.0.0",
+    "@tesseract.js-data/ind": "^1.0.0",
     "@vercel/analytics": "^2.0.1",
     "clsx": "^2.1.1",
     "comlink": "^4.4.2",
@@ -52,20 +54,18 @@
     "react-dom": "^19.2.8",
     "server-only": "^0.0.1",
     "tailwind-merge": "^3.6.0",
+    "tesseract.js": "^7.0.0",
     "zod": "^4.4.3",
     "zustand": "^5.0.15"
   },
   "devDependencies": {
     "@tailwindcss/postcss": "^4.3.3",
-    "@tesseract.js-data/eng": "^1.0.0",
-    "@tesseract.js-data/ind": "^1.0.0",
     "@types/node": "^26.2.0",
     "@types/react": "^19.2.18",
     "@types/react-dom": "^19.2.4",
     "linkedom": "^0.18.13",
     "postcss": "^8.5.26",
     "tailwindcss": "^4.3.3",
-    "tesseract.js": "^7.0.0",
     "typescript": "^7.0.2"
   }
 }

@@ -1,14 +1,27 @@
 /// <reference lib="webworker" />
 import * as Comlink from 'comlink';
 import {
+  beginText,
   degrees,
+  endText,
   PDFDocument,
   PDFName,
   PDFRawStream,
   PDFNumber,
+  popGraphicsState,
+  pushGraphicsState,
+  setCharacterSpacing,
+  setCharacterSqueeze,
+  setFontAndSize,
+  setTextMatrix,
+  setTextRenderingMode,
+  showText,
+  StandardFonts,
+  TextRenderingMode,
   type PDFPage,
   type PDFRef,
 } from 'pdf-lib';
+import type { PlacedWord } from '@/lib/ocr/read-page';
 
 /**
  * Heavy pdf-lib document surgery. Everything here runs off the main thread so
@@ -29,6 +42,12 @@ export interface MergeInput {
 export interface SplitOutput {
   fileName: string;
   bytes: Uint8Array;
+}
+
+/** What OCR read on one page, as lines of words. */
+export interface TextLayer {
+  pageIndex: number;
+  lines: PlacedWord[][];
 }
 
 export type CompressionLevel = 'ringan' | 'seimbang' | 'maksimal';
@@ -351,6 +370,73 @@ async function imagesToPdf(
 }
 
 /* ==========================================================================
+   Text layer (OCR)
+   ========================================================================== */
+
+/**
+ * Lays recognised words over a scan as invisible text, which is what makes it
+ * searchable and copyable. The scan itself is left exactly as it was.
+ *
+ * Text is squeezed to the width it has on the paper, so selecting it highlights
+ * the right spot. That happens once per line, with letter spacing making up the
+ * rest per word: pdf.js takes a change of squeeze within a tilted line for a line
+ * break, which would split every phrase someone searches for.
+ *
+ * The standard Helvetica needs no embedding and is never seen; it only has to
+ * encode the characters.
+ */
+async function addTextLayer(
+  buffer: ArrayBuffer,
+  layers: TextLayer[],
+  /** Extra rotation for every page, indexed by page. */
+  rotations?: Rotation[],
+): Promise<Uint8Array> {
+  const doc = await loadDocument(buffer);
+  const pages = doc.getPages();
+  const font = await doc.embedFont(StandardFonts.Helvetica);
+  const encodable = new Set(font.getCharacterSet());
+
+  for (const { pageIndex, lines } of layers) {
+    const page = pages[pageIndex];
+    const name = page.node.newFontDictionary('NusaOCR', font.ref);
+    const operators = [pushGraphicsState(), beginText(), setTextRenderingMode(TextRenderingMode.Invisible)];
+
+    for (const line of lines) {
+      const words = line
+        .map((word) => {
+          const text = [...word.text].filter((c) => encodable.has(c.codePointAt(0)!)).join('');
+          return { ...word, text, length: Math.hypot(word.dx, word.dy) };
+        })
+        .filter(({ text, length }) => text && length > 0);
+      if (words.length === 0) continue;
+
+      const { size } = words[0];
+      const natural = words.map(({ text }) => font.widthOfTextAtSize(text, size));
+      const total = (values: number[]) => values.reduce((sum, value) => sum + value, 0);
+      const squeeze = total(words.map(({ length }) => length)) / total(natural);
+      operators.push(setFontAndSize(name, size), setCharacterSqueeze(squeeze * 100));
+
+      for (const [i, { text, length, dx, dy, x, y }] of words.entries()) {
+        const [cos, sin] = [dx / length, dy / length];
+        operators.push(
+          setCharacterSpacing((length / squeeze - natural[i]) / text.length),
+          setTextMatrix(cos, sin, -sin, cos, x, y),
+          // The trailing space keeps words apart when the text is copied.
+          showText(font.encodeText(`${text} `)),
+        );
+      }
+    }
+
+    operators.push(endText(), popGraphicsState());
+    page.pushOperators(...operators);
+  }
+
+  pages.forEach((page, index) => rotateBy(page, rotations?.[index] ?? 0));
+  doc.setProducer('NusaPDF');
+  return doc.save({ useObjectStreams: true });
+}
+
+/* ==========================================================================
    Inspect (page count without a full pdf.js load — used for queue rows)
    ========================================================================== */
 
@@ -359,13 +445,13 @@ async function countPages(buffer: ArrayBuffer): Promise<number> {
   return doc.getPageCount();
 }
 
-const api = { merge, split, compress, imagesToPdf, countPages };
+const api = { merge, split, compress, imagesToPdf, addTextLayer, countPages };
 
 export type PdfWorkerApi = typeof api;
 
 // Named exports let the pure document operations be exercised directly from
 // Node in tests, without a Worker or a DOM.
-export { merge, split, compress, imagesToPdf, countPages };
+export { merge, split, compress, imagesToPdf, addTextLayer, countPages };
 
 // Only wire up Comlink when actually running inside a worker. Importing this
 // module in Node (tests, tooling) would otherwise throw on the missing

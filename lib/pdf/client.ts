@@ -11,9 +11,10 @@ import type {
   PdfWorkerApi,
   Rotation,
   SplitOutput,
+  TextLayer,
 } from './worker';
 
-export type { CompressionLevel, Rotation, SplitOutput, ImagesToPdfOptions };
+export type { CompressionLevel, Rotation, SplitOutput, ImagesToPdfOptions, TextLayer };
 
 let worker: Worker | null = null;
 let api: Comlink.Remote<PdfWorkerApi> | null = null;
@@ -137,6 +138,18 @@ export async function imagesToPdf(
       options,
       onProgress ? Comlink.proxy(onProgress) : undefined,
     );
+  } catch (error) {
+    rethrow(error);
+  }
+}
+
+export async function addTextLayer(
+  buffer: ArrayBuffer,
+  layers: TextLayer[],
+  rotations?: Rotation[],
+): Promise<Uint8Array> {
+  try {
+    return await getApi().addTextLayer(Comlink.transfer(buffer, [buffer]), layers, rotations);
   } catch (error) {
     rethrow(error);
   }

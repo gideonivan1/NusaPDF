@@ -8,6 +8,7 @@ import {
   Minimize2,
   PenLine,
   Presentation,
+  ScanText,
   Scissors,
   Sparkles,
 } from 'lucide-react';
@@ -18,6 +19,7 @@ export type ToolSlug =
   | 'merge'
   | 'split'
   | 'compress'
+  | 'ocr-pdf'
   | 'pdf-to-jpg'
   | 'jpg-to-pdf'
   | 'pdf-to-word'
@@ -123,6 +125,19 @@ export const TOOLS: ToolDefinition[] = [
       'Kurangi ukuran file PDF sambil tetap mengoptimalkan kualitas dokumen.',
     mode: 'client',
     icon: Minimize2,
+    available: true,
+    accept: PDF_ACCEPT,
+    minFiles: 1,
+  },
+  {
+    slug: 'ocr-pdf',
+    href: '/ocr-pdf',
+    name: 'OCR PDF',
+    category: 'optimize',
+    description:
+      'Jadikan PDF hasil pindai bisa dicari, diseleksi, dan disalin teksnya, tanpa mengubah tampilannya.',
+    mode: 'client',
+    icon: ScanText,
     available: true,
     accept: PDF_ACCEPT,
     minFiles: 1,

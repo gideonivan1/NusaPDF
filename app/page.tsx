@@ -51,7 +51,7 @@ export default function HomePage() {
 
         <ul className="mt-16 grid gap-x-10 gap-y-6 sm:grid-cols-3">
           <Assurance icon={ShieldCheck} title="Diproses di perangkat">
-            Sebelas dari dua belas alat berjalan penuh di peramban. Tidak ada unggahan.
+            Dua belas dari tiga belas alat berjalan penuh di peramban. Tidak ada unggahan.
           </Assurance>
           <Assurance icon={InfinityIcon} title="Tanpa batas, tanpa akun">
             Alat yang berjalan lokal tidak memakai server kami — jadi tidak kami batasi.
@@ -73,11 +73,11 @@ export default function HomePage() {
               Semua perkakas
             </p>
             <h2 className="mt-5 text-section text-balance">
-              Tiga belas alat, satu tempat, satu janji.
+              Empat belas alat, satu tempat, satu janji.
             </h2>
           </div>
 
-          {/* Six across on desktop lays the 13 tools out as 6 / 6 / 1. */}
+          {/* Six across on desktop lays the 14 tools out as 6 / 6 / 2. */}
           <ul className="mt-16 grid grid-cols-2 gap-x-6 gap-y-14 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6 lg:gap-x-8">
             {TOOLS.map((tool) => (
               <li key={tool.slug}>

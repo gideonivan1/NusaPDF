@@ -18,13 +18,13 @@
 
 Gabungkan, pisahkan, kompres, dan konversi PDF — termasuk ke dan dari Word, PowerPoint, serta Excel — **tanpa berkas Anda pernah meninggalkan perangkat**. Untuk dokumen panjang, tanyakan saja isinya pada asisten AI.
 
-**11 dari 12 alat berjalan sepenuhnya di peramban.** Hanya AI PDF yang mengunggah, dan itu dinyatakan terang-terangan sebelum berkas dikirim.
+**12 dari 13 alat berjalan sepenuhnya di peramban.** Hanya AI PDF yang mengunggah, dan itu dinyatakan terang-terangan sebelum berkas dikirim.
 
 Klaimnya bisa Anda uji sendiri: buka **DevTools → Network**, lalu jalankan Merge atau Compress. Tidak ada satu pun permintaan yang membawa isi berkas.
 
 | | |
 |---|---|
-| **Atur** | Merge · Split · Compress |
+| **Atur** | Merge · Split · Compress · OCR |
 | **Konversi** | PDF ↔ JPG · PDF ↔ Word · PDF ↔ PowerPoint · PDF ↔ Excel |
 | **AI** | Chat dengan PDF, dengan sitasi per halaman yang bisa diklik |
 
@@ -39,7 +39,7 @@ npm install
 npm run dev          # http://localhost:3000
 ```
 
-Kesebelas alat client-side berfungsi penuh **tanpa konfigurasi apa pun**. Hanya AI PDF yang memerlukan kredensial:
+Kedua belas alat client-side berfungsi penuh **tanpa konfigurasi apa pun**. Hanya AI PDF yang memerlukan kredensial:
 
 ```bash
 cp .env.example .env.local   # lalu isi nilainya
@@ -59,8 +59,8 @@ Tanpa `.env.local`, aplikasi tetap berjalan dan AI PDF menampilkan pemberitahuan
 | `npm run convert:word -- <berkas.pdf>` | Jalankan PDF → Word dari terminal, dengan kode yang sama dengan peramban |
 | `npm run convert:pdf -- <berkas.docx>` | Jalankan Word → PDF dari terminal, dengan kode yang sama dengan peramban |
 | `npm run convert:slides -- <berkas.pptx>` | Jalankan PowerPoint → PDF dari terminal, dengan kode yang sama dengan peramban |
-| `npm run ocr:coba -- <berkas.pdf>` | Uji coba OCR untuk PDF pindai, di komputer sendiri. Belum menjadi fitur situs; kata yang meragukan ditandai `[?]` |
-| `npm run verify:ocr` | Uji OCR: tanda persen, kemiringan, dan garis tabel |
+| `npm run convert:ocr -- <berkas.pdf>` | OCR dari terminal: PDF yang bisa dicari, plus .txt dengan kata meragukan ditandai `[?]` |
+| `npm run verify:ocr` | Uji OCR dari pindaian buatan sampai PDF yang bisa dicari: isi, letak teks, tabel, dan rotasi |
 
 ---
 
@@ -74,7 +74,7 @@ Pemrosesan bersifat **hybrid**, dan pembagiannya adalah keputusan produk, bukan 
 | PDF↔Word, PDF↔PowerPoint, PDF↔Excel | **Peramban** | Sama — lihat batas fidelitasnya di bawah. |
 | AI PDF | **Server** | Perlu unggah. Dinyatakan eksplisit ke pengguna sebelum berkas dikirim; dihapus otomatis ≤24 jam. |
 
-11 dari 12 alat berjalan penuh di peramban.
+12 dari 13 alat berjalan penuh di peramban.
 
 ### Mesin PDF
 
@@ -112,6 +112,18 @@ Untuk memeriksa dokumen nyata tanpa membuka UI — jalur kodenya sama persis den
 npm run convert:word -- laporan.pdf            # -> laporan.docx
 npm run convert:word -- laporan.pdf --pages 3-6
 ```
+
+### OCR PDF
+
+`lib/ocr/` membaca halaman pindai di peramban dengan Tesseract.js, lalu menaruh hasilnya sebagai teks tak terlihat di atas pindaian aslinya. Tampilan halaman tidak berubah sama sekali.
+
+1. **`read-page.ts`** merender halaman pada 300 dpi, meluruskannya, dan mengembalikan setiap kata beserta letaknya. Halaman yang sudah berisi teks dilewati; pindaian yang hanya diberi footer tanda tangan elektronik tetap dibaca, tanpa menggandakan footernya.
+2. **`grid.ts`** menemukan tabel bergaris, termasuk sel gabungan. Tiap sel dibaca sendiri, karena membaca tabel sekaligus membuat garis dan baris tercampur.
+3. **`engine.ts`** dan **`merge.ts`** menjalankan dua model sekaligus. Model `ind` memimpin, tetapi tidak pernah dilatih mengenal `%`: "87,5%" dibacanya "87,526". Model `eng` mengisi karakter yang tidak dikenal itu, dan kata yang dibaca berbeda oleh keduanya dihitung sebagai meragukan.
+
+Mesin dan modelnya disalin ke `public/tesseract/` saat build, sehingga tidak ada permintaan ke CDN pihak ketiga.
+
+Akurasinya terbatas. Pada satu halaman tabel nyata (224 sel, huruf kecil), 81% sel terbaca tepat; 42 dari 43 sel yang salah termasuk yang ditandai meragukan. Angka romawi seperti "III/a" paling sering salah. Tulisan tangan belum didukung.
 
 ### Word → PDF
 
@@ -224,7 +236,7 @@ Kuota ditegakkan **sepenuhnya di server** (`lib/ai/quota.ts`); meteran di UI han
 
 ```
 app/
-  (tools)/            11 alat client-side
+  (tools)/            12 alat client-side
   ai-pdf/             ruang kerja AI
   api/                route handler (dokumen, percakapan SSE, kuota)
   privasi/ bantuan/ faq/ tentang/ + 4 halaman legal
@@ -232,6 +244,7 @@ components/
   shell/ home/ tools/ ai/ content/ ui/
 lib/
   pdf/                worker + render + ekstraksi teks berposisi + page-content
+  ocr/                OCR: dua model Tesseract, pendeteksi tabel, pembaca halaman
   office/             ooxml, xlsx, pptx, pdf-writer, convert
   office/pdf-to-docx/ PDF → Word: tata letak, tabel, gambar, footer
   office/docx-to-pdf/ Word → PDF: gaya, pemecahan baris & halaman, gambar, bentuk
@@ -268,9 +281,9 @@ Tiga aturan yang paling mudah dilanggar:
 
 ## Status terhadap PRD
 
-**Selesai:** Merge · Split · Compress · PDF to JPG · JPG to PDF · PDF ke Word/PowerPoint/Excel · Word/PowerPoint/Excel ke PDF · AI PDF dengan RAG · kolam 4 kunci Gemini · skema Supabase + RLS + pgvector · kuota · degradasi tanpa kredensial · 8 halaman konten
+**Selesai:** Merge · Split · Compress · OCR PDF · PDF to JPG · JPG to PDF · PDF ke Word/PowerPoint/Excel · Word/PowerPoint/Excel ke PDF · AI PDF dengan RAG · kolam 4 kunci Gemini · skema Supabase + RLS + pgvector · kuota · degradasi tanpa kredensial · 8 halaman konten
 
-**Belum:** Edit PDF, OCR untuk PDF pindai, riwayat percakapan (`/riwayat`), halaman auth (`/masuk`), suite Playwright + axe di CI
+**Belum:** Edit PDF, OCR ke Word/Excel, riwayat percakapan (`/riwayat`), halaman auth (`/masuk`), suite Playwright + axe di CI
 
 **Perlu telaah:** keempat halaman legal berstatus draf dan menampilkan penanda status di halamannya — telaah hukum adalah butir terbuka Q4 pada PRD.
 

@@ -1,15 +1,23 @@
 /**
- * Guards the reason OCR runs two models: `ind` alone turns "87,5%" into
- * "87,526". Text is drawn with the bundled fonts, so the answer is known and the
- * result does not depend on what is installed.
+ * Verifies OCR end to end: scans are drawn with the bundled fonts, so every
+ * word and its place on the page are known, then read and turned into a
+ * searchable PDF by the same code the site runs.
+ *
+ * Also guards the reason two models are needed: `ind` alone turns "87,5%" into
+ * "87,526".
  *
  * Run: npm run verify:ocr
  */
 import { fileURLToPath } from 'node:url';
 import { createCanvas, GlobalFonts } from '@napi-rs/canvas';
-import { detectGrid, detectSkew, toGray } from '../lib/ocr/grid.ts';
+import { degrees, PDFDocument, StandardFonts } from 'pdf-lib';
+import { detectSkew, detectTables, toGray } from '../lib/ocr/grid.ts';
 import { mergeReadings } from '../lib/ocr/merge.ts';
-import { openOcr } from './ocr-engine.mjs';
+import { isScanned, readScannedPage } from '../lib/ocr/read-page.ts';
+import { addTextLayer } from '../lib/pdf/worker.ts';
+import { openNodeEngine } from './ocr-engine.mjs';
+
+const pdfjs = await import('pdfjs-dist/legacy/build/pdf.mjs');
 
 let failures = 0;
 function checkThat(label, condition, detail = '') {
@@ -22,9 +30,11 @@ function checkThat(label, condition, detail = '') {
 
 console.log('\nNusaPDF — verifikasi OCR\n');
 
+/* ===================================================== penggabungan dua model */
+
 console.log('penggabungan dua model');
 {
-  const word = (text, x0, x1, confidence = 90) => ({ text, confidence, box: [x0, 0, x1, 20] });
+  const word = (text, x0, x1) => ({ text, confidence: 90, box: [x0, 0, x1, 20], baseline: 16, size: 20 });
   const merge = (ind, eng) => mergeReadings([ind], [eng])[0].map((w) => w.text + (w.uncertain ? '?' : ''));
   const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 
@@ -34,63 +44,228 @@ console.log('penggabungan dua model');
   checkThat('selain celah, ind yang dipakai', same(merge([word('199903', 0, 60)], [word('189903', 0, 60)]), ['199903?']));
   checkThat(
     'satu kata ind untuk beberapa kata eng tidak hilang atau berulang',
-    same(merge([word('4596«10096', 0, 100)], [word('45%', 0, 30), word('=', 40, 50), word('100%', 60, 100)]).map((t) => t.replace('?', '')), ['45%', '=', '100%']),
+    same(
+      merge([word('4596«10096', 0, 100)], [word('45%', 0, 30), word('=', 40, 50), word('100%', 60, 100)])
+        .map((text) => text.replace('?', '')),
+      ['45%', '=', '100%'],
+    ),
   );
 }
 
-const W = 1700;
-const H = 760;
-const draw = (paint, tilt = 0) => {
+/* ======================================================= halaman pindai buatan */
+
+GlobalFonts.registerFromPath(fileURLToPath(new URL('../public/fonts/LiberationSans-Regular.ttf', import.meta.url)), 'Uji');
+
+/** An A4 sheet at 200 dpi, which is what office scanners produce. */
+const DPI = 200;
+const [W, H] = [1654, 2339];
+const sheet = (paint, tilt = 0) => {
   const canvas = createCanvas(W, H);
   const context = canvas.getContext('2d');
   context.fillStyle = '#fff';
   context.fillRect(0, 0, W, H);
   context.fillStyle = '#000';
+  context.translate(W / 2, H / 2);
   context.rotate((tilt * Math.PI) / 180);
+  context.translate(-W / 2, -H / 2);
+  context.font = '34px Uji';
   paint(context);
-  return { canvas, gray: toGray(context.getImageData(0, 0, W, H).data, W, H) };
+  return canvas;
+};
+const grayOf = (canvas) =>
+  toGray(canvas.getContext('2d').getImageData(0, 0, canvas.width, canvas.height).data, canvas.width, canvas.height);
+
+const TEXT = [
+  'Realisasi keuangan mencapai 87,5% dari pagu anggaran',
+  'Progres fisik 100% dan progres keuangan 95,42%',
+  'Kenaikan sebesar 3% (tiga persen) per tahun',
+  'Nilai 96 dan 7096 bukan persentase',
+  'Peraturan Menteri Nomor 12 Tahun 2025',
+];
+const textAt = (i) => [180, 300 + i * 110];
+const writeText = (context) => TEXT.forEach((line, i) => context.fillText(line, ...textAt(i)));
+
+/** Three columns; the first row spans all of them, and "Bidang" spans two rows. */
+const ruled = (context) => {
+  for (const y of [300, 400, 700]) context.fillRect(150, y, 1350, 4);
+  context.fillRect(600, 550, 900, 4);
+  for (const x of [150, 1500]) context.fillRect(x, 300, 4, 404);
+  for (const x of [600, 1050]) context.fillRect(x, 400, 4, 304);
+};
+const table = (context) => {
+  ruled(context);
+  context.fillText('Lampiran Surat Keputusan', 180, 220);
+  context.fillText('Demikian untuk dilaksanakan', 180, 800);
+  context.fillText('Rekapitulasi Kegiatan Tahun Anggaran 2025', 400, 362);
+  context.fillText('Bidang', 180, 560);
+  context.fillText('Target', 640, 490);
+  context.fillText('75%', 1090, 490);
+  context.fillText('Realisasi', 640, 640);
+  context.fillText('62,5%', 1090, 640);
 };
 
 console.log('\nkemiringan dan garis tabel');
 {
-  const table = (context) => {
-    for (const y of [100, 220, 340, 460]) context.fillRect(100, y, 1400, 3);
-    for (const x of [100, 500, 1000, 1500]) context.fillRect(x, 100, 3, 363);
-  };
-  const skew = detectSkew(draw(table, 1.2).gray);
+  const skew = detectSkew(grayOf(sheet(ruled, 1.2)));
   checkThat('kemiringan 1,2° terukur', Math.abs(skew - 1.2) <= 0.1, `terukur ${skew.toFixed(2)}°`);
-  const grid = detectGrid(draw(table).gray);
-  checkThat('4 garis baris dan 4 garis kolom', grid?.rows.length === 4 && grid?.columns.length === 4, JSON.stringify(grid));
+
+  const tables = detectTables(grayOf(sheet(ruled)));
+  const cells = tables[0]?.cells.map(({ box }) => box.map((v) => Math.round(v / 50) * 50).join(','));
+  checkThat(
+    'sel gabungan mendatar dan menurun terbaca sebagai satu sel',
+    JSON.stringify(cells) ===
+      JSON.stringify(['150,300,1500,400', '150,400,600,700', '600,400,1050,550', '1050,400,1500,550', '600,550,1050,700', '1050,550,1500,700']),
+    JSON.stringify(cells),
+  );
+  checkThat('halaman teks tidak dikira tabel', detectTables(grayOf(sheet(writeText))).length === 0);
+
+  const two = detectTables(
+    grayOf(
+      sheet((context) => {
+        ruled(context);
+        context.translate(0, 700);
+        ruled(context);
+      }),
+    ),
+  );
+  checkThat('dua tabel terpisah dikenali sendiri-sendiri', two.length === 2 && two.every(({ cells }) => cells.length === 6));
+
+  const framed = sheet((context) => {
+    context.lineWidth = 4;
+    context.strokeRect(100, 150, 1450, 1000);
+    writeText(context);
+  });
+  checkThat('bingkai di sekeliling teks bukan tabel', detectTables(grayOf(framed)).length === 0);
 }
 
-console.log('\nmembaca teks');
-{
-  GlobalFonts.registerFromPath(fileURLToPath(new URL('../public/fonts/LiberationSans-Regular.ttf', import.meta.url)), 'Uji');
-  const truth = [
-    'Realisasi keuangan mencapai 87,5% dari pagu anggaran',
-    'Progres fisik 100% dan progres keuangan 95,42%',
-    'Kenaikan sebesar 3% (tiga persen) per tahun',
-    'Sekitar 0,5% s.d. 1,5% dari nilai kontrak',
-    'Nilai 96 dan 7096 bukan persentase',
-    'Peraturan Menteri Nomor 12 Tahun 2025',
-  ];
-  const { canvas, gray } = draw((context) => {
-    context.font = '44px Uji';
-    truth.forEach((line, index) => context.fillText(line, 120, 130 + index * 100));
+/* ============================================= PDF pindai -> PDF bisa dicari */
+
+/** Turns a canvas a quarter clockwise or counterclockwise. */
+const turned = (canvas, clockwise) => {
+  const out = createCanvas(canvas.height, canvas.width);
+  const context = out.getContext('2d');
+  context.translate(out.width / 2, out.height / 2);
+  context.rotate(((clockwise ? 90 : -90) * Math.PI) / 180);
+  context.drawImage(canvas, -canvas.width / 2, -canvas.height / 2);
+  return out;
+};
+
+const doc = await PDFDocument.create();
+const helvetica = await doc.embedFont(StandardFonts.Helvetica);
+const addScan = async (canvas, [x, y] = [0, 0]) => {
+  const [width, height] = [(canvas.width * 72) / DPI, (canvas.height * 72) / DPI];
+  const page = doc.addPage([width, height]);
+  if (x || y) page.setMediaBox(x, y, width, height);
+  page.drawImage(await doc.embedPng(await canvas.encode('png')), { x, y, width, height });
+  return page;
+};
+
+const PAGES = [
+  { name: 'miring 1,5°, kotak halaman bergeser', tilt: 1.5 },
+  { name: 'gambar menyamping, ditegakkan oleh /Rotate' },
+  { name: 'gambar menyamping, diputar pengguna', rotation: 90 },
+];
+await addScan(sheet(writeText, 1.5), [40, 60]);
+(await addScan(turned(sheet(writeText), false))).setRotation(degrees(90));
+await addScan(turned(sheet(writeText), false));
+await addScan(sheet(table));
+const signed = await addScan(sheet((context) => writeText(context)));
+const FOOTER = 'Dokumen ini ditandatangani secara elektronik';
+signed.drawText(FOOTER, { x: 60, y: 40, size: 10, font: helvetica });
+doc.addPage([595, 842]).drawText('Halaman ini sudah berisi teks digital sejak awal', { x: 60, y: 700, size: 12, font: helvetica });
+const source = await doc.save();
+
+const open = (bytes) => pdfjs.getDocument({ data: bytes.slice(), verbosity: 0 }).promise;
+const scans = await open(source);
+const pageNumbers = Array.from({ length: scans.numPages }, (_, i) => i + 1);
+
+console.log('\nmemilih halaman');
+const scanned = [];
+for (const number of pageNumbers) scanned.push(await isScanned(await scans.getPage(number), pdfjs.OPS));
+checkThat('halaman pindai dikenali, termasuk yang berfooter digital', scanned.slice(0, 5).every(Boolean), String(scanned));
+checkThat('halaman digital dilewati', scanned[5] === false);
+
+const engine = await openNodeEngine(2);
+const readings = await Promise.all(
+  pageNumbers.slice(0, 5).map(async (number) =>
+    readScannedPage(await scans.getPage(number), { engine, createCanvas, rotation: PAGES[number - 1]?.rotation }),
+  ),
+);
+await engine.close();
+
+const rotations = pageNumbers.map((number) => PAGES[number - 1]?.rotation ?? 0);
+const result = await addTextLayer(
+  source.slice().buffer,
+  readings.map(({ lines }, pageIndex) => ({ pageIndex, lines })),
+  rotations,
+);
+const output = await open(result);
+
+/** Text as someone copying it would get it, and where each piece sits in pixels. */
+const layerOf = async (number) => {
+  const page = await output.getPage(number);
+  const viewport = page.getViewport({ scale: DPI / 72 });
+  const { items } = await page.getTextContent();
+  return {
+    text: items.map((item) => item.str + (item.hasEOL ? '\n' : '')).join('').replace(/ +/g, ' ').replace(/ ?\n/g, '\n'),
+    items: items.filter((item) => item.str.trim()).map((item) => {
+      const [x, y] = viewport.convertToViewportPoint(item.transform[4], item.transform[5]);
+      return { text: item.str, x, y };
+    }),
+  };
+};
+
+for (const [index, { name, tilt = 0 }] of PAGES.entries()) {
+  console.log(`\nhalaman ${index + 1}: ${name}`);
+  const { text, items } = await layerOf(index + 1);
+  for (const line of TEXT) checkThat(line, text.split('\n').includes(line), JSON.stringify(text));
+
+  const angle = (tilt * Math.PI) / 180;
+  const off = TEXT.map((line, i) => {
+    const [dx, dy] = [textAt(i)[0] - W / 2, textAt(i)[1] - H / 2];
+    const [x, y] = [
+      dx * Math.cos(angle) - dy * Math.sin(angle) + W / 2,
+      dx * Math.sin(angle) + dy * Math.cos(angle) + H / 2,
+    ];
+    const item = items.find((other) => other.text.startsWith(line.split(' ')[0]));
+    return item ? Math.hypot(item.x - x, item.y - y) : Infinity;
   });
+  checkThat('teks berada tepat di atas tulisannya', Math.max(...off) <= 8, `selisih piksel ${off.map((v) => v.toFixed(1))}`);
+}
 
-  checkThat('halaman teks tidak dikira tabel', detectGrid(gray) === null);
+console.log('\nhalaman 4: tabel dengan sel gabungan');
+{
+  const { text } = await layerOf(4);
+  for (const cell of ['Rekapitulasi Kegiatan Tahun Anggaran 2025', 'Bidang', 'Target', '75%', 'Realisasi', '62,5%']) {
+    checkThat(cell, text.includes(cell), JSON.stringify(text));
+  }
+  const order = ['Lampiran Surat', 'Rekapitulasi', 'Realisasi', 'Demikian'].map((part) => text.indexOf(part));
+  checkThat('urutan baca: teks, tabel, teks', order.every((at, i) => at > (order[i - 1] ?? -1)), JSON.stringify(text));
+}
 
-  const ocr = await openOcr();
-  const { ind, merged } = await ocr.read(await canvas.encode('png'));
-  await ocr.close();
-  const text = (lines) => lines.map((line) => line.map((word) => word.text).join(' '));
-  const got = text(merged);
-  truth.forEach((line) => checkThat(line, got.includes(line), `terbaca: ${got.join(' | ')}`));
-  checkThat(
-    'celah model ind masih ada (bila tidak, model kedua tak lagi diperlukan)',
-    !text(ind).join(' ').includes('%'),
-  );
+console.log('\nhalaman 5 dan 6: teks yang sudah ada');
+{
+  const footers = (await layerOf(5)).text.split(FOOTER).length - 1;
+  checkThat('footer digital tidak digandakan', footers === 1, `muncul ${footers} kali`);
+  checkThat('pindaiannya tetap terbaca', (await layerOf(5)).text.includes(TEXT[0]));
+  checkThat('halaman yang sudah di-OCR tidak dibaca ulang', !(await isScanned(await output.getPage(1), pdfjs.OPS)));
+}
+
+console.log('\ntampilan');
+{
+  const render = async (pdf, number, rotation) => {
+    const page = await pdf.getPage(number);
+    const viewport = page.getViewport({ scale: 1, rotation });
+    const canvas = createCanvas(Math.ceil(viewport.width), Math.ceil(viewport.height));
+    await page.render({ canvas, canvasContext: canvas.getContext('2d'), viewport }).promise;
+    return Buffer.from(canvas.getContext('2d').getImageData(0, 0, canvas.width, canvas.height).data);
+  };
+  const equal = [];
+  for (const number of pageNumbers) {
+    const turn = (await output.getPage(number)).rotate;
+    equal.push((await render(scans, number, turn)).equals(await render(output, number, turn)));
+  }
+  checkThat('setiap halaman tampak sama persis dengan aslinya', equal.every(Boolean), String(equal));
 }
 
 console.log(failures === 0 ? '\nSemua pemeriksaan lolos.\n' : `\n${failures} pemeriksaan GAGAL.\n`);

@@ -6,7 +6,7 @@
 // The copy also carries a polyfill, which is the whole reason this is a build
 // step rather than a plain static asset — see below.
 import { copyFile, mkdir, readFile, writeFile } from 'node:fs/promises';
-import { dirname, resolve } from 'node:path';
+import { basename, dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
@@ -60,8 +60,35 @@ await Promise.all(
   ),
 );
 
+/**
+ * The OCR engine and its two language models. Tesseract.js fetches these from a
+ * public CDN unless told otherwise; serving them ourselves means using the tool
+ * tells no third party anything. The browser loads one of the three cores,
+ * depending on which WebAssembly instructions it supports.
+ */
+const ocrTarget = resolve(root, 'public/tesseract');
+const ocrFiles = [
+  ['tesseract.js/dist/worker.min.js'],
+  ['tesseract.js/dist/worker.min.js.LICENSE.txt'],
+  ['tesseract.js/LICENSE.md', 'LICENSE_TESSERACT_JS.md'],
+  ['tesseract.js-core/LICENSE', 'LICENSE_TESSERACT_CORE'],
+  ['tesseract.js-core/tesseract-core-lstm.wasm.js'],
+  ['tesseract.js-core/tesseract-core-simd-lstm.wasm.js'],
+  ['tesseract.js-core/tesseract-core-relaxedsimd-lstm.wasm.js'],
+  ['@tesseract.js-data/ind/4.0.0_best_int/ind.traineddata.gz'],
+  ['@tesseract.js-data/eng/4.0.0_best_int/eng.traineddata.gz'],
+];
+
+await mkdir(ocrTarget, { recursive: true });
+await Promise.all(
+  ocrFiles.map(([from, name = basename(from)]) =>
+    copyFile(resolve(root, 'node_modules', from), resolve(ocrTarget, name)),
+  ),
+);
+
 const kb = (text) => `${(Buffer.byteLength(text) / 1024).toFixed(0)} KB`;
 console.log(
   `[nusapdf] pdf.worker.min.mjs -> public/ (worker ${kb(worker)} + polyfill ${kb(polyfill)})`,
 );
 console.log('[nusapdf] dekoder JBIG2 & JPEG 2000 -> public/pdfjs-wasm/');
+console.log('[nusapdf] mesin OCR (ind + eng) -> public/tesseract/');

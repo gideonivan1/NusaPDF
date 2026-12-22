@@ -6,7 +6,7 @@ import { REPO_URL } from '@/lib/site';
 export const metadata: Metadata = {
   title: 'Cara kerja privasi kami',
   description:
-    'Sebelas dari dua belas alat NusaPDF memproses berkas sepenuhnya di peramban Anda. Berikut penjelasan teknisnya dan cara Anda memverifikasinya sendiri.',
+    'Dua belas dari tiga belas alat NusaPDF memproses berkas sepenuhnya di peramban Anda. Berikut penjelasan teknisnya dan cara Anda memverifikasinya sendiri.',
 };
 
 export default function PrivasiPage() {
@@ -14,7 +14,7 @@ export default function PrivasiPage() {
     <ContentPage
       eyebrow="Privasi"
       title="Berkas tetap di Peramban Anda, bukan Server Kami."
-      lead="Sebagian besar layanan PDF gratis mengunggah dokumen Anda ke server mereka. Di NusaPDF, sebelas dari dua belas alat tidak perlu melakukan itu — dan satu alat yang perlu, kami nyatakan terang-terangan."
+      lead="Sebagian besar layanan PDF gratis mengunggah dokumen Anda ke server mereka. Di NusaPDF, dua belas dari tiga belas alat tidak perlu melakukan itu — dan satu alat yang perlu, kami nyatakan terang-terangan."
       updated="22 Agustus 2026"
     >
       <h2>Dua jalur pemrosesan, dan bedanya nyata</h2>
@@ -35,6 +35,11 @@ export default function PrivasiPage() {
         <tbody>
           <tr>
             <td>Merge, Split, Compress</td>
+            <td>Peramban Anda</td>
+            <td>Tidak</td>
+          </tr>
+          <tr>
+            <td>OCR PDF</td>
             <td>Peramban Anda</td>
             <td>Tidak</td>
           </tr>
@@ -85,6 +90,11 @@ export default function PrivasiPage() {
         blob itu ke disk Anda. Tidak ada satu pun permintaan jaringan yang membawa isi
         berkas di sepanjang proses ini.
       </p>
+      <p>
+        OCR PDF mengunduh mesin pembaca teksnya dari situs ini, bukan dari pihak ketiga, pada
+        pemakaian pertama. Arahnya hanya masuk: mesinnya datang ke perangkat Anda, dan halaman
+        Anda dibaca di sana.
+      </p>
 
       <Callout title="Anda tidak perlu percaya begitu saja">
         <p>
@@ -104,7 +114,7 @@ export default function PrivasiPage() {
 
       <h2>Konsekuensinya: alat lokal tidak kami batasi</h2>
       <p>
-        Karena kesebelas alat tersebut tidak memakai komputasi atau bandwidth kami sama
+        Karena kedua belas alat tersebut tidak memakai komputasi atau bandwidth kami sama
         sekali, tidak ada alasan untuk membatasinya. Tidak ada kuota harian, tidak ada
         hitungan mundur, dan tidak ada permintaan mendaftar sebelum Anda boleh mengunduh
         hasil.

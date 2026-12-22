@@ -9,6 +9,8 @@ export type ErrorCode =
   | 'E_OOM'
   | 'E_UNSUPPORTED_TYPE'
   | 'E_SCANNED_NO_TEXT'
+  | 'E_OCR_LOAD'
+  | 'E_OCR_NOT_NEEDED'
   | 'E_QUOTA'
   | 'E_AI_TIMEOUT'
   | 'E_AI_MODEL'
@@ -65,7 +67,19 @@ export const ERROR_COPY: Record<ErrorCode, ErrorCopy> = {
   E_SCANNED_NO_TEXT: {
     title: 'Dokumen ini tampak hasil pindai tanpa lapisan teks.',
     action:
-      'AI belum dapat membacanya. Dukungan OCR sedang kami siapkan — sementara ini gunakan PDF yang teksnya dapat diseleksi.',
+      'AI belum dapat membaca gambar halaman. Olah dulu dengan OCR PDF supaya teksnya terbaca, lalu unggah hasilnya ke sini.',
+    href: '/ocr-pdf',
+    hrefLabel: 'Buka OCR PDF',
+  },
+  E_OCR_LOAD: {
+    title: 'Mesin pembaca teks gagal dimuat.',
+    action:
+      'Periksa koneksi internet Anda, lalu coba lagi. Yang diunduh hanya mesinnya; berkas Anda tetap di perangkat.',
+  },
+  E_OCR_NOT_NEEDED: {
+    title: 'Halaman yang Anda pilih sudah berisi teks.',
+    action:
+      'Teksnya sudah bisa dicari dan disalin, jadi OCR tidak diperlukan. Pilih halaman lain bila ada yang hasil pindai.',
   },
   E_QUOTA: {
     title: 'Kuota AI harian Anda sudah habis.',

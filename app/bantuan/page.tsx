@@ -69,6 +69,18 @@ export default function BantuanPage() {
         bukan tanda alatnya gagal.
       </p>
 
+      <h3>OCR PDF — membuat hasil pindai bisa dicari</h3>
+      <p>
+        Pilih halaman yang ingin dibaca, lalu tekan Baca teks. Tampilan dokumennya tidak
+        berubah; di atas pindaian ditambahkan lapisan teks tak terlihat, sehingga isinya bisa
+        dicari, diseleksi, dan disalin. Halaman yang sudah berisi teks dilewati.
+      </p>
+      <p>
+        Bila tulisan di pratinjau menyamping atau terbalik, putar halamannya dulu. Setelah
+        selesai, cocokkan angka dan nama penting dengan pindaiannya karena hasil baca bisa
+        keliru.
+      </p>
+
       <h3>PDF to JPG — mengubah halaman jadi gambar</h3>
       <p>
         Pilih halaman yang diinginkan, tentukan resolusi (Layar 72 dpi, Standar 144 dpi,
@@ -137,7 +149,7 @@ export default function BantuanPage() {
 
       <Callout title="AI PDF adalah satu-satunya alat yang mengunggah berkas">
         <p>
-          Sebelas alat lainnya berjalan sepenuhnya di peramban Anda — termasuk konversi
+          Dua belas alat lainnya berjalan sepenuhnya di peramban Anda — termasuk konversi
           Office. Penjelasan lengkapnya ada di{' '}
           <Link href="/privasi">Cara kerja privasi kami</Link>.
         </p>
@@ -174,16 +186,16 @@ export default function BantuanPage() {
       <h3>“Dokumen ini tampak hasil pindai tanpa lapisan teks”</h3>
       <p>
         Dokumen hasil pindai adalah kumpulan gambar, bukan teks — sehingga asisten AI belum
-        dapat membacanya. Dukungan OCR sedang kami siapkan. Sementara ini, gunakan PDF yang
-        teksnya dapat diseleksi. Alat lain seperti Merge, Split, dan Compress tetap bekerja
-        normal pada dokumen pindai.
+        dapat membacanya. Olah dulu dengan <Link href="/ocr-pdf">OCR PDF</Link>, lalu unggah
+        hasilnya ke AI PDF. Alat lain seperti Merge, Split, dan Compress tetap bekerja normal
+        pada dokumen pindai.
       </p>
 
       <h3>“Kuota AI harian Anda sudah habis”</h3>
       <p>
         Kuota berlaku hanya untuk AI PDF, karena alat itulah satu-satunya yang memakai
         server kami. Masuk untuk mendapat kuota lebih besar, atau tunggu hingga tengah
-        malam WIB. Sebelas alat lainnya tetap tanpa batas.
+        malam WIB. Dua belas alat lainnya tetap tanpa batas.
       </p>
 
       <h3>Hasil kompresi hampir tidak berubah</h3>

@@ -21,6 +21,9 @@ export interface OcrWord {
   confidence: number;
   /** Pixels: x0, y0, x1, y1. */
   box: [number, number, number, number];
+  /** Where the text line sits and how tall it is, in pixels. */
+  baseline: number;
+  size: number;
 }
 
 export interface MergedWord extends OcrWord {

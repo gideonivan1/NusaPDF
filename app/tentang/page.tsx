@@ -36,7 +36,7 @@ export default function TentangPage() {
       <p>
         Peramban modern sanggup membaca dan menulis struktur PDF sendiri. Bila pekerjaan bisa
         dilakukan di sana, mengirim dokumen ke server hanya menambah risiko tanpa menambah
-        manfaat. Sebelas dari dua belas alat kami bekerja seperti itu — termasuk seluruh
+        manfaat. Dua belas dari tiga belas alat kami bekerja seperti itu — termasuk seluruh
         konversi Office, yang biasanya dikerjakan di server oleh layanan lain.
       </p>
 
@@ -65,12 +65,12 @@ export default function TentangPage() {
 
       <h2>Status saat ini</h2>
       <p>
-        Yang sudah berjalan: Merge, Split, Compress, PDF to JPG, JPG to PDF, konversi PDF ↔
-        Word, PowerPoint, dan Excel, serta AI PDF.
+        Yang sudah berjalan: Merge, Split, Compress, OCR PDF, PDF to JPG, JPG to PDF, konversi
+        PDF ↔ Word, PowerPoint, dan Excel, serta AI PDF.
       </p>
       <p>
-        Sedang disiapkan: Edit PDF dan OCR untuk dokumen hasil pindai. Keduanya tampil di
-        beranda dengan penanda “segera hadir” supaya Anda tahu arah yang kami tuju.
+        Sedang disiapkan: Edit PDF. Alat ini tampil di beranda dengan penanda “segera hadir”
+        supaya Anda tahu arah yang kami tuju.
       </p>
 
       <h2>Cara kerjanya secara teknis</h2>
