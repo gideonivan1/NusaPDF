@@ -521,6 +521,78 @@ console.log('\nPDF -> Word — rekonstruksi tata letak');
   check('margin kiri terbaca dari halaman', model.margins.left, 72);
 }
 
+/* ================================================ PDF -> Word, hasil pindai */
+console.log('\nPDF -> Word — gambar JBIG2 dari pemindai');
+{
+  const { existsSync } = await import('node:fs');
+  const { fileURLToPath } = await import('node:url');
+  // The folder the site serves, so a decoder missing from the copy step fails here.
+  const decoders = fileURLToPath(new URL('../public/pdfjs-wasm/', import.meta.url)).replaceAll('\\', '/');
+
+  if (!existsSync(decoders)) {
+    console.log('  LEWAT  public/pdfjs-wasm belum dibuat (jalankan npm run build)');
+  } else {
+    const { PDFName, concatTransformationMatrix, drawObject, popGraphicsState, pushGraphicsState } =
+      await import('pdf-lib');
+    const { createCanvas, loadImage } = await import('@napi-rs/canvas');
+    const { strFromU8, unzipSync } = await import('fflate');
+    const docx = await import('docx');
+    const pdfjs = await import('pdfjs-dist/legacy/build/pdf.mjs');
+    const { convertPdfToDocx } = await import('../lib/office/pdf-to-docx/index.ts');
+
+    // The smallest valid JBIG2 image: a page-information segment alone, 64x64,
+    // with "default pixel = black" set. Undecoded, the page stays white.
+    const u32 = (n) => [n >>> 24, (n >>> 16) & 255, (n >>> 8) & 255, n & 255];
+    const jbig2 = new Uint8Array([
+      ...u32(0), 48, 0, 1, ...u32(19),
+      ...u32(64), ...u32(64), ...u32(0), ...u32(0), 0x04, 0, 0,
+    ]);
+
+    const source = await PDFDocument.create();
+    const page = source.addPage([595, 842]);
+    const image = source.context.register(
+      source.context.stream(jbig2, {
+        Type: 'XObject', Subtype: 'Image', Width: 64, Height: 64,
+        BitsPerComponent: 1, ColorSpace: 'DeviceGray', Filter: 'JBIG2Decode',
+      }),
+    );
+    page.node.setXObject(PDFName.of('Scan'), image);
+    page.pushOperators(
+      pushGraphicsState(),
+      concatTransformationMatrix(595, 0, 0, 842, 0, 0),
+      drawObject('Scan'),
+      popGraphicsState(),
+    );
+
+    const pdf = await pdfjs.getDocument({ data: new Uint8Array(await source.save()), wasmUrl: decoders }).promise;
+    const { document } = await convertPdfToDocx(pdf, [1], {
+      pdfjsOps: pdfjs.OPS,
+      docx,
+      canvas: {
+        create: (width, height) => createCanvas(width, height),
+        encode: async (canvas, format) => new Uint8Array(await canvas.encode(format === 'png' ? 'png' : 'jpeg')),
+      },
+    });
+
+    const files = unzipSync(new Uint8Array(await docx.Packer.toBuffer(document)));
+    const media = Object.keys(files).find((name) => /^word\/media\/.+/.test(name));
+    checkThat('halaman pindai masuk sebagai gambar', Boolean(media));
+    checkThat(
+      'halaman pindai ditempatkan dari tepi kertas, bukan dari margin',
+      /<wp:positionH relativeFrom="page">/.test(strFromU8(files['word/document.xml'])),
+    );
+
+    if (media) {
+      const picture = await loadImage(Buffer.from(files[media]));
+      const canvas = createCanvas(picture.width, picture.height);
+      const context = canvas.getContext('2d');
+      context.drawImage(picture, 0, 0);
+      const [red] = context.getImageData(picture.width >> 1, picture.height >> 1, 1, 1).data;
+      checkThat('isi pindaian JBIG2 tidak hilang', red < 40, `merah di tengah halaman = ${red}`);
+    }
+  }
+}
+
 /* ============================================================ Word -> PDF */
 console.log('\nWord -> PDF — tata letak ala Word');
 {

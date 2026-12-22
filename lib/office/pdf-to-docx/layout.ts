@@ -1271,12 +1271,20 @@ function analyzePage(content: PageContent, chrome: Chrome, context: Context): Pa
   const textOverImage = runs.some(
     (run) => !isBlank(run.text) && images.some((image) => contains(image.rect, (run.x0 + run.x1) / 2, run.baseline)),
   );
-  if (imageArea >= content.width * content.height * 0.45 && textOverImage) {
+  // A scan is the other whole-page picture: images edge to edge and no text.
+  // Placed in the text flow it would start at the margins and run off the page.
+  const pageArea = content.width * content.height;
+  const scanned =
+    imageArea >= pageArea * 0.9 &&
+    area(images.map((image) => image.rect).reduce(union)) >= pageArea * 0.9 &&
+    runs.every((run) => isBlank(run.text));
+  if ((imageArea >= pageArea * 0.45 && textOverImage) || scanned) {
     const figure: FigureBlock = {
       kind: 'figure',
       page,
       rect: pageRect,
-      scale: 2.5,
+      // Small print in a scan exists only as pixels, so keep more of them.
+      scale: scanned ? 3 : 2.5,
       format: 'jpeg',
       fullPage: true,
     };

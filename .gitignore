@@ -16,8 +16,9 @@ dist/
 .env*.local
 .env.production
 
-# pdf.js worker is copied from node_modules by scripts/copy-pdf-worker.mjs
+# pdf.js worker and image decoders are copied from node_modules by scripts/copy-pdf-worker.mjs
 public/pdf.worker.min.mjs
+public/pdfjs-wasm/
 
 # Logs & debug
 *.log

@@ -81,6 +81,10 @@ export async function openDocument(id: string, file: File): Promise<DocumentInfo
     // the "nothing leaves your device" promise literally true.
     disableAutoFetch: true,
     disableStream: true,
+    // JBIG2 and JPEG 2000 decoders, served from our own origin and fetched only
+    // when a document uses them. Without these pdf.js silently drops the image,
+    // which on a scanned page is the text itself.
+    wasmUrl: '/pdfjs-wasm/',
   });
 
   let doc: PDFDocumentProxy;

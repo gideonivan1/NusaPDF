@@ -39,10 +39,10 @@ export async function proxy(request: NextRequest) {
 export const config = {
   matcher: [
     /**
-     * Everything except static assets and the pdf.js worker. Running this on
+     * Everything except static assets, the pdf.js worker, and its decoders. Running this on
      * the 1.2 MB worker request would add latency to every document open for
      * no benefit.
      */
-    '/((?!_next/static|_next/image|favicon.ico|pdf.worker.min.mjs|.*\\.(?:svg|png|jpg|jpeg|gif|webp|woff2?)$).*)',
+    '/((?!_next/static|_next/image|favicon.ico|pdf.worker.min.mjs|pdfjs-wasm/|.*\\.(?:svg|png|jpg|jpeg|gif|webp|woff2?)$).*)',
   ],
 };

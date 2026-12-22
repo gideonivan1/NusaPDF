@@ -5,7 +5,7 @@
 //
 // The copy also carries a polyfill, which is the whole reason this is a build
 // step rather than a plain static asset — see below.
-import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { copyFile, mkdir, readFile, writeFile } from 'node:fs/promises';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -35,7 +35,33 @@ const banner = `/* NusaPDF: polyfill Uint8Array hex/base64 untuk peramban < Chro
 await mkdir(dirname(target), { recursive: true });
 await writeFile(target, banner + polyfill + '\n' + worker, 'utf8');
 
+/**
+ * Decoders for the two image formats pdf.js does not decode in plain JS. Without
+ * them it drops the image and carries on: scanners store text as JBIG2, so a
+ * scanned page came out as an empty table with no error anywhere. The `_nowasm`
+ * builds are what pdf.js falls back to where WebAssembly is unavailable.
+ */
+const decoders = [
+  'jbig2.wasm',
+  'jbig2_nowasm_fallback.js',
+  'openjpeg.wasm',
+  'openjpeg_nowasm_fallback.js',
+  'LICENSE_JBIG2',
+  'LICENSE_OPENJPEG',
+  'LICENSE_PDFJS_JBIG2',
+  'LICENSE_PDFJS_OPENJPEG',
+];
+const decoderTarget = resolve(root, 'public/pdfjs-wasm');
+
+await mkdir(decoderTarget, { recursive: true });
+await Promise.all(
+  decoders.map((name) =>
+    copyFile(resolve(root, 'node_modules/pdfjs-dist/wasm', name), resolve(decoderTarget, name)),
+  ),
+);
+
 const kb = (text) => `${(Buffer.byteLength(text) / 1024).toFixed(0)} KB`;
 console.log(
   `[nusapdf] pdf.worker.min.mjs -> public/ (worker ${kb(worker)} + polyfill ${kb(polyfill)})`,
 );
+console.log('[nusapdf] dekoder JBIG2 & JPEG 2000 -> public/pdfjs-wasm/');

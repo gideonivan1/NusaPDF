@@ -230,7 +230,11 @@ export function buildDocx(
     }
 
     const middle = (block.rect.x0 + block.rect.x1) / 2;
-    const centered = Math.abs(middle - (container.left + container.right) / 2) <= 3;
+    // Word cannot centre a picture wider than its column: it pins it to the left
+    // margin instead, cutting off the right side. An indent places it exactly.
+    const centered =
+      w <= container.right - container.left + 1 &&
+      Math.abs(middle - (container.left + container.right) / 2) <= 3;
 
     return new Paragraph({
       children: [

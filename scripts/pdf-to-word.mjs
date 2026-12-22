@@ -11,6 +11,7 @@
  */
 import { readFileSync, writeFileSync } from 'node:fs';
 import { basename, extname, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { createCanvas } from '@napi-rs/canvas';
 import * as docx from 'docx';
 
@@ -28,7 +29,11 @@ if (!input) {
 }
 
 const output = resolve(outputArg ?? `${basename(input, extname(input))}.docx`);
-const pdf = await pdfjs.getDocument({ data: new Uint8Array(readFileSync(input)) }).promise;
+const pdf = await pdfjs.getDocument({
+  data: new Uint8Array(readFileSync(input)),
+  // pdf.js insists on a trailing "/", which a Windows path does not have.
+  wasmUrl: fileURLToPath(new URL('../node_modules/pdfjs-dist/wasm/', import.meta.url)).replaceAll('\\', '/'),
+}).promise;
 
 let pages = Array.from({ length: pdf.numPages }, (_, index) => index + 1);
 if (range) {
