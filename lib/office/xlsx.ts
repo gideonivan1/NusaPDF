@@ -10,11 +10,37 @@ import {
   readText,
   type Archive,
 } from './ooxml';
+import { decimalMarkOf, readNumber } from './numbers';
 
 /** A sheet as a rectangular grid of already-formatted cell strings. */
 export interface Sheet {
   name: string;
   rows: string[][];
+}
+
+/** A cell to be written. Text that is a number becomes one. */
+export interface CellDraft {
+  text: string;
+  /** Yellow, for the reader to check. */
+  marked?: boolean;
+  /** Part of a ruled table: thin borders, and text that wraps. */
+  bordered?: boolean;
+}
+
+export interface CellSpan {
+  /** 0-indexed. */
+  row: number;
+  column: number;
+  rowSpan: number;
+  columnSpan: number;
+}
+
+export interface SheetDraft {
+  name: string;
+  rows: (string | CellDraft)[][];
+  merges?: CellSpan[];
+  /** Column widths in characters. */
+  widths?: number[];
 }
 
 /* ==========================================================================
@@ -162,11 +188,12 @@ function trimTrailingEmpty(rows: string[][]): string[][] {
  * Emits a minimal but fully valid .xlsx.
  *
  * Values are written as `inlineStr`, which removes the need for a shared-string
- * table entirely. Numeric-looking cells are written as numbers so Excel treats
- * them as such rather than showing the green "stored as text" warning.
+ * table entirely. Cells holding a number are written as numbers, with a format
+ * that shows them as they were printed (see numbers.ts).
  */
-export function writeWorkbook(sheets: Sheet[]): Blob {
+export function writeWorkbook(sheets: SheetDraft[]): Blob {
   const safeSheets = sheets.length > 0 ? sheets : [{ name: 'Sheet1', rows: [] }];
+  const styles = new Styles();
 
   const files: Record<string, string> = {
     '[Content_Types].xml': contentTypes(safeSheets.length),
@@ -176,8 +203,9 @@ export function writeWorkbook(sheets: Sheet[]): Blob {
   };
 
   safeSheets.forEach((sheet, index) => {
-    files[`xl/worksheets/sheet${index + 1}.xml`] = sheetXml(sheet.rows);
+    files[`xl/worksheets/sheet${index + 1}.xml`] = sheetXml(sheet, styles);
   });
+  files['xl/styles.xml'] = styles.toXml();
 
   return buildArchive(files);
 }
@@ -190,7 +218,7 @@ function contentTypes(sheetCount: number): string {
   ).join('');
 
   return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>${sheets}</Types>`;
+<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>${sheets}</Types>`;
 }
 
 function rootRels(): string {
@@ -206,10 +234,10 @@ function workbookRels(sheetCount: number): string {
   ).join('');
 
   return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">${relations}</Relationships>`;
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">${relations}<Relationship Id="rId${sheetCount + 1}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/></Relationships>`;
 }
 
-function workbookXml(sheets: Sheet[]): string {
+function workbookXml(sheets: SheetDraft[]): string {
   const entries = sheets
     .map(
       (sheet, index) =>
@@ -227,24 +255,69 @@ function sheetName(name: string, index: number): string {
   return cleaned || `Sheet${index + 1}`;
 }
 
-const NUMERIC = /^-?\d+(\.\d+)?$/;
+/** Cell styles, each listed once and referred to by its position. */
+class Styles {
+  private readonly formats: string[] = [];
+  private readonly cells = ['<xf numFmtId="0" fontId="0" fillId="0" borderId="0"/>'];
 
-function sheetXml(rows: string[][]): string {
+  idOf({ format, marked, bordered }: { format?: string; marked?: boolean; bordered?: boolean }): number {
+    if (format === '0') format = undefined;
+    if (!format && !marked && !bordered) return 0;
+    if (format && !this.formats.includes(format)) this.formats.push(format);
+    // Ids below 164 belong to Excel's built-in formats.
+    const numFmtId = format ? 164 + this.formats.indexOf(format) : 0;
+    const alignment = bordered ? '<alignment vertical="center" wrapText="1"/>' : '';
+    const xf = `<xf numFmtId="${numFmtId}" fontId="0" fillId="${marked ? 2 : 0}" borderId="${bordered ? 1 : 0}" applyNumberFormat="1" applyFill="1" applyBorder="1" applyAlignment="1">${alignment}</xf>`;
+    if (!this.cells.includes(xf)) this.cells.push(xf);
+    return this.cells.indexOf(xf);
+  }
+
+  toXml(): string {
+    const formats = this.formats
+      .map((format, index) => `<numFmt numFmtId="${164 + index}" formatCode="${escapeXml(format)}"/>`)
+      .join('');
+    const sides = ['left', 'right', 'top', 'bottom']
+      .map((side) => `<${side} style="thin"><color auto="1"/></${side}>`)
+      .join('');
+    return [
+      '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n',
+      '<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">',
+      formats && `<numFmts count="${this.formats.length}">${formats}</numFmts>`,
+      '<fonts count="1"><font><sz val="11"/><name val="Calibri"/><family val="2"/></font></fonts>',
+      // Excel reserves the first two fills.
+      '<fills count="3"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill>',
+      '<fill><patternFill patternType="solid"><fgColor rgb="FFFFFF00"/><bgColor indexed="64"/></patternFill></fill></fills>',
+      '<borders count="2"><border><left/><right/><top/><bottom/><diagonal/></border>',
+      `<border>${sides}<diagonal/></border></borders>`,
+      '<cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>',
+      `<cellXfs count="${this.cells.length}">${this.cells.join('')}</cellXfs>`,
+      '</styleSheet>',
+    ].join('');
+  }
+}
+
+const draftOf = (cell: string | CellDraft): CellDraft => (typeof cell === 'string' ? { text: cell } : cell);
+
+function sheetXml({ rows, merges = [], widths = [] }: SheetDraft, styles: Styles): string {
+  const mark = decimalMarkOf(rows.flatMap((cells) => cells.map((cell) => draftOf(cell).text)));
+
   const body = rows
     .map((cells, rowIndex) => {
       const row = rowIndex + 1;
       const content = cells
-        .map((value, columnIndex) => {
-          if (value === '') return '';
+        .map((cell, columnIndex) => {
+          const { text, marked, bordered } = draftOf(cell);
           const reference = `${indexToColumn(columnIndex)}${row}`;
+          const number = readNumber(text, mark);
+          const style = styles.idOf({ marked, bordered, format: number?.format });
+          const styled = style > 0 ? ` s="${style}"` : '';
 
-          if (NUMERIC.test(value)) {
-            return `<c r="${reference}"><v>${value}</v></c>`;
-          }
+          if (text === '') return style > 0 ? `<c r="${reference}"${styled}/>` : '';
+          if (number) return `<c r="${reference}"${styled}><v>${number.value}</v></c>`;
 
           // xml:space="preserve" keeps leading and trailing spaces, which
           // otherwise get silently stripped.
-          return `<c r="${reference}" t="inlineStr"><is><t xml:space="preserve">${escapeXml(value)}</t></is></c>`;
+          return `<c r="${reference}"${styled} t="inlineStr"><is><t xml:space="preserve">${escapeXml(text)}</t></is></c>`;
         })
         .join('');
 
@@ -252,6 +325,22 @@ function sheetXml(rows: string[][]): string {
     })
     .join('');
 
-  return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>${body}</sheetData></worksheet>`;
+  const columns = widths
+    .map((width, index) => `<col min="${index + 1}" max="${index + 1}" width="${width}" customWidth="1"/>`)
+    .join('');
+  const merged = merges
+    .map(({ row, column, rowSpan, columnSpan }) => {
+      const end = `${indexToColumn(column + columnSpan - 1)}${row + rowSpan}`;
+      return `<mergeCell ref="${indexToColumn(column)}${row + 1}:${end}"/>`;
+    })
+    .join('');
+
+  return [
+    '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n',
+    '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">',
+    columns && `<cols>${columns}</cols>`,
+    `<sheetData>${body}</sheetData>`,
+    merged && `<mergeCells count="${merges.length}">${merged}</mergeCells>`,
+    '</worksheet>',
+  ].join('');
 }

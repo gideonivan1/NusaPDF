@@ -60,7 +60,7 @@ Tanpa `.env.local`, aplikasi tetap berjalan dan AI PDF menampilkan pemberitahuan
 | `npm run convert:pdf -- <berkas.docx>` | Jalankan Word → PDF dari terminal, dengan kode yang sama dengan peramban |
 | `npm run convert:slides -- <berkas.pptx>` | Jalankan PowerPoint → PDF dari terminal, dengan kode yang sama dengan peramban |
 | `npm run convert:ocr -- <berkas.pdf>` | OCR dari terminal: PDF yang bisa dicari, plus .txt dengan kata meragukan ditandai `[?]` |
-| `npm run verify:ocr` | Uji OCR dari pindaian buatan sampai PDF yang bisa dicari dan dokumen Word: isi, letak teks, tabel, huruf, dan rotasi |
+| `npm run verify:ocr` | Uji OCR dari pindaian buatan sampai PDF yang bisa dicari, dokumen Word, dan lembar Excel: isi, letak teks, tabel, huruf, dan rotasi |
 
 ---
 
@@ -131,6 +131,12 @@ npm run convert:word -- laporan.pdf --pages 3-6
 Mesin dan modelnya disalin ke `public/tesseract/` saat build, sehingga tidak ada permintaan ke CDN pihak ketiga.
 
 Akurasinya terbatas. Pada satu halaman tabel nyata (224 sel, huruf kecil), 81% sel terbaca tepat; 42 dari 43 sel yang salah termasuk yang ditandai meragukan. Angka romawi seperti "III/a" paling sering salah. Tulisan tangan belum didukung.
+
+### Hasil pindai → Excel
+
+**`lib/ocr/scan-sheet.ts`** memakai hasil ukur yang sama dengan PDF → Word. Tabel bergaris dituang sel demi sel beserta sel gabungannya; teks berkolom tanpa garis dipisah di celah putih yang menurun sepanjang barisnya; sisanya satu baris cetak per baris lembar kerja. Sel yang bacaannya meragukan, atau yang bertinta tetapi tidak terbaca, diberi warna kuning.
+
+**`lib/office/numbers.ts`** memutuskan mana yang angka, juga untuk PDF digital. "1.250" berarti seribu dua ratus lima puluh, kecuali angka lain di lembar itu jelas memakai titik desimal. NIP, nomor rekening, dan kode berawalan nol tetap teks, karena Excel hanya menyimpan 15 digit dan membuang nol di depan.
 
 ### Word → PDF
 
@@ -290,7 +296,7 @@ Tiga aturan yang paling mudah dilanggar:
 
 **Selesai:** Merge · Split · Compress · OCR PDF · PDF to JPG · JPG to PDF · PDF ke Word/PowerPoint/Excel · Word/PowerPoint/Excel ke PDF · AI PDF dengan RAG · kolam 4 kunci Gemini · skema Supabase + RLS + pgvector · kuota · degradasi tanpa kredensial · 8 halaman konten
 
-**Belum:** Edit PDF, OCR ke Excel, riwayat percakapan (`/riwayat`), halaman auth (`/masuk`), suite Playwright + axe di CI
+**Belum:** Edit PDF, riwayat percakapan (`/riwayat`), halaman auth (`/masuk`), suite Playwright + axe di CI
 
 **Perlu telaah:** keempat halaman legal berstatus draf dan menampilkan penanda status di halamannya — telaah hukum adalah butir terbuka Q4 pada PRD.
 

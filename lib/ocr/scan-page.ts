@@ -17,11 +17,27 @@ export interface ScanWord extends Rect {
   stem: number;
 }
 
+export interface ScanTable extends Rect {
+  rowCount: number;
+  columnCount: number;
+  cells: {
+    row: number;
+    column: number;
+    rowSpan: number;
+    columnSpan: number;
+    /** On the borders. */
+    rect: Rect;
+    lines: ScanWord[][];
+  }[];
+}
+
 export interface ScanPage {
   pageNumber: number;
   width: number;
   height: number;
   lines: { words: ScanWord[]; inTable: boolean }[];
+  /** The ruled tables, top to bottom. Their lines are among `lines` too. */
+  tables: ScanTable[];
   /** Table borders and loose rules, as thin rectangles. */
   rules: Rect[];
   /** Ink that is not text: logos, stamps, signatures, and anything unread. */
@@ -53,10 +69,11 @@ export async function measureScan(page: PDFPageProxy, ops: OpsTable, options: Re
   // Letters read out of a logo or a signature come out as low-confidence noise.
   // Their ink stays, and if a picture forms around it they are dropped.
   const isDoubtful = (word: MergedWord) => word.uncertain && word.confidence < 55;
-  const lines = [
-    ...around.map((line) => ({ words: fresh(line), inTable: false })),
-    ...cells.flat(2).map((line) => ({ words: fresh(line), inTable: true })),
-  ];
+  const outside = around.map((line) => ({ words: fresh(line), inTable: false }));
+  const within = cells.map((table) =>
+    table.map((cell) => cell.map((line) => ({ words: fresh(line), inTable: true }))),
+  );
+  const lines = [...outside, ...within.flat(2)];
   const readable = lines.flatMap(({ words }) => words.filter((word) => !isDoubtful(word)).map(({ box }) => box));
 
   const borders = tables.flatMap((table) => table.cells.flatMap(({ box: [x0, y0, x1, y1] }): Box[] => [
@@ -116,23 +133,40 @@ export async function measureScan(page: PDFPageProxy, ops: OpsTable, options: Re
 
   const toPoints = ([x0, y0, x1, y1]: Box): Rect => ({ x0: x0 / scale, y0: y0 / scale, x1: x1 / scale, y1: y1 / scale });
   const pageArea = gray.width * gray.height;
-
-  return {
-    pageNumber: page.pageNumber,
-    width: gray.width / scale,
-    height: gray.height / scale,
-    lines: lines
-      .map(({ words, inTable }) => ({
-        inTable,
-        words: withoutNoise(words).map((word) => ({
+  const measured = new Map(
+    lines.map((line) => [
+      line,
+      {
+        inTable: line.inTable,
+        words: withoutNoise(line.words).map((word) => ({
           ...toPoints(word.box),
           text: word.text,
           uncertain: word.uncertain,
           baseline: baselineOf(word) / scale,
           stem: stemWidth(gray, word.box) / scale,
         })),
-      }))
-      .filter(({ words }) => words.length > 0),
+      },
+    ]),
+  );
+
+  return {
+    pageNumber: page.pageNumber,
+    width: gray.width / scale,
+    height: gray.height / scale,
+    lines: [...measured.values()].filter(({ words }) => words.length > 0),
+    tables: tables.map(({ rows, columns, cells: boxes }, t) => ({
+      ...toPoints([columns[0], rows[0], columns.at(-1)!, rows.at(-1)!]),
+      rowCount: rows.length - 1,
+      columnCount: columns.length - 1,
+      cells: boxes.map(({ row, column, box }, c) => ({
+        row,
+        column,
+        rowSpan: rows.indexOf(box[3]) - row,
+        columnSpan: columns.indexOf(box[2]) - column,
+        rect: toPoints(box),
+        lines: within[t][c].map((line) => measured.get(line)!.words).filter((words) => words.length > 0),
+      })),
+    })),
     rules: unique([...borders, ...loose]).map((box) => {
       const { x0, y0, x1, y1 } = toPoints(box);
       const thickness = loose.includes(box) ? Math.min(3, Math.max(0.5, ruleThickness(gray, box) / scale)) : 0.5;

@@ -153,7 +153,8 @@ export async function readSheet(page: PDFPageProxy, options: ReadOptions): Promi
   const readCell = async ([x0, y0, x1, y1]: Box): Promise<MergedWord[][]> => {
     const [left, top] = [x0 + INSET, y0 + INSET];
     const [w, h] = [x1 - INSET - left, y1 - INSET - top];
-    if (w < 8 || h < 8) return [];
+    // Given nothing but paper grain, Tesseract reads words into it.
+    if (w < 8 || h < 8 || isBlank(gray, [left, top, left + w, top + h])) return [];
     const cell = blank(w + PADDING * 2, h + PADDING * 2);
     cell.context.drawImage(sheet.canvas, left, top, w, h, PADDING, PADDING, w, h);
     const lines = await engine.read(cell.canvas, 'block');
@@ -190,6 +191,15 @@ export async function readSheet(page: PDFPageProxy, options: ReadOptions): Promi
   tick();
 
   return { gray, tables, rules, around, cells, viewport, skew };
+}
+
+/** Less ink than a hyphen in small print. */
+function isBlank({ data, width }: GrayImage, [x0, y0, x1, y1]: Box): boolean {
+  let dark = 0;
+  for (let y = Math.round(y0); y < y1; y++) {
+    for (let x = Math.round(x0); x < x1; x++) if (data[y * width + x] < 160 && ++dark > 12) return false;
+  }
+  return true;
 }
 
 /** Draws a page so that lines tilted by `skew` degrees come out level. */

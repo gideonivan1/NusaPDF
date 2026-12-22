@@ -120,6 +120,56 @@ console.log('\nxlsx — tulis lalu baca ulang');
   );
 }
 
+console.log('\nxlsx — angka dan tampilan sel');
+{
+  const { decimalMarkOf, readNumber } = await import('../lib/office/numbers.ts');
+  const { strFromU8, unzipSync } = await import('fflate');
+  const read = (text, mark = ',') => {
+    const number = readNumber(text, mark);
+    return number && [number.value, number.format];
+  };
+
+  check('ribuan bertitik', read('1.250.000'), [1250000, '#,##0']);
+  check('satu kelompok ribuan bukan desimal', read('1.250'), [1250, '#,##0']);
+  check('ribuan dengan desimal', read('1.250,50'), [1250.5, '#,##0.00']);
+  check('persen', read('75,24%'), [0.7524, '0.00%']);
+  check('rupiah', read('Rp1.500.000,00'), [1500000, '"Rp"#,##0.00']);
+  check('negatif', read('-2.400'), [-2400, '#,##0']);
+  check('nol koma', read('0,250'), [0.25, '0.000']);
+  check('desimal bertitik tetap terbaca', read('1250.5'), [1250.5, '0.0']);
+  // Excel keeps fifteen digits and drops leading zeros.
+  check('NIP tetap teks', read('197001011995031001'), null);
+  check('nomor telepon tetap teks', read('081234567890'), null);
+  check('kode berawalan nol tetap teks', read('0123'), null);
+  for (const text of ['1.2.3', '12/2025', '01 Juli 2026', '1.25.000', '-', '%', '5,', '']) {
+    check(`bukan angka: "${text}"`, read(text), null);
+  }
+  check('kebiasaan Indonesia bila tidak ada petunjuk', decimalMarkOf(['1.250', '7']), ',');
+  check('kebiasaan Inggris dikenali dari angka lain', decimalMarkOf(['1.250', '1,250,000', '75.24%']), '.');
+  check('dan dipakai untuk angka yang taksa', read('1,250', '.'), [1250, '#,##0']);
+
+  const blob = writeWorkbook([
+    {
+      name: 'S',
+      rows: [[{ text: 'Judul', bordered: true }, { text: '', bordered: true }], [{ text: '75,24%', bordered: true, marked: true }, '197001011995031001']],
+      merges: [{ row: 0, column: 0, rowSpan: 1, columnSpan: 2 }],
+      widths: [20, 12],
+    },
+  ]);
+  const files = unzipSync(new Uint8Array(await blob.arrayBuffer()));
+  const sheet = strFromU8(files['xl/worksheets/sheet1.xml']);
+  const styles = strFromU8(files['xl/styles.xml']);
+  checkThat('sel gabungan ditulis', sheet.includes('<mergeCell ref="A1:B1"/>'), sheet);
+  checkThat('lebar kolom ditulis sebelum isinya', sheet.indexOf('<cols>') > 0 && sheet.indexOf('<cols>') < sheet.indexOf('<sheetData>'));
+  const styleOf = (reference) => {
+    const id = Number(new RegExp(`r="${reference}" s="(\\d+)"`).exec(sheet)?.[1] ?? 0);
+    return [...styles.split('<cellXfs')[1].matchAll(/<xf [^>]*>/g)][id][0];
+  };
+  checkThat('sel ragu berwarna kuning, yang lain tidak', styleOf('A2').includes('fillId="2"') && styleOf('A1').includes('fillId="0"'), styleOf('A2'));
+  checkThat('format persen terpasang', styles.includes('formatCode="0.00%"') && styleOf('A2').includes('numFmtId="164"'), styles);
+  check('NIP tersimpan utuh', readWorkbook(await blob.arrayBuffer())[0].rows[1][1], '197001011995031001');
+}
+
 console.log('\nxlsx — membaca berkas gaya Excel asli');
 {
   // Excel writes shared strings and skips empty cells rather than emitting

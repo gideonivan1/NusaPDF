@@ -1,8 +1,8 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useEffect, useState, type ReactNode } from 'react';
 import { NusaError } from '@/lib/errors';
-import type { ScanMode, SlideMode, WordResult } from '@/lib/office/convert';
+import type { ConversionResult, ScanMode, SlideMode } from '@/lib/office/convert';
 import { useDocumentLoader } from '@/lib/hooks/useDocumentLoader';
 import { useFileIntake } from '@/lib/hooks/useFileIntake';
 import { useToolRun } from '@/lib/hooks/useToolRun';
@@ -55,9 +55,9 @@ const TARGETS: Record<
     mime: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
     runLabel: 'Ubah jadi Excel',
     expectation:
-      'Posisi teks di tiap halaman dianalisis untuk menebak batas kolom, lalu dituang jadi satu lembar per halaman.',
+      'Posisi teks di tiap halaman dianalisis untuk menebak batas kolom, lalu dituang jadi satu lembar per halaman. Pada hasil pindai, tabel bergaris mengikuti garisnya, termasuk sel gabungan.',
     caveat:
-      'Paling akurat untuk tabel yang kolomnya rapi sejajar. Halaman berisi paragraf biasa akan jatuh menjadi satu kolom.',
+      'Paling akurat untuk tabel yang kolomnya rapi sejajar. Halaman berisi paragraf biasa akan jatuh menjadi satu kolom. Pada hasil pindai, logo, cap, dan tulisan yang tertimpa cap tidak ikut, dan bacaannya bisa keliru: cocokkan angka sebelum dipakai.',
   },
 };
 
@@ -90,15 +90,14 @@ export function PdfToOfficeTool({ target }: { target: Target }) {
       const progress = (done: number, total: number, label?: string) =>
         report(done, total, label);
 
-      const word =
+      const options = { markUncertain, onProgress: progress, signal };
+      const result: Partial<ConversionResult> & { blob: Blob } =
         target === 'word'
-          ? await pdfToWord(file.localId, pageNumbers, { scans: scanMode, markUncertain, onProgress: progress, signal })
-          : null;
-      const blob = word
-        ? word.blob
-        : target === 'powerpoint'
-          ? await pdfToPowerpoint(file.localId, pageNumbers, slideMode, progress)
-          : await pdfToExcel(file.localId, pageNumbers, progress);
+          ? await pdfToWord(file.localId, pageNumbers, { scans: scanMode, ...options })
+          : target === 'excel'
+            ? await pdfToExcel(file.localId, pageNumbers, options)
+            : { blob: await pdfToPowerpoint(file.localId, pageNumbers, slideMode, progress) };
+      const { blob, words = 0 } = result;
 
       return {
         outputs: [
@@ -110,8 +109,8 @@ export function PdfToOfficeTool({ target }: { target: Target }) {
         originalBytes: file.file.size,
         note:
           `${formatCount(pageNumbers.length)} halaman dikonversi` +
-          (word && word.words > 0 ? ` · ${formatCount(word.words)} kata dibaca dari hasil pindai` : ''),
-        warning: word ? scanWarning(word, markUncertain) : undefined,
+          (words > 0 ? ` · ${formatCount(words)} kata dibaca dari hasil pindai` : ''),
+        warning: scanWarning(result, target === 'excel' ? 'Excel' : 'Word', markUncertain),
       };
     }, 'Menyiapkan dokumen…');
 
@@ -182,19 +181,28 @@ export function PdfToOfficeTool({ target }: { target: Target }) {
                 ]}
               />
               {scanMode === 'teks' && (
-                <label className="mt-3 flex cursor-pointer items-start gap-3 px-4 text-[14px] leading-snug text-granite">
-                  <input
-                    type="checkbox"
-                    checked={markUncertain}
-                    onChange={(event) => setMarkUncertain(event.target.checked)}
-                    className="mt-0.5 size-4 shrink-0 accent-[var(--color-ink)]"
-                  />
+                <MarkOption checked={markUncertain} onChange={setMarkUncertain}>
                   Beri stabilo kuning pada kata yang bacaannya meragukan
-                </label>
+                </MarkOption>
               )}
               <p className="mt-3 text-[13px] leading-snug text-slate">
                 Hanya berlaku untuk halaman hasil pindai. Pemakaian pertama mengunduh mesin
                 pembaca sekitar 6 MB.
+              </p>
+            </div>
+          )}
+
+          {target === 'excel' && (
+            <div className="mb-7">
+              <h2 className="text-[17px] font-medium tracking-[-0.01em]">Halaman hasil pindai</h2>
+              <p className="mt-3 text-[15px] leading-[1.45] text-granite">
+                Tulisannya dibaca dengan OCR di perangkat Anda, beberapa detik per halaman.
+              </p>
+              <MarkOption checked={markUncertain} onChange={setMarkUncertain}>
+                Beri warna kuning pada sel yang bacaannya meragukan
+              </MarkOption>
+              <p className="mt-3 text-[13px] leading-snug text-slate">
+                Pemakaian pertama mengunduh mesin pembaca sekitar 6 MB.
               </p>
             </div>
           )}
@@ -231,18 +239,46 @@ export function PdfToOfficeTool({ target }: { target: Target }) {
   );
 }
 
-function scanWarning({ scannedPages, words, doubtful }: WordResult, marked: boolean): string | undefined {
+function scanWarning(
+  { scannedPages = 0, words = 0, doubtful = 0 }: Partial<ConversionResult>,
+  app: 'Word' | 'Excel',
+  marked: boolean,
+): string | undefined {
   if (scannedPages === 0) return undefined;
   if (words === 0) {
-    return 'Tulisan di halaman hasil pindai tidak terbaca, jadi halamannya dibawa sebagai gambar.';
+    return app === 'Word'
+      ? 'Tulisan di halaman hasil pindai tidak terbaca, jadi halamannya dibawa sebagai gambar.'
+      : 'Tulisan di halaman hasil pindai tidak terbaca. Pastikan halamannya tegak dan pindaiannya cukup jelas.';
   }
   if (doubtful > words / 2) {
-    return 'Sebagian besar kata sulit dibaca. Bila halamannya menyamping atau terbalik, putar dulu di alat OCR PDF, lalu ubah hasilnya ke Word.';
+    return `Sebagian besar kata sulit dibaca. Bila halamannya menyamping atau terbalik, putar dulu di alat OCR PDF, lalu ubah hasilnya ke ${app}.`;
   }
   if (doubtful > 0) {
-    return `${formatCount(doubtful)} kata mungkin keliru${marked ? ' dan diberi stabilo kuning di Word' : ''}. Periksa kembali angka dan nama yang penting.`;
+    return `${formatCount(doubtful)} kata mungkin keliru${marked ? ` dan diberi warna kuning di ${app}` : ''}. Periksa kembali angka dan nama yang penting.`;
   }
   return undefined;
+}
+
+function MarkOption({
+  checked,
+  onChange,
+  children,
+}: {
+  checked: boolean;
+  onChange: (checked: boolean) => void;
+  children: ReactNode;
+}) {
+  return (
+    <label className="mt-3 flex cursor-pointer items-start gap-3 px-4 text-[14px] leading-snug text-granite">
+      <input
+        type="checkbox"
+        checked={checked}
+        onChange={(event) => onChange(event.target.checked)}
+        className="mt-0.5 size-4 shrink-0 accent-[var(--color-ink)]"
+      />
+      {children}
+    </label>
+  );
 }
 
 function ChoiceList<Value extends string>({

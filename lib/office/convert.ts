@@ -10,7 +10,8 @@ import {
   sanitise,
   type Block,
 } from './pdf-writer';
-import { readWorkbook, writeWorkbook, type Sheet } from './xlsx';
+import { buildScanSheet } from '@/lib/ocr/scan-sheet';
+import { readWorkbook, writeWorkbook, type SheetDraft } from './xlsx';
 
 /**
  * Office conversions, all running in the browser.
@@ -71,15 +72,21 @@ const browserCanvas: CanvasBackend = {
 /** `teks` reads scanned pages with OCR; `gambar` places them as pictures. */
 export type ScanMode = 'teks' | 'gambar';
 
-export interface WordOptions {
-  scans: ScanMode;
+export interface ScanOptions {
   /** Highlight the words OCR was unsure of. */
   markUncertain: boolean;
   onProgress?: Progress;
   signal: AbortSignal;
 }
 
-export interface WordResult {
+export interface WordOptions extends ScanOptions {
+  scans: ScanMode;
+}
+
+/** Reading scans takes nearly all of the time, so it gets most of the bar. */
+const SCAN_SHARE = 0.85;
+
+export interface ConversionResult {
   blob: Blob;
   scannedPages: number;
   /** Words read from scans, and how many of them may be wrong. */
@@ -97,19 +104,18 @@ export async function pdfToWord(
   docId: string,
   pageNumbers: number[],
   { scans: scanMode, markUncertain, onProgress, signal }: WordOptions,
-): Promise<WordResult> {
+): Promise<ConversionResult> {
   const [docx, { doc, OPS }] = await Promise.all([import('docx'), getLoadedDocument(docId)]);
 
-  // Reading takes nearly all of the time, so it gets most of the bar.
   let read = 0;
   let scans: ScanPage[] = [];
   if (scanMode === 'teks') {
     const { measureScans } = await import('@/lib/ocr/client');
     scans = await measureScans(docId, pageNumbers, {
       signal,
-      onProgress: (done, label) => onProgress?.(done * 0.85, 1, label),
+      onProgress: (done, label) => onProgress?.(done * SCAN_SHARE, 1, label),
     });
-    if (scans.length > 0) read = 0.85;
+    if (scans.length > 0) read = SCAN_SHARE;
   }
 
   const { document } = await convertPdfToDocx(doc, pageNumbers, {
@@ -123,9 +129,16 @@ export async function pdfToWord(
   });
 
   onProgress?.(1, 1, 'Menyusun dokumen Word…');
-  const words = scans.filter((scan) => !scan.mostlyPicture).flatMap((scan) => scan.lines.flatMap((line) => line.words));
   return {
     blob: await docx.Packer.toBlob(document),
+    ...countWords(scans.filter((scan) => !scan.mostlyPicture)),
+    scannedPages: scans.length,
+  };
+}
+
+function countWords(scans: ScanPage[]): Omit<ConversionResult, 'blob'> {
+  const words = scans.flatMap((scan) => scan.lines.flatMap((line) => line.words));
+  return {
     scannedPages: scans.length,
     words: words.length,
     doubtful: words.filter((word) => word.uncertain).length,
@@ -271,12 +284,31 @@ function imageSize(dataUrl: string): Promise<{ width: number; height: number }> 
 export async function pdfToExcel(
   docId: string,
   pageNumbers: number[],
-  onProgress?: Progress,
-): Promise<Blob> {
-  const sheets: Sheet[] = [];
+  { markUncertain, onProgress, signal }: ScanOptions,
+): Promise<ConversionResult> {
+  // Scanned pages hold no text to analyse, so they are read first.
+  const { measureScans } = await import('@/lib/ocr/client');
+  const scans = await measureScans(docId, pageNumbers, {
+    signal,
+    onProgress: (done, label) => onProgress?.(done * SCAN_SHARE, 1, label),
+  });
+  const read = new Map(scans.map((scan) => [scan.pageNumber, scan]));
+  const base = scans.length > 0 ? SCAN_SHARE : 0;
+  const sheets: SheetDraft[] = [];
 
   for (const [index, pageNumber] of pageNumbers.entries()) {
-    onProgress?.(index, pageNumbers.length, `Menganalisis tata letak halaman ${pageNumber}…`);
+    signal.throwIfAborted();
+    onProgress?.(base + (1 - base) * (index / pageNumbers.length), 1, `Menganalisis tata letak halaman ${pageNumber}…`);
+
+    const scan = read.get(pageNumber);
+    if (scan) {
+      const sheet = buildScanSheet(scan, { markUncertain });
+      sheets.push({
+        name: `Halaman ${pageNumber}`,
+        ...(sheet.rows.length > 0 ? sheet : { rows: [['(halaman tanpa teks)']] }),
+      });
+      continue;
+    }
 
     const rows = await extractTable(docId, pageNumber);
     const meaningful = rows.filter((row) => row.some((cell) => cell !== ''));
@@ -289,8 +321,8 @@ export async function pdfToExcel(
     await new Promise((resolve) => setTimeout(resolve, 0));
   }
 
-  onProgress?.(pageNumbers.length, pageNumbers.length, 'Menyusun lembar kerja…');
-  return writeWorkbook(sheets);
+  onProgress?.(1, 1, 'Menyusun lembar kerja…');
+  return { blob: writeWorkbook(sheets), ...countWords(scans) };
 }
 
 /* ==========================================================================

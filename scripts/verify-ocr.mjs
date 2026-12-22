@@ -1,7 +1,7 @@
 /**
  * Verifies OCR end to end: scans are drawn with the bundled fonts, so every
  * word and its place on the page are known, then read and turned into a
- * searchable PDF, or a Word document, by the same code the site runs.
+ * searchable PDF, a Word document, or a worksheet, by the same code the site runs.
  *
  * Also guards the reason two models are needed: `ind` alone turns "87,5%" into
  * "87,526".
@@ -17,6 +17,7 @@ import { detectSkew, detectTables, toGray } from '../lib/ocr/grid.ts';
 import { mergeReadings } from '../lib/ocr/merge.ts';
 import { isPictureOfPage, isScanned, readScannedPage } from '../lib/ocr/read-page.ts';
 import { measureScan } from '../lib/ocr/scan-page.ts';
+import { buildScanSheet } from '../lib/ocr/scan-sheet.ts';
 import { convertPdfToDocx } from '../lib/office/pdf-to-docx/index.ts';
 import { addTextLayer } from '../lib/pdf/worker.ts';
 import { openNodeEngine } from './ocr-engine.mjs';
@@ -267,6 +268,41 @@ for (const number of [1, 2, 3]) chosen.push(await isPictureOfPage(await letterPd
 const measured = await Promise.all(
   [1, 2].map(async (number) => measureScan(await letterPdf.getPage(number), pdfjs.OPS, { engine, createCanvas })),
 );
+
+/* ---------------------------------------------- tabel pindai untuk Excel */
+
+/** Paper grain, light enough to stay paper. */
+const grainy = (canvas) => {
+  const context = canvas.getContext('2d');
+  const image = context.getImageData(0, 0, W, H);
+  let seed = 9;
+  for (let i = 0; i < image.data.length; i += 4) {
+    seed = (seed * 1103515245 + 12345) & 0x7fffffff;
+    for (let k = 0; k < 3; k++) image.data[i + k] = Math.max(0, image.data[i + k] - ((seed >> 16) % 28));
+  }
+  context.putImageData(image, 0, 0);
+  return canvas;
+};
+const STAFF = [
+  ['Nama', 'NIP', 'Honor'],
+  ['Budi Santoso', '197001011995031001', 'Rp1.500.000,00'],
+  ['Siti Rahayu', '198203042006042003', 'Rp2.750.000,00'],
+  ['Andi Wijaya', '199105062015031004', 'Rp950.000,00'],
+];
+const staff = (context) => {
+  context.fillText('Daftar Penerima Honor', 180, 220);
+  STAFF.forEach((row, i) => row.forEach((text, k) => context.fillText(text, [180, 620, 1120][k], 320 + i * 60)));
+  context.fillText('Honor dibayarkan setelah seluruh berkas dinyatakan lengkap', 180, 620);
+};
+const gridDoc = await PDFDocument.create();
+for (const [paint, tilt] of [[(context) => { table(context); ruled((context.translate(0, 700), context)); }, 0.6], [staff, -0.4]]) {
+  const page = gridDoc.addPage([595.4, 842]);
+  page.drawImage(await gridDoc.embedJpg(await grainy(sheet(paint, tilt)).encode('jpeg', 80)), { x: 0, y: 0, width: 595.4, height: 842 });
+}
+const gridPdf = await open(await gridDoc.save());
+const grids = await Promise.all(
+  [1, 2].map(async (number) => measureScan(await gridPdf.getPage(number), pdfjs.OPS, { engine, createCanvas })),
+);
 await engine.close();
 
 const rotations = pageNumbers.map((number) => PAGES[number - 1]?.rotation ?? 0);
@@ -397,6 +433,47 @@ console.log('\nPDF pindai -> Word');
   const marked = (await toWord(doubtful, true)).paragraphs.filter(({ source }) => source.includes('w:highlight w:val="yellow"'));
   checkThat('kata meragukan diberi stabilo', marked.some(({ text }) => text === OPENING), JSON.stringify(marked.map(({ text }) => text)));
   checkThat('stabilo bisa dimatikan', !(await toWord(doubtful, false)).xml.includes('w:highlight'));
+}
+
+console.log('\nPDF pindai -> Excel');
+{
+  const [first, second] = grids.map((page) => buildScanSheet(page, { markUncertain: true }));
+  const texts = ({ rows }) => rows.map((row) => row.map((cell) => cell.text));
+  const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+
+  checkThat(
+    'tabel bergaris mengikuti garisnya, teks di sekitarnya di baris sendiri',
+    same(texts(first).slice(0, 7), [
+      ['Lampiran Surat Keputusan'],
+      [],
+      ['Rekapitulasi Kegiatan Tahun Anggaran 2025', '', ''],
+      ['Bidang', 'Target', '75%'],
+      ['', 'Realisasi', '62,5%'],
+      [],
+      ['Demikian untuk dilaksanakan'],
+    ]),
+    JSON.stringify(texts(first)),
+  );
+  checkThat(
+    'sel gabungan mendatar dan menurun ikut digabung',
+    same(first.merges.slice(0, 2), [
+      { row: 2, column: 0, rowSpan: 1, columnSpan: 3 },
+      { row: 3, column: 0, rowSpan: 2, columnSpan: 1 },
+    ]),
+    JSON.stringify(first.merges),
+  );
+  checkThat('sel kosong berbintik tetap kosong', texts(first).slice(8).flat().every((text) => text === ''), JSON.stringify(texts(first).slice(8)));
+  checkThat(
+    'kolom tanpa garis dipisah menurut celahnya',
+    same(texts(second).slice(0, 6), [['Daftar Penerima Honor'], ...STAFF, ['Honor dibayarkan setelah seluruh berkas dinyatakan lengkap']]),
+    JSON.stringify(texts(second)),
+  );
+
+  const doubtful = structuredClone(grids[1]);
+  for (const { words } of doubtful.lines) for (const word of words) word.uncertain = word.text === 'Budi';
+  const marked = (markUncertain) =>
+    buildScanSheet(doubtful, { markUncertain }).rows.flat().filter((cell) => cell.marked).map((cell) => cell.text);
+  checkThat('sel ragu ditandai, dan bisa dimatikan', same(marked(true), ['Budi Santoso']) && marked(false).length === 0, JSON.stringify(marked(true)));
 }
 
 console.log(failures === 0 ? '\nSemua pemeriksaan lolos.\n' : `\n${failures} pemeriksaan GAGAL.\n`);
