@@ -10,11 +10,11 @@
 
 import type * as Docx from 'docx';
 import type { PDFDocumentProxy, PDFPageProxy } from 'pdfjs-dist';
-import { readPageContent, type OpsTable, type PageContent } from '@/lib/pdf/page-content';
+import { readPageContent, uprightRotation, type OpsTable, type PageContent } from '@/lib/pdf/page-content';
 import { buildScanContent } from '@/lib/ocr/scan-content';
 import type { ScanPage } from '@/lib/ocr/scan-page';
 import { straighten } from '@/lib/ocr/read-page';
-import { analyzeDocument } from './layout';
+import { analyzeSections } from './layout';
 import type { Block, DocumentModel, FigureBlock } from './model';
 import { buildDocx, type RasterImage } from './write-docx';
 
@@ -51,7 +51,7 @@ export async function convertPdfToDocx(
   pdf: PDFDocumentProxy,
   pageNumbers: number[],
   options: PdfToDocxOptions,
-): Promise<{ document: Docx.Document; model: DocumentModel }> {
+): Promise<{ document: Docx.Document; sections: DocumentModel[] }> {
   const total = pageNumbers.length * 2 + 1;
   let step = 0;
   const tick = (label: string) => options.onProgress?.(++step, total, label);
@@ -68,29 +68,36 @@ export async function convertPdfToDocx(
   for (const pageNumber of pageNumbers) {
     options.signal?.throwIfAborted();
     const page = await pdf.getPage(pageNumber);
-    contents.push(read.get(pageNumber) ?? (await readPageContent(page, options.pdfjsOps)));
+    contents.push(read.get(pageNumber) ?? (await readPageContent(page, options.pdfjsOps, await uprightRotation(page))));
     tick(`Membaca tata letak halaman ${pageNumber}…`);
     await yieldToEventLoop();
   }
 
-  const model = analyzeDocument(contents);
+  const sections = analyzeSections(contents);
+  const rotations = new Map(contents.map((content) => [content.pageNumber, content.rotation]));
 
   const images = new Map<FigureBlock, RasterImage>();
-  for (const pageModel of model.pages) {
+  for (const pageModel of sections.flatMap(({ pages }) => pages)) {
     options.signal?.throwIfAborted();
     const figures = collectFigures(pageModel.blocks);
     if (figures.length > 0) {
       const page = await pdf.getPage(pageModel.pageNumber);
-      const rendered = await rasterise(page, figures, options.canvas, scans.get(pageModel.pageNumber));
+      const rendered = await rasterise(
+        page,
+        figures,
+        options.canvas,
+        rotations.get(pageModel.pageNumber),
+        scans.get(pageModel.pageNumber),
+      );
       rendered.forEach((image, index) => images.set(figures[index], image));
     }
     tick(`Menyalin gambar halaman ${pageModel.pageNumber}…`);
     await yieldToEventLoop();
   }
 
-  const document = buildDocx(model, images, options.docx);
+  const document = buildDocx(sections, images, options.docx);
   tick('Menyusun dokumen Word…');
-  return { document, model };
+  return { document, sections };
 }
 
 function collectFigures(blocks: Block[]): FigureBlock[] {
@@ -133,12 +140,14 @@ async function rasterise(
   page: PDFPageProxy,
   figures: FigureBlock[],
   backend: CanvasBackend,
+  /** The page's own when left out. */
+  rotation?: number,
   scan?: ScanPage,
 ): Promise<RasterImage[]> {
-  const base = page.getViewport({ scale: 1 });
+  const base = page.getViewport({ scale: 1, rotation });
   const wanted = Math.max(...figures.map((figure) => figure.scale));
   const scale = Math.min(wanted, MAX_RENDER_EDGE / Math.max(base.width, base.height));
-  const viewport = page.getViewport({ scale });
+  const viewport = page.getViewport({ scale, rotation });
 
   let canvas = backend.create(Math.ceil(viewport.width), Math.ceil(viewport.height));
   const context = canvas.getContext('2d') as CanvasRenderingContext2D;
@@ -178,7 +187,7 @@ async function rasterise(
     const cropContext = crop.getContext('2d') as CanvasRenderingContext2D;
     cropContext.drawImage(canvas as unknown as CanvasImageSource, sx, sy, sw, sh, 0, 0, sw, sh);
 
-    if (figure.floating) whiten(cropContext, sw, sh);
+    if (figure.floating && !figure.inFront) whiten(cropContext, sw, sh);
 
     const data = await backend.encode(crop, figure.format, 0.9);
     out.push({ data, type: figure.format === 'png' ? 'png' : 'jpg' });

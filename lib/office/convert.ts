@@ -11,7 +11,7 @@ import {
   type Block,
 } from './pdf-writer';
 import { buildScanSheet } from '@/lib/ocr/scan-sheet';
-import { readPageContent } from '@/lib/pdf/page-content';
+import { readPageContent, uprightRotation } from '@/lib/pdf/page-content';
 import { readRuledTables } from './pdf-to-docx/layout';
 import { addTextSlide, readSlideText } from './pdf-to-slides';
 import { layOutSheet } from './sheet-layout';
@@ -289,7 +289,8 @@ export async function pdfToExcel(
       continue;
     }
 
-    const ruled = readRuledTables(await readPageContent(await doc.getPage(pageNumber), OPS));
+    const page = await doc.getPage(pageNumber);
+    const ruled = readRuledTables(await readPageContent(page, OPS, await uprightRotation(page)));
     if (ruled) {
       sheets.push({ name: `Halaman ${pageNumber}`, ...layOutSheet(ruled.lines, ruled.tables) });
       await new Promise((resolve) => setTimeout(resolve, 0));

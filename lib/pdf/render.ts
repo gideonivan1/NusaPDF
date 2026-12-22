@@ -6,6 +6,7 @@
 import './uint8-polyfill';
 import type { PDFDocumentLoadingTask, PDFDocumentProxy } from 'pdfjs-dist';
 import { NusaError } from '@/lib/errors';
+import { uprightRotation, withoutControls } from './page-content';
 
 /**
  * Rendering strategy (PRD §11 tradeoff, recorded here because it is not obvious):
@@ -288,6 +289,7 @@ async function readItems(id: string, pageNumber: number): Promise<PositionedItem
   if (!cached) throw new NusaError('E_UNKNOWN', `Dokumen ${id} belum dimuat`);
 
   const page = await cached.doc.getPage(pageNumber);
+  const viewport = page.getViewport({ scale: 1, rotation: await uprightRotation(page) });
   const content = await page.getTextContent();
 
   const items: PositionedItem[] = [];
@@ -295,15 +297,17 @@ async function readItems(id: string, pageNumber: number): Promise<PositionedItem
   for (const item of content.items) {
     if (!('str' in item) || item.str.trim() === '') continue;
     // transform = [scaleX, skewX, skewY, scaleY, translateX, translateY]
-    const [, , , scaleY, x, y] = item.transform as number[];
+    const [, , skewY, scaleY, left, bottom] = item.transform as number[];
+    const [x, down] = viewport.convertToViewportPoint(left, bottom);
     items.push({
-      text: item.str,
+      text: withoutControls(item.str),
       x,
-      y,
+      // Counted upwards, as in the file.
+      y: -down,
       // pdf.js measures each fragment for us, which beats estimating from
       // character count when detecting the gaps that separate words.
       width: typeof item.width === 'number' ? item.width : item.str.length * 5,
-      height: Math.abs(scaleY) || 10,
+      height: Math.hypot(skewY, scaleY) || 10,
     });
   }
 

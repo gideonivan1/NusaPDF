@@ -368,15 +368,37 @@ interface Chrome {
   firstPageNumber: number;
 }
 
-function chromeKey(zone: string, y: number, text: string): string {
-  return `${zone}|${Math.round(y / 2)}|${text.replace(/\d+/g, '#').replace(/\s+/g, ' ').trim()}`;
+/** What a line has in common with the same line on other pages. */
+interface Repeat {
+  key: string;
+  /** Where the page number is in the text, when that is all that changes. */
+  counter?: { start: number; end: number; value: number };
 }
 
-function detectChrome(pages: PageContent[]): Chrome {
+/**
+ * A header or footer line is the same on every page, or the same but for one
+ * number that goes up with the pages. Other numbers that change — "Bab 1",
+ * "Tabel 4.2" at the top of a page — are the page's own text.
+ */
+function repeatsOf(zone: string, y: number, text: string, position: number): Repeat[] {
+  const keyOf = (words: string) => `${zone}|${Math.round(y / 2)}|${words.replace(/\s+/g, ' ').trim()}`;
+  return [
+    { key: keyOf(text) },
+    ...[...text.matchAll(/\d+/g)].map((match) => {
+      const start = match.index;
+      const end = start + match[0].length;
+      const value = Number(match[0]);
+      return { key: keyOf(`${text.slice(0, start)}#${value - position}#${text.slice(end)}`), counter: { start, end, value } };
+    }),
+  ];
+}
+
+/** `order` is every converted page; `pages` may be only those of one size. */
+function detectChrome(pages: PageContent[], order: number[]): Chrome {
   const chrome: Chrome = { bodyTop: new Map(), bodyBottom: new Map(), firstPageNumber: pages[0]?.pageNumber ?? 1 };
   if (pages.length < 2) return chrome;
 
-  type Item = { key: string; zone: 'top' | 'bottom'; rect: Rect; line?: Line; shape?: Shape };
+  type Item = { repeats: Repeat[]; zone: 'top' | 'bottom'; rect: Rect; line?: Line; shape?: Shape };
   const perPage = new Map<number, Item[]>();
   const counts = new Map<string, Set<number>>();
 
@@ -389,7 +411,7 @@ function detectChrome(pages: PageContent[]): Chrome {
       const zone = line.bottom < topZone ? 'top' : line.top > bottomZone ? 'bottom' : null;
       if (!zone) continue;
       const text = line.runs.map((run) => run.text).join('');
-      items.push({ key: chromeKey(zone, line.baseline, text), zone, rect: { x0: line.x0, x1: line.x1, y0: line.top, y1: line.bottom }, line });
+      items.push({ repeats: repeatsOf(zone, line.baseline, text, order.indexOf(page.pageNumber)), zone, rect: { x0: line.x0, x1: line.x1, y0: line.top, y1: line.bottom }, line });
     }
 
     for (const shape of page.shapes) {
@@ -397,7 +419,7 @@ function detectChrome(pages: PageContent[]): Chrome {
       if (!zone || isWhitish(shape.color)) continue;
       const r = shape.rect;
       items.push({
-        key: `${zone}|shape|${Math.round(r.x0)}|${Math.round(r.y0)}|${Math.round(r.x1)}|${Math.round(r.y1)}|${shape.color}`,
+        repeats: [{ key: `${zone}|shape|${Math.round(r.x0)}|${Math.round(r.y0)}|${Math.round(r.x1)}|${Math.round(r.y1)}|${shape.color}` }],
         zone,
         rect: r,
         shape,
@@ -405,22 +427,37 @@ function detectChrome(pages: PageContent[]): Chrome {
     }
 
     perPage.set(page.pageNumber, items);
-    for (const item of items) {
-      const set = counts.get(item.key) ?? new Set<number>();
+    for (const { key } of items.flatMap((item) => item.repeats)) {
+      const set = counts.get(key) ?? new Set<number>();
       set.add(page.pageNumber);
-      counts.set(item.key, set);
+      counts.set(key, set);
     }
   }
 
   const needed = Math.max(2, Math.ceil(pages.length * 0.4));
-  const repeating = (item: Item) => (counts.get(item.key)?.size ?? 0) >= needed;
+  const repeatOf = (item: Item) => item.repeats.find(({ key }) => (counts.get(key)?.size ?? 0) >= needed);
 
   let representative: { page: PageContent; items: Item[] } | null = null;
   const footerPages: number[] = [];
   const headerPages: number[] = [];
 
+  // A page's own words above the header's last line, or below the footer's first,
+  // belong to neither the header nor the text, and would be lost. Where that
+  // happens everything stays text, which is right on every page.
+  const mixed = new Set<Item['zone']>();
+  for (const items of perPage.values()) {
+    for (const zone of ['top', 'bottom'] as const) {
+      const inZone = items.filter((item) => item.zone === zone);
+      const repeated = inZone.filter(repeatOf);
+      if (repeated.length === 0) continue;
+      const edge = zone === 'top' ? Math.max(...repeated.map(({ rect }) => rect.y1)) : Math.min(...repeated.map(({ rect }) => rect.y0));
+      const beyond = ({ rect }: Item) => (zone === 'top' ? (rect.y0 + rect.y1) / 2 < edge : (rect.y0 + rect.y1) / 2 > edge);
+      if (inZone.some((item) => item.line && !repeatOf(item) && beyond(item))) mixed.add(zone);
+    }
+  }
+
   for (const page of pages) {
-    const items = (perPage.get(page.pageNumber) ?? []).filter(repeating);
+    const items = (perPage.get(page.pageNumber) ?? []).filter((item) => repeatOf(item) && !mixed.has(item.zone));
     const bottom = items.filter((item) => item.zone === 'bottom');
     const top = items.filter((item) => item.zone === 'top');
 
@@ -446,6 +483,7 @@ function detectChrome(pages: PageContent[]): Chrome {
 
     const page = representative!.page;
     const lines = items.filter((item) => item.line).map((item) => item.line!);
+    const counters = new Map(items.filter((item) => item.line).map((item) => [item.line!, repeatOf(item)?.counter]));
     const shapes = items.filter((item) => item.shape).map((item) => item.shape!);
 
     const paragraphs: FooterModel['paragraphs'] = lines
@@ -455,6 +493,13 @@ function detectChrome(pages: PageContent[]): Chrome {
         const runs: (StyledRun & { pageField?: boolean })[] = [];
         const tabs: TabStop[] = [];
         const left = segments[0]?.x0 ?? line.x0;
+        const counter = counters.get(line);
+        if (counter) chrome.firstPageNumber = counter.value - order.indexOf(page.pageNumber);
+        const startOf = new Map<TextRun, number>();
+        line.runs.reduce((start, run) => {
+          startOf.set(run, start);
+          return start + run.text.length;
+        }, 0);
 
         segments.forEach((segment, index) => {
           if (index > 0) {
@@ -466,13 +511,18 @@ function detectChrome(pages: PageContent[]): Chrome {
             });
           }
           for (const run of segment.runs) {
-            const isNumber = /^\s*\d+\s*$/.test(run.text) && Number(run.text) > 0;
-            if (isNumber && Number(run.text.trim()) >= page.pageNumber - pages[0].pageNumber) {
-              chrome.firstPageNumber = Number(run.text.trim()) - pages.findIndex((p) => p.pageNumber === page.pageNumber);
-              runs.push({ ...toStyled(run, run.text.trim(), false), pageField: true });
-            } else {
-              runs.push(toStyled(run, run.text, false));
+            const start = startOf.get(run)!;
+            const { text } = run;
+            if (!counter || counter.end <= start || counter.start >= start + text.length) {
+              runs.push(toStyled(run, text, false));
+              continue;
             }
+            // The field goes where the number starts; the rest of its digits go.
+            const before = text.slice(0, Math.max(0, counter.start - start));
+            const after = text.slice(counter.end - start);
+            if (before) runs.push(toStyled(run, before, false));
+            if (counter.start >= start) runs.push({ ...toStyled(run, String(counter.value), false), pageField: true });
+            if (after) runs.push(toStyled(run, after, false));
           }
         });
 
@@ -1426,13 +1476,31 @@ function analyzePage(content: PageContent, chrome: Chrome, context: Context): Pa
     right: content.width - context.margins.right,
   };
 
+  // Sideways text outside every picture would be lost, so it becomes one itself.
+  const pictured = atoms.filter((atom) => atom.kind === 'block' && atom.block.kind === 'figure').map((atom) => atom.rect);
+  const labels = groupLabels(
+    (content.sideways ?? [])
+      .map((rect) => intersect(rect, pageRect))
+      .filter((rect) => rect !== null)
+      .filter((rect) => inBody(rect) && !pictured.some((other) => contains(other, (rect.x0 + rect.x1) / 2, (rect.y0 + rect.y1) / 2))),
+  ).map((rect): FigureBlock => ({ kind: 'figure', page, rect, scale: 3, format: 'png', floating: true, inFront: true }));
+
   const tree = cut(atoms);
   const floating = (content.pictures ?? []).map(
     ({ rect, source }): FigureBlock => ({ kind: 'figure', page, rect, source, scale: 3, format: 'jpeg', floating: true }),
   );
-  const blocks = [...floating, ...renderRegion(tree, container, context, page, underline.runs)];
+  const blocks = [...floating, ...labels, ...renderRegion(tree, container, context, page, underline.runs)];
 
   return { pageNumber: page, width: content.width, height: content.height, blocks };
+}
+
+/** Pieces of the same sideways label, joined. */
+function groupLabels(pieces: Rect[]): Rect[] {
+  const sets = new UnionFind(pieces.length);
+  pieces.forEach((a, i) => {
+    for (let j = i + 1; j < pieces.length; j++) if (touches(a, pieces[j], 3)) sets.join(i, j);
+  });
+  return sets.groups().map((group) => group.map((index) => pieces[index]).reduce(union));
 }
 
 function commonEdges(lines: Line[]): number[] {
@@ -1807,10 +1875,48 @@ function snapMargin(value: number): number {
   return Math.round(best * 1000) / 1000;
 }
 
-export function analyzeDocument(pages: PageContent[]): DocumentModel {
+/** Pages this much alike in size are the same paper, measured or scanned a little differently. */
+const SAME_PAPER = 0.05;
+
+/**
+ * The document as sections of one paper size each, in page order. Pages of a
+ * size are analysed together, wherever they are, because the more of them there
+ * are the surer their margins, headers and footers can be told.
+ */
+export function analyzeSections(pages: PageContent[]): DocumentModel[] {
+  const order = pages.map((page) => page.pageNumber);
+  const papers: PageContent[][] = [];
+  for (const page of pages) {
+    const alike = papers.find(
+      ([first]) =>
+        Math.abs(first.width - page.width) <= first.width * SAME_PAPER &&
+        Math.abs(first.height - page.height) <= first.height * SAME_PAPER,
+    );
+    if (alike) alike.push(page);
+    else papers.push([page]);
+  }
+
+  const models = papers.map((paper) => analyzeDocument(paper, order));
+  const sections: { paper: number; model: DocumentModel }[] = [];
+  pages.forEach((page, index) => {
+    const paper = papers.findIndex((candidates) => candidates.includes(page));
+    const analysed = models[paper].pages[papers[paper].indexOf(page)];
+    const current = sections.at(-1);
+    if (current?.paper === paper) current.model.pages.push(analysed);
+    else {
+      sections.push({
+        paper,
+        model: { ...models[paper], pages: [analysed], firstPageNumber: models[paper].firstPageNumber + index },
+      });
+    }
+  });
+  return sections.map(({ model }) => model);
+}
+
+export function analyzeDocument(pages: PageContent[], order = pages.map((page) => page.pageNumber)): DocumentModel {
   if (pages.length === 0) throw new Error('Tidak ada halaman untuk dianalisis');
 
-  const chrome = detectChrome(pages);
+  const chrome = detectChrome(pages, order);
   const margins = computeMargins(pages, chrome);
   const context: Context = { margins, pageWidth: pages[0].width, pitch: computePitch(pages), edges: [] };
 
@@ -1828,6 +1934,6 @@ export function analyzeDocument(pages: PageContent[]): DocumentModel {
     pages: models,
     footer: chrome.footer,
     header: chrome.header,
-    firstPageNumber: Math.max(1, chrome.firstPageNumber),
+    firstPageNumber: chrome.firstPageNumber,
   };
 }

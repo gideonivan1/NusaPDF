@@ -655,7 +655,7 @@ console.log('\nPDF -> Word — rekonstruksi tata letak');
   const bytes = await pdf.save();
   const loaded = await pdfjs.getDocument({ data: new Uint8Array(bytes) }).promise;
 
-  const { document, model } = await convertPdfToDocx(loaded, [1, 2], {
+  const { document, sections } = await convertPdfToDocx(loaded, [1, 2], {
     pdfjsOps: pdfjs.OPS,
     docx,
     canvas: {
@@ -680,7 +680,7 @@ console.log('\nPDF -> Word — rekonstruksi tata letak');
   checkThat('footer berulang jadi footer Word dengan nomor halaman', footers.includes('Laporan uji') && /PAGE/.test(footers));
   checkThat('footer tidak terduplikasi di badan dokumen', !body.includes('Laporan uji'));
   checkThat('halaman 2 dimulai di halaman baru', body.includes('<w:pageBreakBefore/>'));
-  check('margin kiri terbaca dari halaman', model.margins.left, 72);
+  check('margin kiri terbaca dari halaman', sections[0].margins.left, 72);
 }
 
 /* ================================================ PDF -> Word, hasil pindai */
@@ -888,6 +888,100 @@ console.log('\nWord -> PDF — tata letak ala Word');
   const firstRowPage = rowText.findIndex((text) => /Baris 1\b/.test(text));
   const lastRowPage = rowText.findIndex((text) => /Baris 90\b/.test(text));
   checkThat('baris tabel yang tinggi terpecah ke halaman berikutnya', firstRowPage === 0 && lastRowPage > 0, `Baris 1 di hal. ${firstRowPage + 1}, Baris 90 di hal. ${lastRowPage + 1}`);
+}
+
+/* =================================================== PDF -> Word: rotated */
+console.log('\nPDF -> Word — halaman terputar dan ukuran kertas campuran');
+{
+  const { createCanvas } = await import('@napi-rs/canvas');
+  const docx = await import('docx');
+  const { unzipSync, strFromU8 } = await import('fflate');
+  const pdfjs = await import('pdfjs-dist/legacy/build/pdf.mjs');
+  const { StandardFonts, degrees } = await import('pdf-lib');
+  const { convertPdfToDocx } = await import('../lib/office/pdf-to-docx/index.ts');
+  const { readPageContent, uprightRotation } = await import('../lib/pdf/page-content.ts');
+  const { readRuledTables } = await import('../lib/office/pdf-to-docx/layout.ts');
+  const { readSlideText } = await import('../lib/office/pdf-to-slides.ts');
+
+  const pdf = await PDFDocument.create();
+  const font = await pdf.embedFont(StandardFonts.Helvetica);
+  /** A page drawn as it is read, on paper that is turned or not. */
+  const sheet = (width, height, turn, noted) => {
+    const page = pdf.addPage(turn === 0 ? [width, height] : [height, width]);
+    if (noted) page.setRotation(degrees(turn));
+    const at = (x, y) => (turn === 90 ? [y, x] : turn === 270 ? [height - y, width - x] : [x, height - y]);
+    return {
+      page,
+      text: (words, x, y, size = 11) => {
+        const [px, py] = at(x, y);
+        page.drawText(words, { x: px, y: py, size, font, rotate: degrees(turn) });
+      },
+      bar: (x0, y0, x1, y1) => {
+        const [a, b] = at(x0, y0);
+        const [c, d] = at(x1, y1);
+        page.drawRectangle({ x: Math.min(a, c), y: Math.min(b, d), width: Math.abs(a - c), height: Math.abs(b - d) });
+      },
+    };
+  };
+  const upright = (n, titled) => {
+    const { page, text } = sheet(595, 842, 0);
+    text(titled, 72, 70, 14);
+    text(`Isi halaman ${n} pada kertas tegak.`, 72, 130);
+    text(`Halaman ${n} dari 6`, 250, 810, 9);
+    return page;
+  };
+  const wide = (n, turn, noted) => {
+    const { text, bar } = sheet(842, 595, turn, noted);
+    text(`Lampiran nomor ${n} rekapitulasi pekerjaan`, 72, 130);
+    for (const y of [150, 180, 210]) bar(72, y - 0.25, 772, y + 0.25);
+    for (const x of [72, 422, 772]) bar(x - 0.25, 150, x + 0.25, 210);
+    text(`Uraian ${n}`, 80, 170);
+    text('Harga', 430, 170);
+    text('Pipa', 80, 200);
+    text('115.000', 430, 200);
+    text(`Halaman ${n} dari 6`, 380, 570, 9);
+  };
+  upright(1, 'Tabel 4.1 Volume');
+  upright(2, 'Tabel 4.7 Harga');
+  wide(3, 90, true);
+  wide(4, 270, true);
+  wide(5, 90, false);
+  upright(6, 'Tabel 5.2 Bobot').drawText('Label tegak', { x: 300, y: 400, size: 11, font, rotate: degrees(90) });
+
+  const { promise } = pdfjs.getDocument({ data: await pdf.save(), verbosity: 0 });
+  const loaded = await promise;
+  const canvas = {
+    create: (width, height) => createCanvas(width, height),
+    encode: async (image, format) => new Uint8Array(await image.encode(format)),
+  };
+  const { document } = await convertPdfToDocx(loaded, [1, 2, 3, 4, 5, 6], { pdfjsOps: pdfjs.OPS, docx, canvas });
+  const files = unzipSync(new Uint8Array(await docx.Packer.toBuffer(document)));
+  const body = strFromU8(files['word/document.xml']);
+  const words = [...body.matchAll(/<w:t[ >][^<]*/g)].map(([tag]) => tag.replace(/^[^>]*>/, ''));
+
+  check('teks ketiga halaman mendatar terbawa', [3, 4, 5].map((n) => [`Lampiran nomor ${n} rekapitulasi pekerjaan`, `Uraian ${n}`].every((part) => words.includes(part))), [true, true, true]);
+  check('sel tabelnya tetap sel tabel', (body.match(/<w:tc>/g) ?? []).length, 12);
+  check('kertas tegak, mendatar, lalu tegak lagi', [...body.matchAll(/<w:pgSz[^>]*w:orient="(\w+)"/g)].map(([, way]) => way), ['portrait', 'landscape', 'portrait']);
+  check('ukuran kertas mendatar benar', /<w:pgSz w:w="16840" w:h="11900" w:orient="landscape"/.test(body), true);
+  check('nomor halaman berlanjut di tiap bagian', [...body.matchAll(/<w:pgNumType w:start="(\d+)"/g)].map(([, start]) => start), ['1', '3', '6']);
+  const footers = Object.keys(files).filter((name) => /footer\d+\.xml$/.test(name)).map((name) => strFromU8(files[name]));
+  checkThat('nomor di kaki halaman menghitung sendiri', footers.length > 0 && footers.every((xml) => /PAGE/.test(xml) && /dari 6/.test(xml) && !/Halaman \d/.test(xml)));
+  check('judul bernomor di puncak halaman tidak disamakan', ['Tabel 4.1 Volume', 'Tabel 4.7 Harga', 'Tabel 5.2 Bobot'].every((title) => words.includes(title)), true);
+  check('teks tegak di luar gambar dibawa sebagai gambar', Object.keys(files).filter((name) => /^word\/media\/.+/.test(name)).length, 1);
+
+  for (const [n, name] of [[3, 'berpenanda putar'], [5, 'dicetak menyamping']]) {
+    const page = await loaded.getPage(n);
+    const ruled = readRuledTables(await readPageContent(page, pdfjs.OPS, await uprightRotation(page)));
+    check(`Excel: tabel di halaman ${name}`, ruled?.tables[0].cells.map((cell) => cell.lines[0]?.segments[0].text), [`Uraian ${n}`, 'Harga', 'Pipa', '115.000']);
+    const { body: lines } = await readSlideText(page, pdfjs.OPS);
+    check(`PowerPoint: tabel di halaman ${name}`, lines.filter(({ kind }) => kind === 'row').map(({ text }) => text), [`Uraian ${n}\tHarga`, 'Pipa\t115.000']);
+  }
+}
+
+/* ==================================================== control characters */
+{
+  const { withoutControls } = await import('../lib/pdf/page-content.ts');
+  check('karakter kendali yang merusak berkas Office dibuang', withoutControls('a\u0000b\u000Bc\td\uFFFFe'), 'abc\tde');
 }
 
 /* ======================================================== PDF -> PowerPoint */

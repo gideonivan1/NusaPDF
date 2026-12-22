@@ -9,7 +9,7 @@
 
 import type PptxGenJS from 'pptxgenjs';
 import type { PDFPageProxy } from 'pdfjs-dist';
-import { parseFontName, readPageContent, type OpsTable, type Shape, type TextRun } from '@/lib/pdf/page-content';
+import { parseFontName, readPageContent, uprightRotation, withoutControls, type OpsTable, type Shape, type TextRun } from '@/lib/pdf/page-content';
 import { analyzeDocument, readPrintedLines, readRuledTables } from './pdf-to-docx/layout';
 import type { Block, ParagraphBlock } from './pdf-to-docx/model';
 import type { PrintedLine } from './sheet-layout';
@@ -62,20 +62,30 @@ interface PageText {
  * picture, so here they have to be kept.
  */
 async function readText(page: PDFPageProxy, OPS: OpsTable): Promise<PageText> {
-  const viewport = page.getViewport({ scale: 1 });
+  const rotation = await uprightRotation(page);
+  const viewport = page.getViewport({ scale: 1, rotation });
   // Fonts only get their names once this has read the page's operators.
-  const { shapes } = await readPageContent(page, OPS);
+  const { shapes } = await readPageContent(page, OPS, rotation);
   const { items } = await page.getTextContent();
 
-  const placed = items.flatMap((item) => {
-    if (!('str' in item) || item.str === '') return [];
+  const aside = new Map<string, string>();
+  const runs: TextRun[] = [];
+  for (const item of items) {
+    if (!('str' in item) || item.str === '') continue;
     const [a, b, c, d, e, f] = item.transform as number[];
-    const [x, y] = viewport.convertToViewportPoint(e, f);
+    const [x, baseline] = viewport.convertToViewportPoint(e, f);
     const [alongX, alongY] = viewport.convertToViewportPoint(e + a, f + b);
     const [upX, upY] = viewport.convertToViewportPoint(e + c, f + d);
-    const size = Math.hypot(upX - x, upY - y);
-    if (size < 1) return [];
-    const angle = Math.round((Math.atan2(alongY - y, alongX - x) * 180) / Math.PI);
+    const size = Math.hypot(upX - x, upY - baseline);
+    if (size < 1) continue;
+
+    const angle = Math.atan2(alongY - baseline, alongX - x);
+    if (Math.abs(angle) > 0.02) {
+      // Pieces on one line share their distance from it.
+      const key = `${angle.toFixed(2)}|${Math.round((baseline * Math.cos(angle) - x * Math.sin(angle)) / 2)}`;
+      aside.set(key, `${aside.get(key) ?? ''}${item.str}`);
+      continue;
+    }
 
     let name: string | undefined;
     try {
@@ -83,60 +93,30 @@ async function readText(page: PDFPageProxy, OPS: OpsTable): Promise<PageText> {
     } catch {
       name = undefined;
     }
-    return [{ text: item.str, x, y, size, width: item.width, angle: (angle + 360) % 360, font: parseFontName(name) }];
-  });
-
-  const letters = new Map<number, number>();
-  for (const { angle, text } of placed) letters.set(angle, (letters.get(angle) ?? 0) + text.trim().length);
-  const main = [...letters].sort((a, b) => b[1] - a[1])[0]?.[0] ?? 0;
-
-  const cos = Math.cos((main * Math.PI) / 180);
-  const sin = Math.sin((main * Math.PI) / 180);
-  const turn = (x: number, y: number): [number, number] => [x * cos + y * sin, y * cos - x * sin];
-  const corners = [turn(0, 0), turn(viewport.width, 0), turn(0, viewport.height), turn(viewport.width, viewport.height)];
-  const left = Math.min(...corners.map(([x]) => x));
-  const top = Math.min(...corners.map(([, y]) => y));
-
-  const aside = new Map<string, string>();
-  const runs: TextRun[] = [];
-  for (const { text, x, y, size, width, angle, font } of placed) {
-    if (angle !== main) {
-      // Pieces on one line share their distance from it.
-      const radians = (angle * Math.PI) / 180;
-      const key = `${angle}|${Math.round((y * Math.cos(radians) - x * Math.sin(radians)) / 2)}`;
-      aside.set(key, `${aside.get(key) ?? ''}${text}`);
-      continue;
-    }
-    const [turnedX, turnedY] = turn(x, y);
-    const x0 = turnedX - left;
-    const baseline = turnedY - top;
     runs.push({
-      text,
-      x0,
-      x1: x0 + width,
+      text: item.str,
+      x0: x,
+      x1: x + item.width,
       baseline,
       top: baseline - 0.8 * size,
       bottom: baseline + 0.2 * size,
       size,
-      font,
+      font: parseFontName(name),
       color: '#000000',
     });
   }
 
   return {
-    width: Math.max(...corners.map(([x]) => x)) - left,
-    height: Math.max(...corners.map(([, y]) => y)) - top,
+    width: viewport.width,
+    height: viewport.height,
     runs,
-    // On a page read from its side the rules are not where the turned text is.
-    shapes: main === 0 ? shapes : [],
+    shapes,
     aside: [...aside.values()].map(tidy).filter(Boolean),
   };
 }
 
-/** Control characters are not allowed in the file and make PowerPoint refuse it. */
 function tidy(text: string): string {
-  return text
-    .replace(/[\u0000-\u0008\u000B-\u001F\uFFFE\uFFFF]/g, '')
+  return withoutControls(text)
     .replace(/[^\S\t]+/g, ' ')
     .replace(/ *\t */g, '\t')
     .trim();

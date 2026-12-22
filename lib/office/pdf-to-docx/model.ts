@@ -64,6 +64,8 @@ export interface FigureBlock {
   fullPage?: boolean;
   /** Placed on the page behind the text, taking no room in the flow. */
   floating?: boolean;
+  /** Floating above the text instead, where a shaded cell would hide it. */
+  inFront?: boolean;
   /** Where to cut it from, when that is not where it goes. */
   source?: Rect;
 }
@@ -136,6 +138,7 @@ export interface FooterModel {
   top: number;
 }
 
+/** Pages of one size, which is what a section of a Word document is. */
 export interface DocumentModel {
   pageWidth: number;
   pageHeight: number;
@@ -143,6 +146,6 @@ export interface DocumentModel {
   pages: PageModel[];
   footer?: FooterModel;
   header?: FooterModel;
-  /** Number the first converted page carries, for the PAGE field. */
+  /** Number the first of these pages carries, for the PAGE field. */
   firstPageNumber: number;
 }

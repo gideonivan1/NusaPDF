@@ -60,7 +60,7 @@ interface Flow {
 type Child = Docx.Paragraph | Docx.Table;
 
 export function buildDocx(
-  model: DocumentModel,
+  sections: DocumentModel[],
   images: Map<FigureBlock, RasterImage>,
   docx: DocxModule,
 ): Docx.Document {
@@ -75,6 +75,7 @@ export function buildDocx(
     ImageRun,
     LineRuleType,
     PageNumber,
+    PageOrientation,
     Paragraph,
     ShadingType,
     Tab,
@@ -89,8 +90,6 @@ export function buildDocx(
     VerticalPositionRelativeFrom,
     WidthType,
   } = docx;
-
-  const contentLeft = model.margins.left;
 
   // instanceof rather than constructor.name: the browser bundle minifies names.
   const lastIsTable = (children: Child[]) => children[children.length - 1] instanceof Table;
@@ -222,7 +221,7 @@ export function buildDocx(
             floating: {
               horizontalPosition: { relative: HorizontalPositionRelativeFrom.PAGE, offset: emu(block.rect.x0) },
               verticalPosition: { relative: VerticalPositionRelativeFrom.PAGE, offset: emu(block.rect.y0) },
-              behindDocument: true,
+              behindDocument: !block.inFront,
               allowOverlap: true,
               wrap: { type: TextWrappingType.NONE },
             },
@@ -423,113 +422,130 @@ export function buildDocx(
 
   /* -------------------------------------------------------- document */
 
-  // The top margin must sit at or above the first element of every page:
-  // Word cannot use negative spacing, so anything that starts higher would be
-  // pushed down and drag the whole page with it.
-  const topMargin = Math.max(
-    0,
-    Math.min(
-      model.margins.top,
+  const withFooter = sections.some((model) => model.footer);
+  const withHeader = sections.some((model) => model.header);
+
+  const sectionOf = (model: DocumentModel, index: number): Docx.ISectionOptions => {
+    const contentLeft = model.margins.left;
+
+    // The top margin must sit at or above the first element of every page:
+    // Word cannot use negative spacing, so anything that starts higher would be
+    // pushed down and drag the whole page with it.
+    const highest = Math.min(
+      Number.POSITIVE_INFINITY,
       ...model.pages
         .map((page) => page.blocks.find((block) => !isFloating(block)))
         .filter((block) => block !== undefined && !isFullPage(block))
         .map((block) => topOf(block!)),
-    ),
-  );
+    );
+    // Nor may it lie within the header: Word then starts the text below that,
+    // lower than the distances here are measured from.
+    const lastHeaderLine = model.header?.paragraphs.at(-1);
+    const headerBottom = lastHeaderLine ? lastHeaderLine.baseline + (1 - WORD_BASELINE) * lastHeaderLine.lineHeight : 0;
+    const topMargin = Math.max(0, Math.min(Math.max(model.margins.top, headerBottom), highest));
 
-  for (const page of model.pages) fitLayoutRows(page.blocks);
+    for (const page of model.pages) fitLayoutRows(page.blocks);
 
-  const pageStarts = new Set<Block>();
-  const body: Block[] = [];
-  for (const page of model.pages) {
-    page.blocks.forEach((block, index) => {
-      if (index === 0 && body.length > 0) pageStarts.add(block);
-      body.push(block);
-    });
-  }
-
-  // Pages that begin with continued content (a paragraph or table carried over)
-  // have no block of their own at the top — the flow breaks there naturally.
-  const flow: Flow = { cursor: topMargin, page: model.pages[0]?.pageNumber ?? 1 };
-  const children = renderFlow(
-    body,
-    { left: contentLeft, right: model.pageWidth - model.margins.right },
-    flow,
-    { pageStarts, topMargin },
-  );
-  if (children.length === 0) children.push(spacer(1));
-
-  const firstPage = model.pages[0];
-  const coverIsPicture = firstPage?.blocks.length === 1 && firstPage.blocks[0].kind === 'figure' && firstPage.blocks[0].fullPage;
-
-  const chrome = (part: FooterModel | undefined, kind: 'footer' | 'header') => {
-    if (!part) return undefined;
-    const paragraphs = part.paragraphs.map((paragraph, index) => {
-      const ruleAbove = kind === 'footer' && index === 0 && part.rule;
-      return new Paragraph({
-        children: paragraph.runs.flatMap(textRun),
-        indent: { left: twips(paragraph.indentLeft - contentLeft) },
-        tabStops: paragraph.tabs.length
-          ? tabStops({ tabs: paragraph.tabs.map((tab) => ({ ...tab, position: tab.position - contentLeft })) })
-          : undefined,
-        spacing: { before: 0, after: 0, line: twips(paragraph.lineHeight), lineRule: LineRuleType.EXACT },
-        border: ruleAbove
-          ? {
-              top: {
-                style: part.rule!.double ? BorderStyle.THICK_THIN_SMALL_GAP : BorderStyle.SINGLE,
-                size: Math.max(4, Math.min(96, Math.round(part.rule!.thickness * 8))),
-                color: hex(part.rule!.color),
-                space: Math.max(
-                  0,
-                  Math.round(paragraph.baseline - WORD_BASELINE * paragraph.lineHeight - (part.rule!.y + part.rule!.thickness)),
-                ),
-              },
-            }
-          : undefined,
-        widowControl: false,
+    const pageStarts = new Set<Block>();
+    const body: Block[] = [];
+    for (const page of model.pages) {
+      page.blocks.forEach((block, index) => {
+        if (index === 0 && body.length > 0) pageStarts.add(block);
+        body.push(block);
       });
-    });
-    return kind === 'footer' ? new Footer({ children: paragraphs }) : new Header({ children: paragraphs });
+    }
+
+    // Pages that begin with continued content (a paragraph or table carried over)
+    // have no block of their own at the top — the flow breaks there naturally.
+    const flow: Flow = { cursor: topMargin, page: model.pages[0]?.pageNumber ?? 1 };
+    const children = renderFlow(
+      body,
+      { left: contentLeft, right: model.pageWidth - model.margins.right },
+      flow,
+      { pageStarts, topMargin },
+    );
+    if (children.length === 0) children.push(spacer(1));
+
+    const firstPage = model.pages[0];
+    const coverIsPicture = firstPage?.blocks.length === 1 && firstPage.blocks[0].kind === 'figure' && firstPage.blocks[0].fullPage;
+
+    const chrome = (part: FooterModel | undefined, kind: 'footer' | 'header') => {
+      if (!part) return undefined;
+      const paragraphs = part.paragraphs.map((paragraph, index) => {
+        const ruleAbove = kind === 'footer' && index === 0 && part.rule;
+        return new Paragraph({
+          children: paragraph.runs.flatMap(textRun),
+          indent: { left: twips(paragraph.indentLeft - contentLeft) },
+          tabStops: paragraph.tabs.length
+            ? tabStops({ tabs: paragraph.tabs.map((tab) => ({ ...tab, position: tab.position - contentLeft })) })
+            : undefined,
+          spacing: { before: 0, after: 0, line: twips(paragraph.lineHeight), lineRule: LineRuleType.EXACT },
+          border: ruleAbove
+            ? {
+                top: {
+                  style: part.rule!.double ? BorderStyle.THICK_THIN_SMALL_GAP : BorderStyle.SINGLE,
+                  size: Math.max(4, Math.min(96, Math.round(part.rule!.thickness * 8))),
+                  color: hex(part.rule!.color),
+                  space: Math.max(
+                    0,
+                    Math.round(paragraph.baseline - WORD_BASELINE * paragraph.lineHeight - (part.rule!.y + part.rule!.thickness)),
+                  ),
+                },
+              }
+            : undefined,
+          widowControl: false,
+        });
+      });
+      return kind === 'footer' ? new Footer({ children: paragraphs }) : new Header({ children: paragraphs });
+    };
+
+    // A section without a footer of its own repeats the previous one's, unless it
+    // is given an empty one; the same goes for headers.
+    const footer = chrome(model.footer, 'footer') ?? (withFooter ? new Footer({ children: [spacer(1)] }) : undefined);
+    const header = chrome(model.header, 'header') ?? (withHeader ? new Header({ children: [spacer(1)] }) : undefined);
+    const lastFooterLine = model.footer?.paragraphs[model.footer.paragraphs.length - 1];
+    const footerDistance = lastFooterLine
+      ? Math.max(0, model.pageHeight - (lastFooterLine.baseline + (1 - WORD_BASELINE) * lastFooterLine.lineHeight))
+      : Math.min(36, model.margins.bottom / 2);
+    const firstHeaderLine = model.header?.paragraphs[0];
+    const headerDistance = firstHeaderLine
+      ? Math.max(0, firstHeaderLine.baseline - WORD_BASELINE * firstHeaderLine.lineHeight)
+      : Math.min(36, topMargin / 2);
+
+    const titlePage = Boolean(coverIsPicture || (model.footer && firstPage && !model.footer.pages.includes(firstPage.pageNumber)));
+
+    // docx takes the sides of the upright sheet and swaps them for landscape.
+    const landscape = model.pageWidth > model.pageHeight;
+    const sides = [twips(model.pageWidth), twips(model.pageHeight)].sort((a, b) => a - b);
+    const numbered = [model.footer, model.header].some((part) => part?.paragraphs.some(({ runs }) => runs.some((run) => run.pageField)));
+
+    return {
+      properties: {
+        titlePage,
+        page: {
+          size: {
+            width: sides[0],
+            height: sides[1],
+            orientation: landscape ? PageOrientation.LANDSCAPE : PageOrientation.PORTRAIT,
+          },
+          margin: {
+            top: twips(topMargin),
+            bottom: twips(model.margins.bottom),
+            left: twips(model.margins.left),
+            right: twips(model.margins.right),
+            footer: twips(footerDistance),
+            header: twips(headerDistance),
+          },
+          pageNumbers: index === 0 || numbered ? { start: Math.max(1, model.firstPageNumber) } : undefined,
+        },
+      },
+      footers: footer ? { default: footer, first: titlePage ? new Footer({ children: [spacer(1)] }) : undefined } : undefined,
+      headers: header ? { default: header, first: titlePage ? new Header({ children: [spacer(1)] }) : undefined } : undefined,
+      children,
+    };
   };
 
-  const footer = chrome(model.footer, 'footer');
-  const header = chrome(model.header, 'header');
-  const lastFooterLine = model.footer?.paragraphs[model.footer.paragraphs.length - 1];
-  const footerDistance = lastFooterLine
-    ? Math.max(0, model.pageHeight - (lastFooterLine.baseline + (1 - WORD_BASELINE) * lastFooterLine.lineHeight))
-    : 36;
-  const firstHeaderLine = model.header?.paragraphs[0];
-  const headerDistance = firstHeaderLine
-    ? Math.max(0, firstHeaderLine.baseline - WORD_BASELINE * firstHeaderLine.lineHeight)
-    : 36;
-
-  const titlePage = Boolean(coverIsPicture || (model.footer && firstPage && !model.footer.pages.includes(firstPage.pageNumber)));
-
-  return new Document({
-    creator: 'NusaPDF',
-    sections: [
-      {
-        properties: {
-          titlePage,
-          page: {
-            size: { width: twips(model.pageWidth), height: twips(model.pageHeight) },
-            margin: {
-              top: twips(topMargin),
-              bottom: twips(model.margins.bottom),
-              left: twips(model.margins.left),
-              right: twips(model.margins.right),
-              footer: twips(footerDistance),
-              header: twips(headerDistance),
-            },
-            pageNumbers: { start: model.firstPageNumber },
-          },
-        },
-        footers: footer ? { default: footer, first: titlePage ? new Footer({ children: [spacer(1)] }) : undefined } : undefined,
-        headers: header ? { default: header, first: titlePage ? new Header({ children: [spacer(1)] }) : undefined } : undefined,
-        children,
-      },
-    ],
-  });
+  return new Document({ creator: 'NusaPDF', sections: sections.map(sectionOf) });
 }
 
 /**

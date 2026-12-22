@@ -81,6 +81,10 @@ export interface PageContent {
    * `source` is where it is on the page, `rect` where it goes in Word.
    */
   pictures?: { rect: Rect; source: Rect }[];
+  /** Text running up, down or upside down, which cannot be typed in line with the rest. */
+  sideways?: Rect[];
+  /** The page's rotation all of this is measured in, when it was read digitally. */
+  rotation?: number;
 }
 
 type Matrix = [number, number, number, number, number, number];
@@ -118,6 +122,14 @@ export function intersect(a: Rect, b: Rect): Rect | null {
     y1: Math.min(a.y1, b.y1),
   };
   return r.x1 > r.x0 && r.y1 > r.y0 ? r : null;
+}
+
+/**
+ * Some PDFs map glyphs to control characters. XML does not allow them, and a
+ * single one makes Word, Excel and PowerPoint refuse the whole file.
+ */
+export function withoutControls(text: string): string {
+  return text.replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\uFFFE\uFFFF]/g, '');
 }
 
 /* ------------------------------------------------------------------ fonts */
@@ -179,11 +191,33 @@ interface TextPaint {
 /** Only the OPS entries this walker reacts to. */
 export type OpsTable = Record<string, number>;
 
+/** Fewer letters than this say nothing about which way a page is read. */
+const MIN_LETTERS = 20;
+
+/**
+ * The rotation in which most of the page's text stands upright. Usually the
+ * page's own, but a wide table is often printed sideways on an upright sheet.
+ */
+export async function uprightRotation(page: PDFPageProxy): Promise<number> {
+  const view = page.getViewport({ scale: 1 }).transform as Matrix;
+  const letters = [0, 0, 0, 0];
+  for (const item of (await page.getTextContent()).items) {
+    if (!('str' in item)) continue;
+    const [across, down] = multiply(view, item.transform as Matrix);
+    const quarters = Math.atan2(down, across) / (Math.PI / 2);
+    // Slanted text, a watermark as a rule, belongs to no side.
+    if (Math.abs(quarters - Math.round(quarters)) < 0.02) letters[(Math.round(quarters) + 4) % 4] += item.str.trim().length;
+  }
+  const most = letters.indexOf(Math.max(...letters));
+  return letters[most] >= MIN_LETTERS ? (page.rotate - most * 90 + 360) % 360 : page.rotate;
+}
+
 export async function readPageContent(
   page: PDFPageProxy,
   OPS: OpsTable,
+  rotation: number = page.rotate,
 ): Promise<PageContent> {
-  const viewport = page.getViewport({ scale: 1 });
+  const viewport = page.getViewport({ scale: 1, rotation });
   // Maps PDF user space onto the top-down visible page, rotation included.
   const view = viewport.transform as Matrix;
 
@@ -380,7 +414,7 @@ export async function readPageContent(
     }
   }
 
-  const runs = await readRuns(page, view, paints);
+  const { runs, sideways } = await readRuns(page, view, paints);
 
   return {
     pageNumber: page.pageNumber,
@@ -389,6 +423,8 @@ export async function readPageContent(
     runs,
     shapes,
     images,
+    sideways,
+    rotation,
   };
 }
 
@@ -425,19 +461,36 @@ function isAxisAligned(path: unknown, ctm: Matrix): boolean {
   return true;
 }
 
-async function readRuns(page: PDFPageProxy, view: Matrix, paints: TextPaint[]): Promise<TextRun[]> {
+async function readRuns(
+  page: PDFPageProxy,
+  view: Matrix,
+  paints: TextPaint[],
+): Promise<{ runs: TextRun[]; sideways: Rect[] }> {
   const content = await page.getTextContent();
   const runs: TextRun[] = [];
+  const sideways: Rect[] = [];
 
   for (const item of content.items) {
-    if (!('str' in item) || item.str === '') continue;
+    if (!('str' in item)) continue;
+    const text = withoutControls(item.str);
+    if (text === '') continue;
 
     const [a, b, c, d, e, f] = item.transform as number[];
-    // Rotated text (a vertical label on a chart) cannot be expressed as a Word
-    // run in the flow; it stays with the picture it belongs to.
-    if (Math.abs(b) > 0.01 || Math.abs(c) > 0.01) continue;
-
     const matrix = multiply(view, [a, b, c, d, e, f]);
+    // Which way the text runs on the page as it is looked at, not in the file:
+    // a landscape page is often an upright one with a note to turn it.
+    const tilted = Math.abs(matrix[1]) > 0.01 || Math.abs(matrix[2]) > 0.01;
+    const straight = !tilted || (Math.abs(matrix[0]) <= 0.01 && Math.abs(matrix[3]) <= 0.01);
+    if (tilted || (matrix[0] < 0 && matrix[3] > 0)) {
+      // Rotated text (a vertical label on a chart) cannot be expressed as a Word
+      // run in the flow, so only its place is kept. Slanted text is left out:
+      // what surrounds it is mostly other text.
+      if (!straight || text.trim() === '' || nearestPaint(paints, matrix[4], matrix[5])?.invisible) continue;
+      const along = item.width / (Math.hypot(a, b) || 1);
+      sideways.push(boxOf(matrix, 0, -0.25, along, 0.95));
+      continue;
+    }
+
     const size = Math.abs(matrix[3]) || Math.abs(d);
     if (size < 1) continue;
 
@@ -459,7 +512,7 @@ async function readRuns(page: PDFPageProxy, view: Matrix, paints: TextPaint[]): 
     const width = item.width * (Math.abs(view[0]) || 1);
 
     runs.push({
-      text: item.str,
+      text,
       x0: x,
       x1: x + width,
       baseline,
@@ -471,7 +524,7 @@ async function readRuns(page: PDFPageProxy, view: Matrix, paints: TextPaint[]): 
     });
   }
 
-  return runs;
+  return { runs, sideways };
 }
 
 /**
