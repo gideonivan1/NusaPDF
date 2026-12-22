@@ -7,7 +7,7 @@
  * converted document that looks like the original and one that is merely the
  * same words.
  *
- * The pipeline, per page:
+ * The pipeline, per page, once its formulas are put into their lines (`formulas.ts`):
  *
  *   1. Repeating header/footer content is recognised across pages and lifted
  *      out, so it becomes a real Word footer instead of text stranded at the
@@ -28,6 +28,7 @@
 
 import type { PrintedLine, RuledTable } from '@/lib/office/sheet-layout';
 import { intersect, type PageContent, type Rect, type Shape, type TextRun } from '@/lib/pdf/page-content';
+import { FORMULA, readFormulas } from './formulas';
 import type {
   Block,
   Border,
@@ -227,12 +228,27 @@ function buildLines(runs: TextRun[]): Line[] {
     .map(measure);
 }
 
+const isAfterLabel = (line: Line, run: TextRun, end: number) => run.x0 - end > 0.8 * line.size && end - line.x0 < 4 * line.size;
+
+/** Where the text after a short label starts, on lines that have it in common. */
+function labelColumns(lines: Line[]): number[] {
+  const wide = lines.flatMap((line) => splitSegments(line).slice(1, 2).map((segment) => segment.x0));
+  const narrow = lines.flatMap((line) => {
+    const visible = line.runs.filter((run) => !isBlank(run.text));
+    const next = visible.findIndex((run, index) => index > 0 && isAfterLabel(line, run, visible[index - 1].x1));
+    return next > 0 ? [visible[next].x0] : [];
+  });
+  return [...wide, ...narrow.filter((x, index) => narrow.some((other, at) => at !== index && Math.abs(other - x) <= 0.6))];
+}
+
 /**
  * Splits a line where the horizontal gap is far wider than any word space —
  * a tab in the original, or a separate column.
  */
-function splitSegments(line: Line): Segment[] {
+function splitSegments(line: Line, columns: number[] = []): Segment[] {
   const threshold = Math.max(1.8 * line.size, 14);
+  // After a longer label the gap is narrower, but its column gives it away.
+  const isColumn = (run: TextRun, end: number) => isAfterLabel(line, run, end) && columns.some((x) => Math.abs(x - run.x0) <= 0.6);
   const segments: TextRun[][] = [];
   let current: TextRun[] = [];
   let lastEnd: number | null = null;
@@ -242,7 +258,7 @@ function splitSegments(line: Line): Segment[] {
       current.push(run);
       continue;
     }
-    if (lastEnd !== null && run.x0 - lastEnd > threshold) {
+    if (lastEnd !== null && (run.x0 - lastEnd > threshold || (segments.length === 0 && isColumn(run, lastEnd)))) {
       segments.push(current);
       current = [];
     }
@@ -269,6 +285,7 @@ function splitSegments(line: Line): Segment[] {
    ========================================================================== */
 
 function toStyled(run: TextRun, text: string, underline: boolean): StyledRun {
+  const standsForFormula = run.formula && text.includes(FORMULA);
   return {
     text,
     font: run.font,
@@ -276,6 +293,10 @@ function toStyled(run: TextRun, text: string, underline: boolean): StyledRun {
     color: run.color,
     underline: underline || undefined,
     highlight: run.uncertain || undefined,
+    script: isBlank(text) ? undefined : run.script,
+    picture: standsForFormula
+      ? { figure: { kind: 'figure', page: 0, rect: run.formula!, scale: 4, format: 'png' }, below: run.formula!.y1 - run.baseline }
+      : undefined,
   };
 }
 
@@ -286,6 +307,9 @@ function sameStyle(a: StyledRun, b: StyledRun): boolean {
     a.font.italic === b.font.italic &&
     a.size === b.size &&
     a.color === b.color &&
+    a.script === b.script &&
+    !a.picture &&
+    !b.picture &&
     Boolean(a.underline) === Boolean(b.underline) &&
     Boolean(a.highlight) === Boolean(b.highlight)
   );
@@ -294,9 +318,11 @@ function sameStyle(a: StyledRun, b: StyledRun): boolean {
 function pushRun(target: StyledRun[], run: StyledRun): void {
   if (run.text === '') return;
   const last = target[target.length - 1];
+  // A space takes its style from what it was copied from, but not these.
+  if (isBlank(run.text) && (run.script || run.picture)) run = { ...run, script: undefined, picture: undefined };
   // Whitespace carries no visible style, so it joins its neighbour rather
   // than fragmenting the paragraph into a run per space.
-  if (last && (sameStyle(last, run) || (isBlank(run.text) && !run.underline))) {
+  if (last && (sameStyle(last, run) || (isBlank(run.text) && !run.underline && !last.script && !last.picture))) {
     last.text += run.text;
   } else {
     target.push({ ...run });
@@ -824,15 +850,19 @@ interface WorkingParagraph {
 /** An entry of a table of contents, which ends its paragraph wherever it ends. */
 const isContentsEntry = (line: Line) => TOC_LEADER.test(line.runs.map((run) => run.text).join(''));
 
+/** True where the text goes on below the marker itself, after a line that is full. */
+const returnsToMarker = (line: Line, next: Line, container: Container) =>
+  Math.abs(next.x0 - line.x0) <= 2.5 && line.x1 >= container.right - 3;
+
 /**
- * True for a list item whose text goes on below, under its own first word. The
- * gap after its marker can be as wide as one between columns.
+ * True for a list item whose text goes on below, under its own first word or
+ * its marker. The gap after its marker can be as wide as one between columns.
  */
-function isHangingItem(segments: Segment[], textX: number | undefined, line: Line, next: Line | undefined): boolean {
+function isHangingItem(segments: Segment[], textX: number | undefined, line: Line, next: Line | undefined, container: Container): boolean {
   if (segments.length !== 2 || textX === undefined || !next) return false;
   return (
     Math.abs(segments[1].x0 - textX) < 0.5 &&
-    Math.abs(next.x0 - textX) <= 2.5 &&
+    (Math.abs(next.x0 - textX) <= 2.5 || returnsToMarker(line, next, container)) &&
     Math.abs(next.size - line.size) <= 0.75 &&
     splitSegments(next).length === 1 &&
     !markerOf(next)
@@ -902,11 +932,13 @@ function buildParagraphs(
   underlined: Set<TextRun>,
 ): ParagraphBlock[] {
   const working: WorkingParagraph[] = [];
+  const columns = labelColumns(lines);
+  const hasFormula = (line: Line) => line.runs.some((run) => run.script || run.formula);
 
   for (const [index, line] of lines.entries()) {
-    const segments = splitSegments(line);
+    const segments = splitSegments(line, columns);
     const marker = markerOf(line);
-    const tabbed = segments.length > 1 && !isHangingItem(segments, marker?.textX, line, lines[index + 1]);
+    const tabbed = segments.length > 1 && !isHangingItem(segments, marker?.textX, line, lines[index + 1], container);
     const current = working[working.length - 1];
 
     const continues = (() => {
@@ -919,7 +951,10 @@ function buildParagraphs(
         current.lines.length >= 2
           ? current.lines[current.lines.length - 1].baseline - current.lines[current.lines.length - 2].baseline
           : pitchFor(context, line.size);
-      const usual = current.lines.length === 1 && (context.running.get(Math.round(line.size * 2)) ?? []).some((pitch) => Math.abs(gap - pitch) <= 0.4);
+      const usual = current.lines.length === 1 && (context.running.get(Math.round(line.size * 2)) ?? []).some(
+        // Word makes a line higher where a formula needs the room.
+        (pitch) => gap - pitch >= -0.4 && gap - pitch <= (hasFormula(line) || hasFormula(previous) ? 0.5 * line.size : 0.4),
+      );
       if (gap < line.size * 0.6 || (gap > expected * 1.18 + 0.5 && !usual)) return false;
       if (isContentsEntry(previous) || isContentsEntry(line)) return false;
 
@@ -927,7 +962,8 @@ function buildParagraphs(
 
       // Continuation lines share one left edge (the text edge after a marker).
       const bodyX = current.lines.length >= 2 ? current.lines[1].x0 : current.textX;
-      if (bodyX !== null && Math.abs(line.x0 - bodyX) > 2.5) return false;
+      const returns = current.lines.length === 1 && returnsToMarker(previous, line, container);
+      if (bodyX !== null && Math.abs(line.x0 - bodyX) > 2.5 && !returns) return false;
       if (current.lines.length === 1 && current.textX === null && line.x0 > previous.x0 + 40) return false;
 
       return !lastWordFits(previous, line, container);
@@ -964,6 +1000,16 @@ function buildParagraphs(
     const tightest = Math.min(...gaps);
     if (tightest < paragraph.lineHeight) paragraph.lineHeight = tightest;
   });
+
+  // Word cuts off what stands higher than the line, of which a fifth is below
+  // the baseline.
+  for (const paragraph of paragraphs) {
+    for (const { picture } of paragraph.runs) {
+      if (!picture) continue;
+      const above = height(picture.figure.rect) - picture.below;
+      paragraph.lineHeight = Math.max(paragraph.lineHeight, (above - 0.5) / 0.8);
+    }
+  }
 
   return paragraphs;
 }
@@ -1073,6 +1119,11 @@ function finishParagraph(
     if (paragraph.textX !== null) {
       indentLeft = paragraph.textX - container.left;
       firstLine = -(paragraph.textX - first.x0);
+      if (lines.length > 1 && Math.abs(lines[1].x0 - paragraph.textX) > 2.5) {
+        tabs.push({ position: indentLeft, alignment: 'left' });
+        indentLeft = first.x0 - container.left;
+        firstLine = 0;
+      }
     } else {
       const bodyX = lines.length >= 2 ? lines[1].x0 : first.x0;
       indentLeft = bodyX - container.left;
@@ -1155,6 +1206,7 @@ function finishParagraph(
     kind: 'paragraph',
     page,
     goesOn,
+    below: Math.max(0, ...last.runs.map((run) => (run.formula ? run.formula.y1 - run.baseline : 0))) || undefined,
     runs,
     align,
     indentLeft,
@@ -1644,7 +1696,7 @@ function joinDrawings<Member extends { rect: Rect; image: boolean }>(groups: Mem
 /** A diagram with the words beside its lines, which are only partly within it. */
 function withLabels(rect: Rect, runs: TextRun[], page: Rect): Rect {
   const labels = buildLines(runs)
-    .flatMap(splitSegments)
+    .flatMap((line) => splitSegments(line))
     .map((line): Rect => ({ x0: line.x0, x1: line.x1, y0: line.top, y1: line.bottom }));
   let grown = rect;
   for (let round = 0; round < 5; round++) {
@@ -2107,8 +2159,9 @@ export function analyzeSections(pages: PageContent[]): DocumentModel[] {
   return sections.map(({ model }) => model);
 }
 
-export function analyzeDocument(pages: PageContent[], order = pages.map((page) => page.pageNumber)): DocumentModel {
-  if (pages.length === 0) throw new Error('Tidak ada halaman untuk dianalisis');
+export function analyzeDocument(contents: PageContent[], order = contents.map((page) => page.pageNumber)): DocumentModel {
+  if (contents.length === 0) throw new Error('Tidak ada halaman untuk dianalisis');
+  const pages = contents.map(readFormulas);
 
   const chrome = detectChrome(pages, order);
   const margins = computeMargins(pages, chrome);

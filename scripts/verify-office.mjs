@@ -1197,6 +1197,115 @@ console.log('\nPDF -> Word — tepi kanan paragraf');
   check('daftar isi berspasi ganda tidak disatukan', contents.paragraphs.length, 4);
 }
 
+/* ================================================== PDF -> Word: formulas */
+console.log('\nPDF -> Word — rumus');
+{
+  const { createCanvas } = await import('@napi-rs/canvas');
+  const docx = await import('docx');
+  const { unzipSync, strFromU8 } = await import('fflate');
+  const pdfjs = await import('pdfjs-dist/legacy/build/pdf.mjs');
+  const { StandardFonts, rgb } = await import('pdf-lib');
+  const { convertPdfToDocx } = await import('../lib/office/pdf-to-docx/index.ts');
+
+  const convert = async (draw) => {
+    const pdf = await PDFDocument.create();
+    const font = await pdf.embedFont(StandardFonts.TimesRoman);
+    const symbol = await pdf.embedFont(StandardFonts.Symbol);
+    const page = pdf.addPage([595, 842]);
+    /** Writes and returns where it ends. */
+    const text = (words, x, y, size = 12, face = font, color = rgb(0, 0, 0)) => {
+      page.drawText(words, { x, y: 842 - y, size, font: face, color });
+      return x + face.widthOfTextAtSize(words, size);
+    };
+    const bar = (x0, x1, y, thick = 0.8) => page.drawRectangle({ x: x0, y: 842 - y - thick / 2, width: x1 - x0, height: thick });
+    draw({ text, bar, symbol, page });
+    const loaded = await pdfjs.getDocument({ data: await pdf.save(), verbosity: 0 }).promise;
+    const canvas = {
+      create: (width, height) => createCanvas(width, height),
+      encode: async (image, format) => new Uint8Array(await image.encode(format)),
+    };
+    const { document } = await convertPdfToDocx(loaded, [1], { pdfjsOps: pdfjs.OPS, docx, canvas });
+    const xml = strFromU8(unzipSync(new Uint8Array(await docx.Packer.toBuffer(document)))['word/document.xml']);
+    return (xml.match(/<w:p>.*?<\/w:p>/g) ?? [])
+      .map((p) => ({
+        xml: p,
+        text: [...p.matchAll(/<w:r>.*?<\/w:r>/g)]
+          .map(([run]) => {
+            const words = [...run.matchAll(/<w:t[ >][^<]*|<w:tab\/>/g)].map(([tag]) => (tag === '<w:tab/>' ? '\t' : tag.replace(/^[^>]*>/, ''))).join('');
+            if (run.includes('<w:drawing>')) return '[gambar]';
+            const script = /<w:vertAlign w:val="(sub|super)script"/.exec(run)?.[1];
+            return script ? `${script === 'sub' ? '_' : '^'}{${words}}` : words;
+          })
+          .join(''),
+      }))
+      .filter((p) => p.text);
+  };
+  const texts = (paragraphs) => paragraphs.map((p) => p.text);
+
+  const scripts = await convert(({ text }) => {
+    let x = text('Volume V', 72, 100);
+    x = text('t-1', x, 102.4, 8);
+    x = text(' dihitung dalam m', x, 100);
+    x = text('3', x, 95.5, 8);
+    text(' per bulan.', x, 100);
+  });
+  check('indeks bawah dan atas tetap di barisnya', texts(scripts), ['Volume V_{t-1} dihitung dalam m^{3} per bulan.']);
+
+  const fraction = await convert(({ text, bar }) => {
+    text('Biaya dihitung sebagai berikut.', 72, 100);
+    const x = text('m = ', 280, 150);
+    text('Q', x + 1, 143, 8.5);
+    text('2', x + 2, 156, 8.5);
+    bar(x, x + 8, 146.8);
+    text('(2.6)', 495, 150);
+    text('Dari persamaan itu diperoleh hasil.', 72, 200);
+  });
+  check('pecahan jadi satu gambar di barisnya, nomornya tetap teks', texts(fraction), ['Biaya dihitung sebagai berikut.', 'm = [gambar]\t(2.6)', 'Dari persamaan itu diperoleh hasil.']);
+  const line = fraction[1].xml;
+  checkThat('gambar rumus diturunkan ke garis dasar teks', /<w:position w:val="-\d+(\.\d+)?(pt)?"/.test(line), line.slice(0, 900));
+  checkThat('ada ruang di bawah rumus agar tidak terpotong', Number(/w:after="(\d+)"/.exec(line)?.[1]) > 0, line.slice(0, 400));
+
+  const sum = await convert(({ text, symbol }) => {
+    let x = text('Keadaan ', 72, 100);
+    x = text('\u2211', x, 100, 12, symbol);
+    text('M', x, 95, 8);
+    x = text('i=1', x, 103, 8);
+    text(' menjadi titik berhenti.', x + 3, 100);
+  });
+  check('jumlah dengan batas atas dan bawah jadi gambar di dalam kalimat', texts(sum), ['Keadaan [gambar] menjadi titik berhenti.']);
+
+  const legend = await convert(({ text }) => {
+    for (const [index, [name, sub, meaning]] of [['O', 'pT', 'Biaya total'], ['f', '', 'Frekuensi'], ['N', 't', 'Banyak data']].entries()) {
+      const y = 100 + index * 24;
+      const x = text(name, 72, y);
+      if (sub) text(sub, x, y + 2.4, 8);
+      text(`: ${meaning}`, 102, y);
+    }
+  });
+  check('keterangan lambang sejajar di satu kolom', texts(legend), ['O_{pT}\t: Biaya total', 'f\t: Frekuensi', 'N_{t}\t: Banyak data']);
+
+  // Everything a fraction has but the formula around it.
+  const grid = await convert(({ text, bar, page }) => {
+    for (const y of [100, 125, 150]) bar(72, 272, y, 0.5);
+    for (const x of [72, 172, 272]) page.drawRectangle({ x: x - 0.25, y: 842 - 150, width: 0.5, height: 50 });
+    text('Semen', 80, 117);
+    text('50', 180, 117);
+    text('Pasir', 80, 142);
+    text('15', 180, 142);
+    const end = text('Catatan penting', 72, 200);
+    bar(72, end, 201.5, 0.6);
+    text('Baris di bawahnya.', 72, 214);
+  });
+  checkThat('garis tabel dan garis bawah tidak dianggap pecahan', !texts(grid).some((words) => words.includes('[gambar]')) && texts(grid).length === 6, JSON.stringify(texts(grid)));
+
+  const filler = await convert(({ text }) => {
+    let x = text(':', 72, 100);
+    x = text('.', x, 100, 12, undefined, rgb(1, 1, 1));
+    text('Jumlah periode simpan', x, 100);
+  });
+  checkThat('titik pengganjal putih tetap putih', /<w:color w:val="FFFFFF"\/>.*?<w:t[^>]*>\.</.test(filler[0].xml) && filler[0].text === ':.Jumlah periode simpan', filler[0].xml);
+}
+
 /* ==================================================== control characters */
 {
   const { withoutControls } = await import('../lib/pdf/page-content.ts');

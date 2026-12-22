@@ -46,6 +46,10 @@ export interface TextRun {
   color: string;
   /** Read by OCR, and possibly wrong. */
   uncertain?: boolean;
+  /** Written as an index of the text before it. */
+  script?: 'sub' | 'super';
+  /** Where on the page the formula is that this stands for. */
+  formula?: Rect;
 }
 
 export interface Shape {
@@ -499,8 +503,9 @@ async function readRuns(
 
     const [x, baseline] = apply(view, e, f);
     const style = content.styles[item.fontName];
-    const ascent = style?.ascent ?? 0.8;
-    const descent = Math.abs(style?.descent ?? -0.2);
+    // Not a number for a Symbol font that is not embedded.
+    const ascent = Number.isFinite(style?.ascent) ? style.ascent : 0.8;
+    const descent = Number.isFinite(style?.descent) ? Math.abs(style.descent) : 0.2;
 
     let fontName: string | undefined;
     try {
@@ -553,15 +558,27 @@ function splitByColor(
   const inside = paints
     .filter((paint) => paint.letters && !paint.invisible && Math.abs(paint.y - baseline) <= 1.5 && paint.x >= x0 - 1 && paint.x < x1)
     .sort((a, b) => a.x - b.x);
+  // A piece can start before this text does, or go on after it.
+  const earlier = paints
+    .filter((paint) => paint.letters && !paint.invisible && Math.abs(paint.y - baseline) <= 1.5 && paint.x < x0 - 1)
+    .reduce<TextPaint | null>((nearest, paint) => (nearest && nearest.x >= paint.x ? nearest : paint), null);
+  const letters = withoutSpaces(text);
+  const own = inside.map((paint) => paint.letters).join('');
+  const from = [...letters].findIndex((_, index) => own.startsWith(letters.slice(index)) || letters.slice(index) === own);
+  if (inside.length === 0 || from < 0) return null;
+  if (from > 0) {
+    if (!earlier?.letters.includes(letters.slice(0, from))) return null;
+    inside.unshift({ ...earlier, x: x0, letters: letters.slice(0, from) });
+  }
   if (inside.every((paint) => paint.color === inside[0].color)) return null;
-  if (inside.map((paint) => paint.letters).join('') !== withoutSpaces(text)) return null;
 
   const parts: { text: string; x0: number; x1: number; color: string }[] = [];
   let at = 0;
   for (const paint of inside) {
     const start = at;
-    for (let left = paint.letters.length; left > 0; at++) if (text[at].trim() !== '') left--;
+    for (let left = paint.letters.length; left > 0 && at < text.length; at++) if (text[at].trim() !== '') left--;
     while (at < text.length && text[at].trim() === '') at++;
+    if (start === at) break;
     const last = parts.at(-1);
     if (last?.color === paint.color) {
       last.text += text.slice(start, at);

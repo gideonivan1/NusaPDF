@@ -55,6 +55,11 @@ interface Flow {
   cursor: number;
   /** Page the cursor is on. */
   page: number;
+  /**
+   * Space after the last paragraph. Word does not add it to the space before the
+   * next one: the larger of the two counts.
+   */
+  after?: number;
 }
 
 type Child = Docx.Paragraph | Docx.Table;
@@ -77,6 +82,7 @@ export function buildDocx(
     PageNumber,
     PageOrientation,
     Paragraph,
+    RunProperties,
     ShadingType,
     Tab,
     Table,
@@ -96,7 +102,24 @@ export function buildDocx(
 
   /* ------------------------------------------------------------ runs */
 
-  const textRun = (run: StyledRun & { pageField?: boolean }) => {
+  /** A formula in the line, lowered so that its baseline meets that of the text. */
+  const formulaRun = ({ figure, below }: NonNullable<StyledRun['picture']>) => {
+    const image = images.get(figure);
+    if (!image) return [];
+    const { x0, y0, x1, y1 } = figure.rect;
+    const run = new ImageRun({
+      type: image.type,
+      data: image.data,
+      transformation: { width: pixels(x1 - x0), height: pixels(y1 - y0) },
+    });
+    // The library gives a picture's run no properties, though Word knows them.
+    const lowered = new RunProperties({ position: `${-Math.round(below * 2) / 2}pt` });
+    (run as unknown as { root: unknown[] }).root.unshift(lowered);
+    return [run];
+  };
+
+  const textRun = (run: StyledRun & { pageField?: boolean }): (Docx.TextRun | Docx.ImageRun)[] => {
+    if (run.picture) return formulaRun(run.picture);
     const base = {
       font: run.font.family,
       size: Math.max(2, Math.round(run.size * 2)),
@@ -105,6 +128,8 @@ export function buildDocx(
       color: run.color && run.color !== '#000000' ? hex(run.color) : undefined,
       underline: run.underline ? {} : undefined,
       highlight: run.highlight ? ('yellow' as const) : undefined,
+      subScript: run.script === 'sub' || undefined,
+      superScript: run.script === 'super' || undefined,
     };
 
     if (run.pageField) return [new TextRun({ ...base, children: [PageNumber.CURRENT] })];
@@ -152,6 +177,9 @@ export function buildDocx(
 
   /* ------------------------------------------------------ paragraphs */
 
+  /** What a formula in the last line needs below it, or Word cuts it off there. */
+  const roomBelow = ({ below = 0, lineHeight }: ParagraphBlock) => Math.max(0, below - (1 - WORD_BASELINE) * lineHeight + 0.3);
+
   const paragraphOf = (block: ParagraphBlock, before: number, pageBreak: boolean, stretch = false): Docx.Paragraph => {
     if (block.rule) {
       return new Paragraph({
@@ -188,7 +216,7 @@ export function buildDocx(
       },
       spacing: {
         before: twips(Math.max(0, before)),
-        after: 0,
+        after: block.below ? twips(roomBelow(block)) : 0,
         line: twips(block.lineHeight),
         lineRule: LineRuleType.EXACT,
       },
@@ -360,13 +388,15 @@ export function buildDocx(
         flow.cursor = options.topMargin ?? 0;
         flow.page = block.page;
       }
+      const after = startsPage ? 0 : (flow.after ?? 0);
+      flow.after = 0;
 
       // Its paragraph only anchors the picture; the text carries on from where
       // it was.
       if (block.kind === 'figure' && block.floating) {
         const anchor = figureOf(block, container, 0, startsPage);
         if (anchor) out.push(anchor);
-        flow.cursor += ANCHOR;
+        flow.cursor += ANCHOR + after;
         return;
       }
 
@@ -375,14 +405,14 @@ export function buildDocx(
       let pageBreak = startsPage;
       // Word cannot move a block up over the one before it, so what overlaps
       // comes out this much lower. The next empty space makes up for it.
-      const late = Math.max(0, -gap);
+      const late = Math.max(0, after - gap);
 
       // Word drops "space before" on the first paragraph after a page break,
       // and a table cannot carry one at all — so either case gets a spacer
       // paragraph of exactly the needed height.
-      const needsSpacer = block.kind === 'table' ? gap > 0.3 || startsPage || lastIsTable(out) : startsPage && gap > 0.5;
+      const needsSpacer = block.kind === 'table' ? gap - after > 0.3 || startsPage || lastIsTable(out) : startsPage && gap > 0.5;
       if (needsSpacer) {
-        out.push(spacer(Math.max(0.5, gap), pageBreak));
+        out.push(spacer(Math.max(0.5, gap - after), pageBreak));
         flow.cursor += Math.max(0.5, gap);
         gap = 0;
         pageBreak = false;
@@ -394,6 +424,7 @@ export function buildDocx(
         flow.cursor = block.rule
           ? top + 1 + block.rule.thickness
           : block.lastBaseline + (1 - WORD_BASELINE) * block.lineHeight;
+        flow.after = block.below ? roomBelow(block) : 0;
         flow.page = block.endPage;
       } else if (block.kind === 'figure') {
         const paragraph = figureOf(block, container, gap, pageBreak);

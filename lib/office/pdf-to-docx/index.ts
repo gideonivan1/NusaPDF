@@ -104,6 +104,7 @@ function collectFigures(blocks: Block[]): FigureBlock[] {
   const out: FigureBlock[] = [];
   for (const block of blocks) {
     if (block.kind === 'figure') out.push(block);
+    else if (block.kind === 'paragraph') out.push(...block.runs.flatMap(({ picture }) => (picture ? [picture.figure] : [])));
     else if (block.kind === 'table') {
       for (const row of block.rows) for (const cell of row.cells) out.push(...collectFigures(cell.blocks));
     }

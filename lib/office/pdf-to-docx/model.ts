@@ -19,6 +19,9 @@ export interface StyledRun {
   underline?: boolean;
   /** Marked for the reader to check. */
   highlight?: boolean;
+  script?: 'sub' | 'super';
+  /** A formula, drawn in place of the text, and how far it reaches below the baseline. */
+  picture?: { figure: FigureBlock; below: number };
 }
 
 export interface TabStop {
@@ -48,6 +51,8 @@ export interface ParagraphBlock {
   lineCount: number;
   /** Dominant font size, used for spacing decisions. */
   size: number;
+  /** How far a formula in its last line reaches below the baseline. */
+  below?: number;
   /** Its last line reaches the right edge, so the text goes on on the next page. */
   goesOn?: boolean;
   /** A horizontal rule rendered as this paragraph's bottom border. */
