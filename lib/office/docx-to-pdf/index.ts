@@ -12,6 +12,7 @@ import { PDFDocument } from 'pdf-lib';
 import { readDocx, type Block, type DocxDocument, type Shape } from './document';
 import { FontSet, type Face, type FontLoader } from './fonts';
 import { faceKey, Typesetter } from './layout';
+import { mathFonts } from './math';
 import { renderPages, type ImageConverter, type ImageResampler } from './render';
 import type { RunProps } from './styles';
 
@@ -42,7 +43,7 @@ function collectRunProps(doc: DocxDocument): RunProps[] {
       if (block.label) out.push(block.label.props);
       for (const inline of block.inlines) {
         if (inline.kind === 'anchor') shapes(inline.anchor.shapes);
-        else if (inline.kind !== 'image') out.push(inline.props);
+        else if (inline.kind === 'math') out.push(...mathFonts(inline.nodes));
         else out.push(inline.props);
       }
     }
@@ -85,6 +86,7 @@ export async function convertDocxToPdf(buffer: ArrayBuffer, options: DocxToPdfOp
   const typesetter = new Typesetter({
     doc,
     face: (props) => faces.get(faceKey(props, doc)) ?? fallback,
+    symbols: () => fonts.symbols(),
   });
   typesetter.run();
   const pages = typesetter.finishPages();

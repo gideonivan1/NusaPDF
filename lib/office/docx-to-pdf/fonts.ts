@@ -22,7 +22,7 @@
  *   Gill Sans MT     → Carlito, at Gill Sans widths
  */
 
-import type { PDFDocument, PDFFont } from 'pdf-lib';
+import { StandardFonts, type PDFDocument, type PDFFont } from 'pdf-lib';
 import { GILL_SANS, type WidthTable } from './metrics';
 
 export type FontLoader = (file: string) => Promise<Uint8Array>;
@@ -153,6 +153,7 @@ export function mapSymbols(text: string, fontName: string | undefined): string {
 interface FontkitGlyph {
   advanceWidth: number;
   id: number;
+  bbox?: { minX: number; minY: number; maxX: number; maxY: number };
 }
 
 interface FontkitFont {
@@ -232,6 +233,13 @@ export class Face {
     return this.font.hasGlyphForCodePoint(code);
   }
 
+  /** The box a character's ink fills around its origin, per em. */
+  extent(code: number): { left: number; right: number; top: number; bottom: number } {
+    const box = this.font.glyphForCodePoint(code).bbox ?? { minX: 0, minY: -0.21 * this.font.unitsPerEm, maxX: 0.7 * this.font.unitsPerEm, maxY: 0.7 * this.font.unitsPerEm };
+    const unit = this.font.unitsPerEm;
+    return { left: box.minX / unit, right: box.maxX / unit, top: box.maxY / unit, bottom: box.minY / unit };
+  }
+
   /** Kerning between two characters, per em (negative: closer). */
   kern(left: string, right: string): number {
     const pair = left + right;
@@ -294,6 +302,8 @@ export class FontSet {
   /** One download and one embedding per file, however many faces share it. */
   private readonly files = new Map<string, Promise<{ data: Uint8Array; font: FontkitFont; pdf: PDFFont }>>();
 
+  private symbolFace?: Face;
+
   private readonly pdf: PDFDocument;
   private readonly load: FontLoader;
   private readonly fontkit: Fontkit;
@@ -302,6 +312,29 @@ export class FontSet {
     this.pdf = pdf;
     this.load = load;
     this.fontkit = fontkit;
+  }
+
+  /**
+   * The Symbol font every PDF reader brings along: the mathematical signs
+   * the bundled fonts lack (∈, ∀, ⇒, …). Nothing is downloaded or embedded.
+   */
+  symbols(): Face {
+    if (!this.symbolFace) {
+      const pdf = this.pdf.embedStandardFont(StandardFonts.Symbol);
+      const known = new Set(pdf.getCharacterSet());
+      this.symbolFace = new Face(StandardFonts.Symbol, pdf, {
+        unitsPerEm: 1000,
+        ascent: 1010,
+        descent: -293,
+        lineGap: 0,
+        underlinePosition: -100,
+        underlineThickness: 50,
+        hasGlyphForCodePoint: (code) => known.has(code),
+        glyphForCodePoint: (code) => ({ id: code, advanceWidth: known.has(code) ? pdf.widthOfTextAtSize(String.fromCodePoint(code), 1000) : 0 }),
+        layout: () => ({ positions: [], glyphs: [] }),
+      });
+    }
+    return this.symbolFace;
   }
 
   get(name: string | undefined, bold: boolean, italic: boolean): Promise<Face> {

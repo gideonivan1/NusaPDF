@@ -12,6 +12,7 @@
 import type { LineCapStyle } from 'pdf-lib';
 import type { Anchor, Block, Cell, DocxDocument, Inline, Paragraph, Section, Shape, ShapeBox, Table } from './document';
 import { Face, fileFor, mapSymbols, symbolMetrics, widthTable } from './fonts';
+import { setMath, type MathAlign, type MathPiece } from './math';
 import { formatNumber, type BorderLine, type CellMargins, type ParaProps, type RunProps, type TabStop } from './styles';
 
 /* ==========================================================================
@@ -133,12 +134,23 @@ interface ImageItem {
   glue: boolean;
 }
 
+/** A piece of an equation; the line may break between pieces. */
+interface MathItem extends MathPiece {
+  t: 'math';
+  size: number;
+  glue: boolean;
+  /** The line may break after it. */
+  open: boolean;
+  /** An equation on lines of its own: how it is aligned, its widest line, and its number. */
+  display?: { align: MathAlign; first: boolean; widest: number; tag?: MathPiece };
+}
+
 interface AnchorItem {
   t: 'anchor';
   anchor: Anchor;
 }
 
-type Item = TextItem | TabItem | BreakItem | ImageItem | AnchorItem;
+type Item = TextItem | TabItem | BreakItem | ImageItem | MathItem | AnchorItem;
 
 interface Placed {
   item: Item;
@@ -146,6 +158,8 @@ interface Placed {
   width: number;
   /** Tab leader to draw across this span. */
   leader?: { from: number; to: number; char: string };
+  /** Where an equation's number goes, from the equation's start. */
+  tag?: number;
 }
 
 interface Line {
@@ -161,6 +175,8 @@ interface Line {
   pageBreak: boolean;
   endsWithBreak: boolean;
   last: boolean;
+  /** Already aligned: an equation keeps its own alignment, not the paragraph's. */
+  settled: boolean;
   /**
    * Line-spacing space below the text. Word lets it hang past the bottom
    * margin: a line fits a page when its text does.
@@ -171,6 +187,8 @@ interface Line {
 export interface LayoutContext {
   doc: DocxDocument;
   face: (props: RunProps) => Face;
+  /** Mathematical signs the text fonts lack. */
+  symbols?: () => Face;
   pageNumber?: number;
   totalPages?: number;
   pageFormat?: string;
@@ -196,6 +214,9 @@ export function faceKey(props: RunProps, doc: DocxDocument): string {
    ========================================================================== */
 
 const SIZE_DEFAULT = 11;
+
+/** One line of Cambria Math, per point of its size. */
+const MATH_LINE = 2401 / 2048;
 
 function sizeOf(props: RunProps): number {
   return props.size ?? SIZE_DEFAULT;
@@ -228,7 +249,7 @@ function itemsOf(paragraph: Paragraph, context: LayoutContext): Item[] {
           !isSpace &&
           index === 0 &&
           previous !== undefined &&
-          ((previous.t === 'text' && !previous.space && !/[-‐–—]$/.test(previous.text)) || previous.t === 'image');
+          ((previous.t === 'text' && !previous.space && !/[-‐–—]$/.test(previous.text)) || previous.t === 'image' || previous.t === 'math');
         items.push({
           t: 'text',
           text: piece,
@@ -287,6 +308,28 @@ function itemsOf(paragraph: Paragraph, context: LayoutContext): Item[] {
         });
         break;
       }
+      case 'math': {
+        const size = sizeOf(inline.props);
+        const face = context.face(inline.props);
+        const lineBreak = (): BreakItem => ({ t: 'break', type: 'line', face, size });
+        const lines = setMath(inline.nodes, inline.display, size, context);
+        const widest = Math.max(0, ...lines.map(({ pieces }) => pieces.reduce((sum, piece) => sum + piece.width, 0)));
+        lines.forEach(({ pieces, tag }, row) => {
+          if (row > 0) items.push(lineBreak());
+          pieces.forEach((piece, index) => {
+            const previous = items[items.length - 1];
+            items.push({
+              t: 'math',
+              ...piece,
+              size,
+              glue: index === 0 && previous !== undefined && ((previous.t === 'text' && !previous.space) || previous.t === 'math'),
+              open: index < pieces.length - 1,
+              display: inline.display ? { align: inline.align, first: index === 0, widest, tag: index === 0 ? tag : undefined } : undefined,
+            });
+          });
+        });
+        break;
+      }
       case 'anchor':
         items.push({ t: 'anchor', anchor: inline.anchor });
         break;
@@ -330,6 +373,9 @@ interface Attempt {
  */
 const EMPTY_LINE_MIN_GAP = 10;
 
+/** How far the later lines of a long equation are set in: Word's default. */
+const MATH_WRAP_INDENT = 72;
+
 /**
  * Breaks a paragraph into lines one at a time. Most lines use the column's
  * full width; beside a floating object a line is tried in a narrower range,
@@ -351,6 +397,8 @@ class LineBreaker {
   private emitted = 0;
   /** How far a right- or centre-aligned list number sits left of the indent. */
   private readonly labelShift: number = 0;
+  /** Where the current equation's first line starts. */
+  private mathStart = 0;
 
   constructor(paragraph: Paragraph, items: Item[], width: number, context: LayoutContext) {
     const props = paragraph.props;
@@ -419,7 +467,7 @@ class LineBreaker {
     for (let j = from; j < this.items.length; j++) {
       const item = this.items[j];
       if (item.t === 'tab' || item.t === 'break') break;
-      if (item.t === 'text' || item.t === 'image') total += item.width;
+      if (item.t === 'text' || item.t === 'image' || item.t === 'math') total += item.width;
     }
     return total;
   }
@@ -431,13 +479,17 @@ class LineBreaker {
   attempt(range?: Range): Attempt | null {
     const { items, indLeft, firstLine, squeezes } = this;
     const strict = range !== undefined;
-    const indentStart = this.emitted === 0 ? indLeft + firstLine : indLeft;
+    const head = items[this.i];
+    // An equation with a line to itself takes no first-line indent.
+    const equation = head?.t === 'math' ? head.display : undefined;
+    const indentStart = this.emitted === 0 && !equation ? indLeft + firstLine : indLeft;
     const start = range ? Math.max(indentStart, range.from) : indentStart;
     const limit = range ? Math.min(this.fullLimit, range.to) : this.fullLimit;
     // An empty line needs a gap of some width, and its indent inside it.
     if (strict && this.emptyRest() && (limit - range.from < EMPTY_LINE_MIN_GAP || limit < start - 0.01)) return null;
 
-    let x = this.emitted === 0 ? start - this.labelShift : start;
+    const carriesOn = equation !== undefined && !equation.first;
+    let x = this.emitted === 0 ? start - this.labelShift : carriesOn ? Math.max(start, this.mathStart + MATH_WRAP_INDENT) : start;
     const placed: Placed[] = [];
     let lastBreak = -1;
     /** Space width after the last tab that justification may squeeze. */
@@ -513,13 +565,15 @@ class LineBreaker {
       // a word needing 22.9% of all ten spaces on the line.
       const give = squeezes ? squeezable : 0;
 
-      if (x + itemWidth > limit + give + 0.01 && hasContent) {
-        if (item.t === 'text' && item.glue && lastBreak < 0) {
+      const ink = item.t === 'math' ? itemWidth - item.trail : itemWidth;
+      if (x + ink > limit + give + 0.01 && hasContent) {
+        const glued = (item.t === 'text' || item.t === 'math') && item.glue;
+        if (glued && lastBreak < 0) {
           // A word longer than the line: Word breaks it where it must.
           if (strict) return null;
           break;
         }
-        if (item.t === 'text' && item.glue && lastBreak >= 0) {
+        if (glued && lastBreak >= 0) {
           // Carry the whole word, including the parts already placed.
           const keep = placed.slice(0, lastBreak + 1);
           const dropped = placed.length - keep.length;
@@ -554,18 +608,33 @@ class LineBreaker {
       placed.push({ item, x, width: itemWidth });
       x += itemWidth;
       hasContent = true;
-      if (item.t === 'text' && /[-‐–—]$/.test(item.text)) lastBreak = placed.length - 1;
+      if ((item.t === 'text' && /[-‐–—]$/.test(item.text)) || (item.t === 'math' && item.open)) lastBreak = placed.length - 1;
     }
 
     // Beside an object, a list label does not go on a line of its own: the
     // label and the first word it introduces go together or not at all.
     if (strict && !this.emptyRest()) {
-      const real = placed.some(({ item }) => (item.t === 'text' && !item.space && !item.label) || item.t === 'image');
+      const real = placed.some(({ item }) => (item.t === 'text' && !item.space && !item.label) || item.t === 'image' || item.t === 'math');
       if (!real && !endsWithBreak) return null;
     }
 
     const line = this.finish(placed, start, limit, pageBreak, endsWithBreak);
     return { line, next: j, rest };
+  }
+
+  /** Moves an equation on a line of its own to where its alignment puts it. */
+  private alignMath(placed: Placed[], end: number, limit: number): boolean {
+    const lead = placed.find(({ item }) => item.t === 'math');
+    if (lead?.item.t !== 'math' || !lead.item.display) return false;
+    const { align, first, widest, tag } = lead.item.display;
+    const slack = Math.max(0, limit - end);
+    // The lines of a group start together; the widest is the one centred.
+    const grouped = first ? Math.min(slack / 2, Math.max(0, limit - lead.x - widest) / 2) : 0;
+    const shift = align === 'right' ? slack : align === 'left' ? 0 : align === 'centerGroup' ? grouped : slack / 2;
+    for (const entry of placed) entry.x += shift;
+    if (first) this.mathStart = lead.x;
+    if (tag) lead.tag = Math.max(end + shift - lead.x, limit - tag.width - lead.x);
+    return true;
   }
 
   private finish(placed: Placed[], start: number, limit: number, pageBreak: boolean, endsWithBreak: boolean): Line {
@@ -592,6 +661,12 @@ class LineBreaker {
       } else if (item.t === 'image') {
         end = Math.max(end, entry.x + entry.width);
         picture = Math.max(picture, item.height);
+      } else if (item.t === 'math') {
+        end = Math.max(end, entry.x + entry.width - item.trail);
+        ascent = Math.max(ascent, item.ascent);
+        descent = Math.max(descent, item.descent);
+        base = Math.max(base, MATH_LINE * item.size);
+        visible = true;
       } else if (item.t === 'tab') {
         // A tab never sizes its line. Measured: a 36pt tab among 11pt text,
         // at the start, middle, or end, left the line 13.44pt like the rest.
@@ -617,6 +692,8 @@ class LineBreaker {
         descent = 0;
       } else ascent = Math.max(ascent, picture);
     }
+
+    const settled = this.alignMath(placed, end, limit);
 
     const natural = ascent + descent;
     let height = natural;
@@ -653,6 +730,7 @@ class LineBreaker {
       pageBreak,
       endsWithBreak,
       last: false,
+      settled,
       hang: rule === 'auto' ? Math.max(0, height - natural) : 0,
     };
   }
@@ -1261,7 +1339,8 @@ export class Typesetter {
       return index;
     })();
 
-    if (align === 'center') shift = Math.max(0, slack) / 2;
+    if (line.settled) shift = 0;
+    else if (align === 'center') shift = Math.max(0, slack) / 2;
     else if (align === 'right') shift = Math.max(0, slack);
     else if (align === 'both' || align === 'distribute') {
       const stretch = align === 'distribute' || !line.last || (line.endsWithBreak && !line.pageBreak);
@@ -1322,6 +1401,11 @@ export class Typesetter {
         }
       } else if (item.t === 'image') {
         ops.push({ layer: 1, order: 0, op: { kind: 'image', x, y: baseline - item.height, w: item.width, h: item.height, image: item.image, crop: item.crop } });
+      } else if (item.t === 'math') {
+        const drawn: DrawOp[] = [];
+        item.draw(x, baseline, drawn);
+        if (entry.tag !== undefined) item.display?.tag?.draw(x + entry.tag, baseline, drawn);
+        for (const op of drawn) ops.push({ layer: 1, order: 0, op });
       } else if (item.t === 'anchor') {
         anchors.push({ anchor: item.anchor, paraTop, lineTop: top, columnLeft: left });
       }

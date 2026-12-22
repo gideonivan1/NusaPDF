@@ -30,7 +30,8 @@ import {
   type TableProps,
   type Theme,
 } from './styles';
-import { attr, child, children, emu, localName, num, parseXml, path, toggle, val } from './xml';
+import { readMath, type MathAlign, type MathNode } from './math';
+import { attr, child, children, descendants, emu, localName, num, parseXml, path, toggle, val } from './xml';
 
 /* ==========================================================================
    Model
@@ -50,6 +51,14 @@ export type Inline =
   | { kind: 'break'; type: 'line' | 'page' | 'column'; props: RunProps }
   | { kind: 'field'; field: 'PAGE' | 'NUMPAGES'; props: RunProps }
   | { kind: 'image'; width: number; height: number; image: string; crop?: Crop; props: RunProps }
+  | {
+      kind: 'math';
+      nodes: MathNode[];
+      align: MathAlign;
+      /** Alone on its line: set large, and by its own alignment. */
+      display: boolean;
+      props: RunProps;
+    }
   | { kind: 'anchor'; anchor: Anchor };
 
 export interface ListLabel {
@@ -421,6 +430,7 @@ class Parser {
 
     const inlines: Inline[] = [];
     this.runsOf(node, context, baseRun, inlines);
+    displayMath(inlines);
 
     let label: ListLabel | undefined;
     if (level && numId) {
@@ -458,6 +468,10 @@ class Parser {
         case 'sdt':
           this.runsOf(child(node, 'sdtContent') ?? node, context, base, out);
           break;
+        case 'oMath':
+        case 'oMathPara':
+          this.math(node, base, out);
+          break;
         case 'fldSimple': {
           const instruction = (attr(node, 'instr') ?? '').trim().split(/\s+/)[0]?.toUpperCase();
           if (instruction === 'PAGE' || instruction === 'NUMPAGES') {
@@ -477,6 +491,24 @@ class Parser {
           break;
       }
     }
+  }
+
+  private math(node: Element, base: RunProps, out: Inline[]): void {
+    if (this.hiddenByField()) return;
+    const resolve = (rPr: Element | undefined): RunProps => {
+      const direct = parseRunProps(rPr);
+      return mergeRun(base, this.styles.characterStyle(direct?.styleId), direct);
+    };
+    const nodes = readMath(node, resolve);
+    if (nodes.length === 0) return;
+    const align = val(path(node, 'oMathParaPr', 'jc'));
+    out.push({
+      kind: 'math',
+      nodes,
+      align: align === 'left' || align === 'right' || align === 'center' ? align : 'centerGroup',
+      display: false,
+      props: resolve(descendants(node, 'rPr').find((rPr) => child(rPr, 'sz'))),
+    });
   }
 
   private hiddenByField(): boolean {
@@ -1015,6 +1047,25 @@ function joinHiddenMarks(blocks: Block[]): Block[] {
     out.push(block);
   }
   return out;
+}
+
+/**
+ * An equation with a line to itself is set large and centred; one with
+ * anything beside it, even a space, is set small in the text. Measured: Word
+ * goes by that alone, whether or not the equation is marked as a paragraph
+ * of its own (`m:oMathPara`).
+ */
+function displayMath(inlines: Inline[]): void {
+  let line: Inline[] = [];
+  const settle = () => {
+    if (line.length > 0 && line.every((inline) => inline.kind === 'math')) for (const inline of line) if (inline.kind === 'math') inline.display = true;
+    line = [];
+  };
+  for (const inline of inlines) {
+    if (inline.kind === 'break') settle();
+    else if (inline.kind !== 'anchor') line.push(inline);
+  }
+  settle();
 }
 
 function rgbToHsl(r: number, g: number, b: number): [number, number, number] {

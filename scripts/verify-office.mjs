@@ -890,6 +890,86 @@ console.log('\nWord -> PDF — tata letak ala Word');
   checkThat('baris tabel yang tinggi terpecah ke halaman berikutnya', firstRowPage === 0 && lastRowPage > 0, `Baris 1 di hal. ${firstRowPage + 1}, Baris 90 di hal. ${lastRowPage + 1}`);
 }
 
+/* ================================================== Word -> PDF: equations */
+console.log('\nWord -> PDF — persamaan');
+{
+  const { zipSync, strToU8 } = await import('fflate');
+  const pdfjs = await import('pdfjs-dist/legacy/build/pdf.mjs');
+  const { convertDocxToPdf } = await import('../lib/office/docx-to-pdf/index.ts');
+
+  const spaces = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math"';
+  const times = '<w:rPr><w:rFonts w:ascii="Times New Roman" w:hAnsi="Times New Roman"/><w:sz w:val="24"/></w:rPr>';
+  const math = '<w:rPr><w:rFonts w:ascii="Cambria Math" w:hAnsi="Cambria Math"/><w:i/><w:sz w:val="24"/></w:rPr>';
+  const words = (text) => `<w:r>${times}<w:t xml:space="preserve">${text}</w:t></w:r>`;
+  const r = (text) => `<m:r>${math}<m:t xml:space="preserve">${text}</m:t></m:r>`;
+  const part = (name, content) => `<m:${name}>${content.startsWith('<') || !content ? content : r(content)}</m:${name}>`;
+  const sub = (base, low) => `<m:sSub>${part('e', base)}${part('sub', low)}</m:sSub>`;
+  const sup = (base, high) => `<m:sSup>${part('e', base)}${part('sup', high)}</m:sSup>`;
+  const over = (top, bottom) => `<m:f>${part('num', top)}${part('den', bottom)}</m:f>`;
+  const sum = `<m:nary><m:naryPr><m:chr m:val="∑"/><m:limLoc m:val="undOvr"/></m:naryPr>${part('sub', 'i=1')}${part('sup', 'M')}${part('e', 'K')}</m:nary>`;
+  const eq = (content) => `<m:oMath>${content.startsWith('<') ? content : r(content)}</m:oMath>`;
+  const p = (content, align = 'left') => `<w:p><w:pPr><w:spacing w:before="0" w:after="0" w:line="240" w:lineRule="auto"/><w:jc w:val="${align}"/></w:pPr>${content}</w:p>`;
+
+  /** Converts paragraphs and returns what stands where, y downwards. */
+  const typeset = async (...paragraphs) => {
+    const docx = zipSync({
+      '[Content_Types].xml': strToU8('<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"/>'),
+      'word/document.xml': strToU8(`<w:document ${spaces}><w:body>${paragraphs.join('')}<w:sectPr><w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440" w:header="708" w:footer="708"/></w:sectPr></w:body></w:document>`),
+    });
+    const bytes = await convertDocxToPdf(docx.buffer.slice(docx.byteOffset, docx.byteOffset + docx.byteLength), {
+      loadFont: async (file) => new Uint8Array(readFileSync(new URL(`../public/fonts/${file}`, import.meta.url))),
+    });
+    const page = await (await pdfjs.getDocument({ data: bytes, verbosity: 0 }).promise).getPage(1);
+    const items = (await page.getTextContent()).items
+      .filter((item) => item.str?.trim())
+      .map((item) => ({ text: item.str.trim(), x: item.transform[4], y: 842 - item.transform[5], size: item.height, right: item.transform[4] + item.width }));
+    const { fnArray } = await page.getOperatorList();
+    return { items, all: items.map((item) => item.text).join(' '), at: (text) => items.find((item) => item.text === text), shapes: fnArray.filter((fn) => fn === pdfjs.OPS.constructPath).length };
+  };
+  const near = (value, target, slack = 0.3) => value !== undefined && Math.abs(value - target) <= slack;
+  const LEFT = 72;
+  const RIGHT = 595.3 - 72;
+
+  // Positions below are Word's own, read from its PDF export.
+  const scripts = await typeset(p(words('Nilai ') + eq(sub('D', 't') + r('=') + sup('x', '2')) + words(' unit')));
+  const [d, t, x, two] = ['D', 't', 'x', '2'].map(scripts.at);
+  checkThat('persamaan di dalam kalimat ikut tertulis', d && t && x && two && scripts.all.includes('='), scripts.all);
+  checkThat('indeks lebih kecil dan turun 2,4 pt, pangkat naik 4,4 pt', near(t?.y - d?.y, 2.4) && near(d?.y - two?.y, 4.4) && near(t?.size, 8.5) && near(two?.size, 8.5), JSON.stringify(scripts.items));
+  checkThat('teks sesudahnya melanjutkan baris yang sama', near(scripts.at('unit')?.y, d?.y) && scripts.at('unit')?.x > two?.right, JSON.stringify(scripts.items));
+
+  const fractions = await typeset(p(words('Rata-rata ') + eq(over('1', 'N')) + words(' saja')), p(words('Sesudah')), p(eq(over('1', 'N'))), p(words('Akhir')));
+  const [one, oneLarge] = fractions.items.filter((item) => item.text === '1');
+  const [n, nLarge] = fractions.items.filter((item) => item.text === 'N');
+  const host = fractions.at('saja');
+  checkThat('pecahan di dalam baris: pembilang di atas, penyebut di bawah, bergaris', near(host?.y - one?.y, 7.1) && near(n?.y - host?.y, 6) && fractions.shapes === 2, JSON.stringify(fractions.items));
+  checkThat('pecahan yang sendirian di barisnya disetel besar dan di tengah', near(oneLarge?.size, 12) && near(nLarge?.y - oneLarge?.y, 17.2) && near((nLarge?.x + nLarge?.right) / 2, (LEFT + RIGHT) / 2, 1), JSON.stringify(fractions.items));
+  checkThat('baris melebar seperlunya untuk pecahan', near(fractions.at('Akhir')?.y - fractions.at('Sesudah')?.y, 40.7, 1), JSON.stringify(fractions.items));
+
+  const sums = await typeset(p(words('Total ') + eq(sum) + words(' sama')), p(eq(sum)));
+  const [signSmall, signLarge] = sums.items.filter((item) => item.text.startsWith('∑'));
+  const [mSmall, mLarge] = sums.items.filter((item) => item.text === 'M');
+  checkThat('batas jumlah: di samping bila di dalam baris, di atas dan bawah bila sendirian', mSmall?.x >= signSmall?.right - 0.5 && mLarge?.x < signLarge?.right && mLarge?.right > signLarge?.x && signLarge?.size > 1.5 * signSmall?.size, JSON.stringify(sums.items));
+
+  const cases = await typeset(
+    p(eq(`${sub('R', 't')}${r('=')}<m:d><m:dPr><m:begChr m:val="{"/><m:endChr m:val=""/></m:dPr><m:e><m:m><m:mr>${part('e', 'P-Q')}</m:mr><m:mr>${part('e', '0')}</m:mr></m:m></m:e></m:d>`) + words(' (2.10)')),
+  );
+  checkThat('kurung kurawal satu sisi memuat kedua baris kasus', near(cases.at('0')?.y - cases.at('P')?.y, 14.1) && cases.shapes === 1 && !cases.all.includes(') ('), JSON.stringify(cases.items));
+  checkThat('tanda hubung di persamaan menjadi tanda kurang', cases.all.includes('−'), cases.all);
+
+  const numbered = await typeset(p(`<m:oMathPara>${eq(`<m:eqArr><m:eqArrPr><m:maxDist m:val="1"/></m:eqArrPr>${part('e', 'E=F#(7)')}</m:eqArr>`)}</m:oMathPara>`));
+  checkThat('nomor persamaan di tepi kanan, persamaannya tetap di tengah', near(Math.max(...numbered.items.map((item) => item.right)), RIGHT, 1) && near((numbered.at('E')?.x + numbered.at('F')?.right) / 2, (LEFT + RIGHT) / 2, 1) && !numbered.all.includes('#'), JSON.stringify(numbered.items));
+
+  const long = await typeset(p(words('Jumlah seluruhnya adalah ') + eq(Array.from({ length: 40 }, (_, index) => `a${index}`).join('+')) + words(' selesai')));
+  checkThat('persamaan panjang dipotong di antara operasinya, tidak keluar halaman', new Set(long.items.map((item) => Math.round(item.y))).size >= 3 && long.items.every((item) => item.right <= RIGHT + 0.5) && long.all.includes('39'), JSON.stringify(long.items.slice(-4)));
+
+  const signs = await typeset(p(words('Syarat ') + eq('a∈B') + words(' dan ') + eq(`<m:rad><m:radPr><m:degHide m:val="1"/></m:radPr><m:deg/>${part('e', 'z')}</m:rad>`)));
+  checkThat('tanda yang tidak ada di huruf biasa tetap tergambar', signs.all.includes('∈') && !signs.all.includes('?'), signs.all);
+  checkThat('akar digambar mengelilingi isinya', signs.at('z') && signs.shapes === 1, JSON.stringify(signs.items));
+
+  const kept = await typeset(p(words('Isi ') + eq(`<m:belumDikenal><m:e>${r('W')}</m:e></m:belumDikenal><w:del>${r('Z')}</w:del>`) + words(' utuh')));
+  checkThat('bentuk yang belum dikenal tetap tampil isinya, yang dihapus tidak', kept.at('W') && !kept.all.includes('Z'), kept.all);
+}
+
 /* =================================================== PDF -> Word: rotated */
 console.log('\nPDF -> Word — halaman terputar dan ukuran kertas campuran');
 {
