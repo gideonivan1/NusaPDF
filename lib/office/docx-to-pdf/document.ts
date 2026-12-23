@@ -329,7 +329,7 @@ class Parser {
       else sections.push(this.section(undefined, current, context));
     }
     for (const section of sections) section.blocks = joinHiddenMarks(section.blocks);
-    spaceBoxes(sections.flatMap((section) => section.blocks));
+    this.story(spaceBoxes(sections.flatMap((section) => section.blocks)));
     // A header or footer a section does not name is the previous section's,
     // each kind (default, first, even) on its own.
     for (let index = 1; index < sections.length; index++) {
@@ -392,7 +392,7 @@ class Parser {
         const partContext: Context = { rels: readRels(this.files, part) };
         const saved = this.fields;
         this.fields = [];
-        target[type] = this.blocks(parseXml(xml).documentElement, partContext);
+        target[type] = this.story(this.blocks(parseXml(xml).documentElement, partContext));
         this.fields = saved;
       }
     }
@@ -423,6 +423,34 @@ class Parser {
     };
     visit(container);
     return spaceBoxes(joinHiddenMarks(out));
+  }
+
+  /**
+   * Contextual spacing: a paragraph drops the space towards a neighbour of the
+   * same style. Neighbours are the paragraphs next to it in the text, from cell
+   * to cell and in and out of tables, where each row ends in a mark of its own
+   * in the default style. Measured in Word.
+   */
+  private story(blocks: Block[]): Block[] {
+    const text: { styleId?: string; props?: ParaProps }[] = [];
+    const visit = (list: Block[]) => {
+      for (const block of list) {
+        if (block.kind === 'paragraph') text.push({ styleId: block.props.styleId, props: block.props });
+        else {
+          for (const row of block.rows) {
+            for (const cell of row.cells) visit(cell.blocks);
+            text.push({ styleId: this.styles.defaultParagraphStyle });
+          }
+        }
+      }
+    };
+    visit(blocks);
+    text.forEach(({ styleId, props }, index) => {
+      if (!props?.contextual) return;
+      if (index > 0 && text[index - 1].styleId === styleId) Object.assign(props, { before: 0, beforeAuto: false });
+      if (index < text.length - 1 && text[index + 1].styleId === styleId) Object.assign(props, { after: 0, afterAuto: false });
+    });
+    return blocks;
   }
 
   /* ------------------------------------------------------ paragraphs */
@@ -672,8 +700,10 @@ class Parser {
     const direct = parseTableProps(child(node, 'tblPr'));
     const style = this.styles.tableStyle(direct?.styleId);
     const props = mergeTable(style.table, direct);
-    // Word's built-in fallback when no style sets cell margins.
-    props.cellMargins = { left: 5.4, right: 5.4, top: 0, bottom: 0, ...props.cellMargins };
+    // Word's built-in cell margins come with its default table style. Measured:
+    // in a document that has none, text touches the cell's edge.
+    const side = this.styles.defaultTableStyle ? 5.4 : 0;
+    props.cellMargins = { left: side, right: side, top: 0, bottom: 0, ...props.cellMargins };
 
     const grid = children(child(node, 'tblGrid'), 'gridCol').map((col) => (num(attr(col, 'w')) ?? 0) / 20);
     const cellContext: Context = {
@@ -1053,7 +1083,7 @@ class Parser {
       const inset = (name: string, fallback: number) => emu(num(attr(bodyPr, name))) ?? fallback;
       const anchorValue = attr(bodyPr, 'anchor');
       box.text = {
-        blocks: this.blocks(textBox, { rels: context.rels }),
+        blocks: this.story(this.blocks(textBox, { rels: context.rels })),
         insets: { left: inset('lIns', 7.2), top: inset('tIns', 3.6), right: inset('rIns', 7.2), bottom: inset('bIns', 3.6) },
         anchor: anchorValue === 'ctr' ? 'center' : anchorValue === 'b' ? 'bottom' : 'top',
       };

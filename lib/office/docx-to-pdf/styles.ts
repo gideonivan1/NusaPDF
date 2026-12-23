@@ -381,12 +381,13 @@ export function parseCellMargins(element: Element | undefined): CellMargins | un
     if (value === undefined || (type && type !== 'dxa')) return undefined;
     return value / 20;
   };
-  return {
-    top: read('top', 'top'),
-    bottom: read('bottom', 'bottom'),
-    left: read('left', 'start'),
-    right: read('right', 'end'),
-  };
+  // Sides left out keep what the table or its style says.
+  const margins: CellMargins = {};
+  for (const [side, alias] of [['top', 'top'], ['bottom', 'bottom'], ['left', 'start'], ['right', 'end']] as const) {
+    const value = read(side, alias);
+    if (value !== undefined) margins[side] = value;
+  }
+  return margins;
 }
 
 export function parseTableProps(tblPr: Element | undefined): TableProps | undefined {
@@ -777,14 +778,19 @@ export interface Settings {
   defaultTabStop: number;
   /** Even pages have headers and footers of their own. */
   evenAndOdd: boolean;
+  /** The Word version whose layout the document keeps: 15 is Word 2013 and later. */
+  compatibility: number;
 }
 
 export function parseSettings(xml: string | null): Settings {
-  const settings: Settings = { defaultTabStop: 36, evenAndOdd: false };
+  const settings: Settings = { defaultTabStop: 36, evenAndOdd: false, compatibility: 12 };
   if (!xml) return settings;
   const root = parseXml(xml).documentElement;
   const tab = num(val(child(root, 'defaultTabStop')));
   if (tab) settings.defaultTabStop = tab / 20;
+  for (const node of children(child(root, 'compat') ?? root, 'compatSetting')) {
+    if (attr(node, 'name') === 'compatibilityMode') settings.compatibility = num(val(node)) ?? settings.compatibility;
+  }
   settings.evenAndOdd = toggle(child(root, 'evenAndOddHeaders')) ?? false;
   return settings;
 }

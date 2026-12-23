@@ -1022,8 +1022,8 @@ export class Typesetter {
   private flowing: { section: Section; index: number } | null = null;
   /** Heights of headers and footers, by the width they are set to. */
   private readonly chromeHeights = new Map<Block[], Map<number, number>>();
-  /** Style of the previous paragraph in the flow, for contextual spacing. */
-  private previous: { styleId?: string; after: number; contextual: boolean } | null = null;
+  /** The previous paragraph in the flow, for the space between it and the next. */
+  private previous: { after: number } | null = null;
   private pendingPageBreak = false;
 
   private readonly context: LayoutContext;
@@ -1142,21 +1142,11 @@ export class Typesetter {
   private spaceBefore(paragraph: Paragraph): number {
     const props = paragraph.props;
     const before = props.beforeAuto ? 14 : (props.before ?? 0);
-    if (this.previous && this.previous.styleId === props.styleId && props.contextual) return 0;
     return Math.max(0, before - (this.previous?.after ?? 0));
   }
 
-  private spaceAfter(paragraph: Paragraph, next: Block | undefined): number {
-    const props = paragraph.props;
-    const after = props.afterAuto ? 14 : (props.after ?? 0);
-    if (
-      props.contextual &&
-      next?.kind === 'paragraph' &&
-      next.props.styleId === props.styleId
-    ) {
-      return 0;
-    }
-    return after;
+  private spaceAfter({ props }: Paragraph): number {
+    return props.afterAuto ? 14 : (props.after ?? 0);
   }
 
   private flowParagraph(paragraph: Paragraph, siblings: Block[], index: number, left: number, width: number) {
@@ -1171,7 +1161,7 @@ export class Typesetter {
     let before = this.spaceBefore(paragraph);
     // Word drops the space above a paragraph that starts a page.
     if (this.atPageTop()) before = 0;
-    const after = this.spaceAfter(paragraph, next);
+    const after = this.spaceAfter(paragraph);
 
     /* ---------------------------------------------- keep with next */
     if (props.keepNext && !this.atPageTop()) {
@@ -1259,7 +1249,7 @@ export class Typesetter {
 
     this.drawParagraphDecoration(paragraph, left, width, firstLineTop, this.y);
     this.y += after;
-    this.previous = { styleId: props.styleId, after, contextual: Boolean(props.contextual) };
+    this.previous = { after };
   }
 
   /**
@@ -1349,7 +1339,7 @@ export class Typesetter {
 
     this.drawParagraphDecoration(paragraph, left, width, firstTop, this.y);
     this.y += after;
-    this.previous = { styleId: props.styleId, after, contextual: Boolean(props.contextual) };
+    this.previous = { after };
   }
 
   private firstLineHeight(block: Block | undefined, width: number): number {
@@ -1561,7 +1551,6 @@ export class Typesetter {
     let y = 0;
     /** The lowest wrapped object: the cell reaches at least this far. */
     let reach = 0;
-    let previous: Paragraph | null = null;
     let previousAfter = 0;
 
     /** Records which line the ops drawn since the last call belong to. */
@@ -1577,7 +1566,7 @@ export class Typesetter {
       reach = Math.max(reach, at.y + request.anchor.height + request.anchor.distance.bottom);
     };
 
-    blocks.forEach((block, index) => {
+    blocks.forEach((block) => {
       if (block.kind === 'table') {
         const result = this.tableFrame(block, 0, width, context);
         for (const layered of result.ops) ops.push({ ...layered, op: translate(layered.op, 0, y) });
@@ -1585,18 +1574,14 @@ export class Typesetter {
         for (const request of result.anchors) anchors.push(shiftRequest(request, 0, y));
         y += result.height;
         marks.push({ at: y, fit: y });
-        previous = null;
         previousAfter = 0;
         return;
       }
 
-      const next = blocks[index + 1];
       const props = block.props;
       let before = props.beforeAuto ? 14 : (props.before ?? 0);
-      if (previous && props.contextual && (previous as Paragraph).props.styleId === props.styleId) before = 0;
       before = Math.max(0, before - previousAfter);
       let after = props.afterAuto ? 14 : (props.after ?? 0);
-      if (props.contextual && next?.kind === 'paragraph' && next.props.styleId === props.styleId) after = 0;
 
       y += before;
       const top = y;
@@ -1660,7 +1645,6 @@ export class Typesetter {
       this.decorate(block, 0, width, top, y, ops);
       tag(top, false);
       y += after;
-      previous = block;
       previousAfter = after;
     });
 
@@ -1671,9 +1655,22 @@ export class Typesetter {
 
   private tableGeometry(table: Table, left: number, width: number) {
     const total = table.grid.reduce((sum, value) => sum + value, 0);
-    let x0 = left + (table.props.indent ?? 0);
-    if (table.props.align === 'center') x0 = left + (width - total) / 2;
-    else if (table.props.align === 'right') x0 = left + width - total;
+    const { indent, align, borders, cellSpacing = 0, cellMargins = {} } = table.props;
+    // The cells of a spaced table stand clear of its own border, half of which is outside.
+    const rim = cellSpacing > 0 ? (borders?.left?.width ?? 0) / 2 : 0;
+    let x0 = left + (indent ?? 0) + rim;
+    if (align === 'center') x0 = left + (width - total) / 2 + rim;
+    else if (align === 'right') x0 = left + width - total + rim;
+    if (this.doc.settings.compatibility < 15) {
+      // Before Word 2013 the text of the first cell, not the table's edge, stood at the margin.
+      const first = table.rows[0]?.cells[0];
+      const margin = first?.margins?.left ?? cellMargins.left ?? 0;
+      if (align === 'right') x0 += margin;
+      else if (align !== 'center' && indent !== undefined) {
+        x0 -= margin;
+        if (first && cellSpacing > 0) x0 -= rim + 2 * cellSpacing + (this.edge(table, first, 'left', true)?.width ?? 0);
+      }
+    }
     const float = table.props.float;
     if (float) {
       // A floating table sits relative to the margin (or text column): by
@@ -1685,6 +1682,24 @@ export class Typesetter {
     const edges = [x0];
     for (const column of table.grid) edges.push(edges[edges.length - 1] + column);
     return edges;
+  }
+
+  /**
+   * With cell spacing, the box a cell draws within its columns, and the borders
+   * of that box, which take room from its text. Cells keep the spacing clear on
+   * every side, and twice of it from the table's edge; there they show the
+   * table's outer border as their own. Measured in Word.
+   */
+  private spacedCell(table: Table, box: { cell: Cell; column: number; span: number; x0: number; x1: number }, columns: number) {
+    const spacing = table.props.cellSpacing ?? 0;
+    const first = box.column === 0;
+    const last = box.column + box.span >= columns;
+    return {
+      x0: box.x0 + (first ? 2 : 1) * spacing,
+      x1: box.x1 - (last ? 2 : 1) * spacing,
+      left: this.edge(table, box.cell, 'left', first),
+      right: this.edge(table, box.cell, 'right', last),
+    };
   }
 
   /** Resolved border for one edge of one cell. */
@@ -1729,7 +1744,12 @@ export class Typesetter {
           continue;
         }
         const cellMargins = { ...margins, ...cell.margins };
-        const inner = Math.max(1, x1 - x0 - 2 * spacing - (cellMargins.left ?? 5.4) - (cellMargins.right ?? 5.4));
+        let room = x1 - x0;
+        if (spacing > 0) {
+          const own = this.spacedCell(table, { cell, column, span, x0, x1 }, edges.length - 1);
+          room = own.x1 - own.x0 - (own.left?.width ?? 0) - (own.right?.width ?? 0);
+        }
+        const inner = Math.max(1, room - (cellMargins.left ?? 0) - (cellMargins.right ?? 0));
         const box: CellBox = {
           cell,
           column,
@@ -1765,8 +1785,8 @@ export class Typesetter {
         // With cell spacing every cell is its own bordered box, set apart
         // from its neighbours. Measured: 0.75pt spacing and 0.25pt borders
         // made each row 1.75pt taller than without spacing.
-        above = spacing + Math.max(0, ...boxes.map((box) => this.edge(table, box.cell, 'top', false)?.width ?? 0));
-        below = spacing + Math.max(0, ...boxes.map((box) => this.edge(table, box.cell, 'bottom', false)?.width ?? 0));
+        above = spacing + Math.max(0, ...boxes.map((box) => this.edge(table, box.cell, 'top', rowIndex === 0)?.width ?? 0));
+        below = spacing + Math.max(0, ...boxes.map((box) => this.edge(table, box.cell, 'bottom', isLastRow)?.width ?? 0));
         // The table's own border sits the spacing away from the outer cells.
         const outer = table.props.borders ?? {};
         if (rowIndex === 0) above += spacing + (outer.top?.width ?? 0);
@@ -1809,7 +1829,7 @@ export class Typesetter {
     const row = rows[rowIndex];
     const first = (source ?? rowIndex) === 0;
     if (table.props.cellSpacing) {
-      this.drawSpacedRow(table, layout, rowIndex, top, ops, anchors, first || isFirstOnPage, isLast);
+      this.drawSpacedRow(table, layout, rowIndex, top, ops, anchors, first || isFirstOnPage, isLast, source);
       return;
     }
     for (const box of row.boxes) {
@@ -1823,7 +1843,7 @@ export class Typesetter {
       const contentTop = top + row.above + (cellMargins.top ?? 0);
       const free = spannedHeight - row.above - lastSpanned.below - (cellMargins.top ?? 0) - (cellMargins.bottom ?? 0) - box.frame.height;
       const dy = box.cell.vAlign === 'center' ? Math.max(0, free / 2) : box.cell.vAlign === 'bottom' ? Math.max(0, free) : 0;
-      const dx = box.x0 + (cellMargins.left ?? 5.4);
+      const dx = box.x0 + (cellMargins.left ?? 0);
       for (const layered of box.frame.ops) ops.push({ ...layered, op: translate(layered.op, dx, contentTop + dy) });
       for (const request of box.frame.anchors) anchors.push(shiftRequest(request, dx, contentTop + dy));
 
@@ -1864,26 +1884,25 @@ export class Typesetter {
     anchors: AnchorRequest[],
     opensPage: boolean,
     isLast: boolean,
+    source = rowIndex,
   ) {
     const { rows, edges, margins } = layout;
     const row = rows[rowIndex];
-    const spacing = table.props.cellSpacing ?? 0;
     const line = (border: BorderLine | null | undefined, x1: number, y1: number, x2: number, y2: number) => {
       if (!border) return;
       ops.push({ layer: 1, order: 1, op: { kind: 'line', x1, y1, x2, y2, color: border.color, width: border.width } });
     };
-    const half = (border: BorderLine | null) => (border?.width ?? 0) / 2;
+    const half = (border: BorderLine | null | undefined) => (border?.width ?? 0) / 2;
 
     for (const box of row.boxes) {
       const spannedHeight = rows.slice(rowIndex, rowIndex + box.rowSpan).reduce((sum, r) => sum + r.height, 0);
       const cellMargins = { ...margins, ...box.cell.margins };
-      const x0 = box.x0 + spacing;
-      const x1 = box.x1 - spacing;
+      const { x0, x1, left, right } = this.spacedCell(table, box, edges.length - 1);
       const sides = {
-        top: this.edge(table, box.cell, 'top', false),
-        bottom: this.edge(table, box.cell, 'bottom', false),
-        left: this.edge(table, box.cell, 'left', false),
-        right: this.edge(table, box.cell, 'right', false),
+        top: this.edge(table, box.cell, 'top', source === 0),
+        bottom: this.edge(table, box.cell, 'bottom', source + box.rowSpan >= table.rows.length),
+        left,
+        right,
       };
       const lastSpanned = rows[Math.min(rows.length - 1, rowIndex + box.rowSpan - 1)];
       const y0 = top + row.above - (sides.top?.width ?? 0);
@@ -1895,7 +1914,7 @@ export class Typesetter {
       const contentTop = top + row.above + (cellMargins.top ?? 0);
       const free = spannedHeight - row.above - lastSpanned.below - (cellMargins.top ?? 0) - (cellMargins.bottom ?? 0) - box.frame.height;
       const dy = box.cell.vAlign === 'center' ? Math.max(0, free / 2) : box.cell.vAlign === 'bottom' ? Math.max(0, free) : 0;
-      const dx = x0 + (cellMargins.left ?? 5.4);
+      const dx = x0 + (left?.width ?? 0) + (cellMargins.left ?? 0);
       for (const layered of box.frame.ops) ops.push({ ...layered, op: translate(layered.op, dx, contentTop + dy) });
       for (const request of box.frame.anchors) anchors.push(shiftRequest(request, dx, contentTop + dy));
 
@@ -1911,8 +1930,8 @@ export class Typesetter {
     const bottom = top + row.height;
     line(borders.left, left, top, left, bottom);
     line(borders.right, right, top, right, bottom);
-    if (opensPage) line(borders.top, left, top, right, top);
-    if (isLast) line(borders.bottom, left, bottom, right, bottom);
+    if (opensPage) line(borders.top, left, top + half(borders.top), right, top + half(borders.top));
+    if (isLast) line(borders.bottom, left, bottom - half(borders.bottom), right, bottom - half(borders.bottom));
   }
 
   private tableFrame(table: Table, left: number, width: number, context: LayoutContext): FrameResult {

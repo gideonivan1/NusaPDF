@@ -1196,6 +1196,93 @@ console.log('\nWord -> PDF — daftar pustaka dan teks dari halaman web');
   check('dokumen tanpa webSettings.xml tetap terbaca, teksnya di tepi kiri', starts(await typeset(stray)), ['a@0', 'b@600']);
 }
 
+/* ============================================== Word -> PDF: tables and Aptos */
+console.log('\nWord -> PDF — tabel dan huruf Aptos');
+{
+  const { zipSync, strToU8 } = await import('fflate');
+  const pdfjs = await import('pdfjs-dist/legacy/build/pdf.mjs');
+  const { convertDocxToPdf } = await import('../lib/office/docx-to-pdf/index.ts');
+
+  const W = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"';
+  const REL = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
+  const MIME = 'application/vnd.openxmlformats-officedocument.wordprocessingml';
+  const PACK = 'http://schemas.openxmlformats.org/package/2006';
+  const p = (text, properties = '', run = '') => `<w:p><w:pPr>${properties}</w:pPr><w:r><w:rPr>${run}</w:rPr><w:t xml:space="preserve">${text}</w:t></w:r></w:p>`;
+  const borders = (size, sides) => `<w:tblBorders>${sides.split(' ').map((side) => `<w:${side} w:val="single" w:sz="${size}" w:space="0" w:color="auto"/>`).join('')}</w:tblBorders>`;
+  const ALL = 'top left bottom right insideH insideV';
+  /** Rows of cells given as paragraphs. `widths` are the cells' own where cell spacing sets them apart from the grid. */
+  const table = (rows, grid, properties, { spacing = 0, widths = grid, jc = '' } = {}) =>
+    `<w:tbl><w:tblPr><w:tblW w:w="${grid.reduce((sum, width) => sum + width, 0)}" w:type="dxa"/>${jc && `<w:jc w:val="${jc}"/>`}${spacing ? `<w:tblCellSpacing w:w="${spacing}" w:type="dxa"/>` : ''}${properties}<w:tblLayout w:type="fixed"/></w:tblPr><w:tblGrid>${grid.map((width) => `<w:gridCol w:w="${width}"/>`).join('')}</w:tblGrid>${rows
+      .map((cells) => `<w:tr>${cells.map((cell, index) => `<w:tc><w:tcPr><w:tcW w:w="${widths[index]}" w:type="dxa"/></w:tcPr>${cell}</w:tc>`).join('')}</w:tr>`)
+      .join('')}</w:tbl>`;
+  const TABLE_NORMAL =
+    '<w:style w:type="table" w:default="1" w:styleId="TableNormal"><w:name w:val="Normal Table"/><w:tblPr><w:tblInd w:w="0" w:type="dxa"/><w:tblCellMar><w:top w:w="0" w:type="dxa"/><w:left w:w="108" w:type="dxa"/><w:bottom w:w="0" w:type="dxa"/><w:right w:w="108" w:type="dxa"/></w:tblCellMar></w:tblPr></w:style>';
+
+  /** Lines are 15 pt high; every piece of text comes back with its position, points from the page's top left. */
+  const typeset = async (body, { mode = 15, tableStyle = TABLE_NORMAL } = {}) => {
+    const files = {
+      '[Content_Types].xml': `<Types xmlns="${PACK}/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="${MIME}.document.main+xml"/><Override PartName="/word/styles.xml" ContentType="${MIME}.styles+xml"/><Override PartName="/word/settings.xml" ContentType="${MIME}.settings+xml"/></Types>`,
+      '_rels/.rels': `<Relationships xmlns="${PACK}/relationships"><Relationship Id="doc" Type="${REL}/officeDocument" Target="word/document.xml"/></Relationships>`,
+      'word/_rels/document.xml.rels': `<Relationships xmlns="${PACK}/relationships"><Relationship Id="s" Type="${REL}/styles" Target="styles.xml"/><Relationship Id="t" Type="${REL}/settings" Target="settings.xml"/></Relationships>`,
+      'word/styles.xml': `<w:styles ${W}><w:docDefaults><w:rPrDefault><w:rPr><w:rFonts w:ascii="Times New Roman" w:hAnsi="Times New Roman"/><w:sz w:val="20"/></w:rPr></w:rPrDefault><w:pPrDefault/></w:docDefaults><w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/><w:pPr><w:spacing w:before="0" w:after="0" w:line="300" w:lineRule="exact"/></w:pPr></w:style><w:style w:type="paragraph" w:customStyle="1" w:styleId="Lain"><w:name w:val="Lain"/><w:basedOn w:val="Normal"/></w:style>${tableStyle}</w:styles>`,
+      'word/settings.xml': `<w:settings ${W}><w:compat><w:compatSetting w:name="compatibilityMode" w:uri="http://schemas.microsoft.com/office/word" w:val="${mode}"/></w:compat></w:settings>`,
+      'word/document.xml': `<w:document ${W}><w:body>${body}<w:sectPr><w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="1000" w:right="1440" w:bottom="1000" w:left="1440" w:header="500" w:footer="500" w:gutter="0"/></w:sectPr></w:body></w:document>`,
+    };
+    const docx = zipSync(Object.fromEntries(Object.entries(files).map(([name, xml]) => [name, strToU8(xml)])));
+    const bytes = await convertDocxToPdf(docx.buffer.slice(docx.byteOffset, docx.byteOffset + docx.byteLength), {
+      loadFont: async (file) => new Uint8Array(readFileSync(new URL(`../public/fonts/${file}`, import.meta.url))),
+    });
+    const page = await (await pdfjs.getDocument({ data: bytes, verbosity: 0 }).promise).getPage(1);
+    return (await page.getTextContent()).items
+      .filter((item) => item.str?.trim())
+      .map((item) => ({ text: item.str.trim(), x: item.transform[4], y: 841.9 - item.transform[5], right: item.transform[4] + item.width }));
+  };
+  const near = (values, expected, slack = 0.4) => values.length === expected.length && values.every((value, index) => Math.abs(value - expected[index]) <= slack);
+  const show = (values) => values.map((value) => value.toFixed(1)).join(', ');
+  /** Distances from each line to the next. */
+  const steps = (items) => {
+    const lines = [...new Set(items.map((item) => Math.round(item.y * 10) / 10))].sort((a, b) => a - b);
+    return lines.slice(1).map((y, index) => y - lines[index]);
+  };
+  const starts = (items) => items.map((item) => item.x);
+
+  // The numbers below are Word's, from its PDF of the same documents.
+  const close = '<w:spacing w:after="200"/><w:contextualSpacing/>';
+  const other = '<w:pStyle w:val="Lain"/>';
+  const context = steps(
+    await typeset(
+      p('awal') +
+        table([[p('a', close), p('b')], [p('c'), p('d')]], [3000, 3000], borders(4, ALL)) + p('antara') +
+        table([[p('e', close), p('f', other)], [p('g'), p('h')]], [3000, 3000], borders(4, ALL)) + p('antara') +
+        table([[p('i'), p('j', close)], [p('k', other), p('l')]], [3000, 3000], borders(4, ALL)) + p('akhir'),
+    ),
+  );
+  checkThat('jarak antarparagraf segaya di dalam tabel dibuang, dibandingkan dengan sel berikutnya', near(context, [15.5, 15.5, 15.5, 15.5, 25.5, 15.5, 15.5, 15.5, 15.5]), show(context));
+
+  const spaced = await typeset(
+    p('awal') + table([[p('a'), p('b')], [p('c'), p('d')]], [2036, 2964], borders(24, ALL), { spacing: 60, widths: [1856, 2784] }) + p('akhir'),
+  );
+  checkThat('tabel berjarak antarsel: garis dan jarak tepinya mengambil tempat di kiri', near(starts(spaced).slice(1, 5), [87.9, 187, 87.9, 187]), show(starts(spaced)));
+  checkThat('tabel berjarak antarsel: tinggi barisnya', near(steps(spaced), [27, 27, 27]), show(steps(spaced)));
+  const framed = steps(await typeset(p('awal') + table([[p('a')], [p('b')], [p('c')]], [3000], borders(8, 'top left bottom right'), { spacing: 60, widths: [2640] }) + p('akhir')));
+  checkThat('sel terluar tabel berjarak memakai garis luar tabelnya', near(framed, [23, 21, 21, 23]), show(framed));
+
+  const plain = p('awal') + table([[p('a'), p('b')]], [2000, 3000], '') + p('antara') + table([[p('c'), p('d')]], [2000, 3000], '', { jc: 'right' });
+  const cells = (items) => starts(items.filter((item) => item.text.length === 1));
+  const modern = cells(await typeset(plain));
+  checkThat('tabel di dokumen Word 2013 ke atas: garis tabelnya di margin', near(modern, [77.4, 177.4, 278.7, 378.7]), show(modern));
+  const legacy = cells(await typeset(plain, { mode: 14 }));
+  checkThat('tabel di dokumen mode lama: teksnya yang di margin', near(legacy, [72, 172, 284.1, 384.1]), show(legacy));
+  const bare = cells(await typeset(plain, { tableStyle: '' }));
+  checkThat('tanpa gaya tabel bawaan, sel tidak punya margin', near(bare, [72.3, 172.3, 273.6, 373.6], 0.8), show(bare));
+
+  const APTOS = '<w:rFonts w:ascii="Aptos" w:hAnsi="Aptos"/><w:sz w:val="24"/>';
+  const auto = '<w:spacing w:line="240" w:lineRule="auto"/>';
+  const aptos = await typeset(p('Rekapitulasi penduduk kecamatan', auto, APTOS) + p('Tebal: Kabupaten 2025', auto, `${APTOS.replace('<w:sz', '<w:b/><w:sz')}`) + p('akhir', auto, APTOS));
+  const ends = aptos.filter((item, index) => aptos[index + 1]?.y !== item.y).map((item) => item.right);
+  checkThat('huruf Aptos memakai lebar dan tinggi baris aslinya', near(ends, [251.7, 195.7, 97.7], 0.6) && near(steps(aptos), [14.65, 14.65], 0.2), `${show(ends)} / ${show(steps(aptos))}`);
+}
+
 /* ================================================== Word -> PDF: equations */
 console.log('\nWord -> PDF — persamaan');
 {
