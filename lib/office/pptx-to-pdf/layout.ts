@@ -13,7 +13,7 @@ import type { Face } from '../docx-to-pdf/fonts';
 import { mapSymbols } from '../docx-to-pdf/fonts';
 import type { DrawOp, LaidOutPage, Layered } from '../docx-to-pdf/layout';
 import { Emf } from '../emf';
-import { lineEnds, outline, place, textRect, toSvg } from '../geometry';
+import { lineEnds, outline, place, placeText, textRect, toSvg, type Turn, turnTo, uprightOnSide } from '../geometry';
 import type { Box, Bullet, Deck, Fill, Paint, Run, ShapeElement, Slide, Stroke, TableElement, TextBody, TextParagraph } from './deck';
 
 export type FaceFor = (font: string, bold: boolean, italic: boolean) => Face;
@@ -67,9 +67,26 @@ function scaled(size: number, scale: number): number {
 
 class Canvas {
   readonly ops: Layered[] = [];
+  private turn: Turn | undefined;
 
   push(op: DrawOp) {
-    this.ops.push({ layer: 1, order: 0, op });
+    this.ops.push({ layer: 1, order: 0, op, turn: this.turn });
+  }
+
+  /** Draws in a plane of its own, turned and moved onto the slide. */
+  turned(turn: Turn, draw: () => void) {
+    this.turn = turn;
+    draw();
+    this.turn = undefined;
+  }
+
+  /** Draws what fills a box that may be flipped or turned; `draw` gets the box to fill. */
+  inBox(box: Box, draw: (box: Box) => void) {
+    if (box.rot % 360 === 0 && !box.flipH && !box.flipV) draw(box);
+    else {
+      const level = { ...box, x: -box.w / 2, y: -box.h / 2, rot: 0, flipH: false, flipV: false };
+      this.turned(turnTo(box.x + box.w / 2, box.y + box.h / 2, box.rot, box.flipH, box.flipV), () => draw(level));
+    }
   }
 
   fillPath(d: string, fill: Fill) {
@@ -476,7 +493,10 @@ export class SlideTypesetter {
     for (const { segments, open } of outline(element.geometry, box.w, box.h)) {
       const d = toSvg(segments, map);
       if (!open && element.fill) {
-        if (element.fill.kind === 'image') canvas.image(element.fill.image, box.x, box.y, box.w, box.h, element.fill.crop, element.fill.alpha);
+        if (element.fill.kind === 'image') {
+          const { image, crop, alpha } = element.fill;
+          canvas.inBox(box, (at) => canvas.image(image, at.x, at.y, at.w, at.h, crop, alpha));
+        }
         else canvas.fillPath(d, element.fill);
       }
       const { stroke } = element;
@@ -488,11 +508,16 @@ export class SlideTypesetter {
       } else if (stroke) canvas.strokePath(d, stroke);
     }
     if (element.text && element.text.paragraphs.some((paragraph) => paragraph.runs.some((run) => run.text.trim() || run.br))) {
-      // Text boxes turned a quarter keep their text upright in the turned box.
-      const turned = Math.abs(((box.rot % 180) + 180) % 180 - 90) < 1;
-      const outer = turned ? { x: box.x + (box.w - box.h) / 2, y: box.y + (box.h - box.w) / 2, w: box.h, h: box.w } : box;
-      const inset = textRect(element.geometry, outer.w, outer.h);
-      this.text(element.text, { x: outer.x + inset.l, y: outer.y + inset.t, w: outer.w - inset.l - inset.r, h: outer.h - inset.t - inset.b }, canvas);
+      const { text } = element;
+      const { insets, turn } = text;
+      const [w, h] = uprightOnSide(box, turn) ? [box.h, box.w] : [box.w, box.h];
+      let { l, r, ...rest } = textRect(element.geometry, w, h);
+      // Upside down, the area for text flips along: seen from the text, left to right.
+      if (box.flipH !== box.flipV && !turn.upright) [l, r] = [r, l];
+      const at = placeText(box, turn, { l: l + insets.l, t: rest.t + insets.t, r: r + insets.r, b: rest.b + insets.b }, false);
+      const around = (x: number, y: number) => ({ x: x - insets.l, y: y - insets.t, w: at.width + insets.l + insets.r, h: at.room + insets.t + insets.b });
+      if (at.angle === 0) this.text(text, around(at.x, at.y), canvas);
+      else canvas.turned(turnTo(at.x, at.y, at.angle), () => this.text(text, around(0, 0), canvas));
     }
   }
 
@@ -569,8 +594,10 @@ export class SlideTypesetter {
         const { box } = element;
         // A metafile (a table pasted from Excel, say) is replayed as vectors.
         const metafile = this.metafiles(element.image);
-        if (metafile) for (const op of metafile.draw(box, this.faceFor)) canvas.push(op);
-        else canvas.image(element.image, box.x, box.y, box.w, box.h, element.crop, element.alpha);
+        canvas.inBox(box, (at) => {
+          if (metafile) for (const op of metafile.draw(at, this.faceFor)) canvas.push(op);
+          else canvas.image(element.image, at.x, at.y, at.w, at.h, element.crop, element.alpha);
+        });
         if (element.stroke) canvas.strokePath(toSvg(outline(element.geometry, box.w, box.h)[0].segments, place(box)), element.stroke);
       } else this.table(element, canvas);
     }

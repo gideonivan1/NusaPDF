@@ -9,6 +9,7 @@
 
 import {
   clip,
+  concatTransformationMatrix,
   endPath,
   popGraphicsState,
   pushGraphicsState,
@@ -120,10 +121,17 @@ export async function renderPages(
       .map((entry) => entry.layered);
 
     for (const layered of ordered) {
-      const { clip: band } = layered;
-      if (band) page.pushOperators(pushGraphicsState(), rectangle(0, laidOut.height - band.bottom, laidOut.width, band.bottom - band.top), clip(), endPath());
-      await draw(page, laidOut.height, layered, imageFor);
-      if (band) page.pushOperators(popGraphicsState());
+      const { clip: band, turn } = layered;
+      // In a turned plane the origin is the plane's own, y still downwards.
+      const height = turn ? 0 : laidOut.height;
+      if (band || turn) page.pushOperators(pushGraphicsState());
+      if (turn) page.pushOperators(concatTransformationMatrix(turn[0], -turn[1], -turn[2], turn[3], turn[4], laidOut.height - turn[5]));
+      if (band) {
+        const reach = laidOut.width + laidOut.height;
+        page.pushOperators(rectangle(turn ? -reach : 0, height - band.bottom, turn ? 2 * reach : laidOut.width, band.bottom - band.top), clip(), endPath());
+      }
+      await draw(page, height, layered, imageFor);
+      if (band || turn) page.pushOperators(popGraphicsState());
     }
     onPage?.(index);
   }

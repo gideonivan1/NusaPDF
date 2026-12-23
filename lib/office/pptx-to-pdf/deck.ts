@@ -11,7 +11,7 @@
 
 import { strFromU8, unzipSync } from 'fflate';
 import { attr, child, children, localName, num, parseXml, path } from '../docx-to-pdf/xml';
-import { DASHES, type Geometry, type LineEnd, readGeometry, readLineEnd } from '../geometry';
+import { DASHES, type Geometry, type LineEnd, readGeometry, readLineEnd, stretched, type TextTurn, textTurn, withinGroup } from '../geometry';
 
 /* ==========================================================================
    Model
@@ -101,7 +101,7 @@ export interface TextBody {
   wrap: boolean;
   fontScale: number;
   lineReduction: number;
-  vertical: string;
+  turn: TextTurn;
   paragraphs: TextParagraph[];
 }
 
@@ -700,13 +700,11 @@ class Reader {
     const off = child(xfrm, 'off');
     const ext = child(xfrm, 'ext');
     if (!off || !ext) return undefined;
-    const { x, y, sx, sy } = context.transform;
+    const points = (node: Element, name: string) => (num(attr(node, name)) ?? 0) / 12700;
+    const rot = (num(attr(xfrm, 'rot')) ?? 0) / 60000;
     return {
-      x: x + ((num(attr(off, 'x')) ?? 0) / 12700) * sx,
-      y: y + ((num(attr(off, 'y')) ?? 0) / 12700) * sy,
-      w: ((num(attr(ext, 'cx')) ?? 0) / 12700) * sx,
-      h: ((num(attr(ext, 'cy')) ?? 0) / 12700) * sy,
-      rot: (num(attr(xfrm, 'rot')) ?? 0) / 60000,
+      ...stretched({ x: points(off, 'x'), y: points(off, 'y'), w: points(ext, 'cx'), h: points(ext, 'cy') }, rot, context.transform),
+      rot,
       flipH: attr(xfrm, 'flipH') === '1',
       flipV: attr(xfrm, 'flipV') === '1',
     };
@@ -862,7 +860,7 @@ class Reader {
       wrap: bodyPr.wrap !== 'none',
       fontScale: autofit && localName(autofit) === 'normAutofit' ? (num(attr(autofit, 'fontScale')) ?? 100000) / 100000 : 1,
       lineReduction: autofit && localName(autofit) === 'normAutofit' ? (num(attr(autofit, 'lnSpcReduction')) ?? 0) / 100000 : 0,
-      vertical: bodyPr.vert ?? 'horz',
+      turn: textTurn(bodyPr),
       paragraphs,
     };
   }
@@ -1003,7 +1001,9 @@ class Reader {
       transform = { x: box.x - ((num(attr(chOff, 'x')) ?? 0) / 12700) * sx, y: box.y - ((num(attr(chOff, 'y')) ?? 0) / 12700) * sy, sx, sy };
     }
     const groupFill = this.fill(grpSpPr, context);
-    this.tree(node, { ...context, transform, groupFill: groupFill ?? context.groupFill }, false, out);
+    const members: SlideElement[] = [];
+    this.tree(node, { ...context, transform, groupFill: groupFill ?? context.groupFill }, false, members);
+    for (const member of members) out.push(box && member.kind !== 'table' ? { ...member, box: withinGroup(member.box, box) } : member);
   }
 
   /* ------------------------------------------------------------ tables */

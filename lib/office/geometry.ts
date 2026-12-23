@@ -608,6 +608,120 @@ export function place(box: Frame): (point: Point) => Point {
   };
 }
 
+/** Closer to standing on its side than to lying flat: such a shape takes the room of its box turned. */
+export const onItsSide = (rot: number) => Math.abs((((rot % 180) + 180) % 180) - 90) <= 45;
+
+/** Points of one plane in another: x' = a·x + c·y + e, y' = b·x + d·y + f, y downwards. */
+export type Turn = [a: number, b: number, c: number, d: number, e: number, f: number];
+
+/** What `inner` places, placed again by `outer`. */
+export const withinTurn = (outer: Turn, inner: Turn): Turn => [
+  outer[0] * inner[0] + outer[2] * inner[1],
+  outer[1] * inner[0] + outer[3] * inner[1],
+  outer[0] * inner[2] + outer[2] * inner[3],
+  outer[1] * inner[2] + outer[3] * inner[3],
+  outer[0] * inner[4] + outer[2] * inner[5] + outer[4],
+  outer[1] * inner[4] + outer[3] * inner[5] + outer[5],
+];
+
+/** Clockwise by `angle` degrees, with the plane's own origin landing on (x, y). */
+export function turnTo(x: number, y: number, angle: number, flipH = false, flipV = false): Turn {
+  const quarter = (((angle % 360) + 360) % 360) / 90;
+  // Exact at the quarters, where most turned text stands.
+  const [cos, sin] = Number.isInteger(quarter) ? [[1, 0], [0, 1], [-1, 0], [0, -1]][quarter] : [Math.cos((angle * Math.PI) / 180), Math.sin((angle * Math.PI) / 180)];
+  const [h, v] = [flipH ? -1 : 1, flipV ? -1 : 1];
+  return [cos * h, sin * h, -sin * v, cos * v, x, y];
+}
+
+export interface Edges {
+  l: number;
+  t: number;
+  r: number;
+  b: number;
+}
+
+export interface TextTurn {
+  /** Text running down (90) or up (270) the shape. */
+  vertical: 0 | 90 | 270;
+  /** The text's own rotation within the shape, degrees. */
+  turn: number;
+  /** The text stays level however the shape is turned. */
+  upright: boolean;
+}
+
+/** How a text body is turned, from the attributes of its bodyPr. */
+export function textTurn({ vert = 'horz', rot, upright }: { vert?: string; rot?: string; upright?: string }): TextTurn {
+  return {
+    vertical: vert === 'vert270' ? 270 : vert === 'horz' ? 0 : 90,
+    turn: (Number(rot) || 0) / 60000,
+    upright: upright === '1' || upright === 'true',
+  };
+}
+
+/** Where a shape's text goes: lines `width` long in `room` of height, set from (x, y) at an angle. */
+export interface TextPlace {
+  width: number;
+  room: number;
+  x: number;
+  y: number;
+  angle: number;
+}
+
+/** An upright text in a shape that lies on its side has the box turned on its side to itself. */
+export const uprightOnSide = (box: Frame, { upright }: TextTurn) => upright && onItsSide(box.rot);
+
+/**
+ * Text turns with its shape, about the shape's middle; a shape flipped top to
+ * bottom has it upside down, never mirrored. `keep` is what the text keeps
+ * from each edge of its box, before any turn. A rotation of the text itself
+ * goes about the middle of the shape (`own` false) or of the text's area.
+ */
+export function placeText(box: Frame, turning: TextTurn, keep: Edges, own: boolean): TextPlace {
+  const { vertical, turn, upright } = turning;
+  const middle = { x: box.x + box.w / 2, y: box.y + box.h / 2 };
+  const [w, h] = uprightOnSide(box, turning) ? [box.h, box.w] : [box.w, box.h];
+  const inner = { x: middle.x - w / 2 + keep.l, y: middle.y - h / 2 + keep.t, w: Math.max(1, w - keep.l - keep.r), h: Math.max(0, h - keep.t - keep.b) };
+
+  let point = vertical === 90 ? { x: inner.x + inner.w, y: inner.y } : vertical === 270 ? { x: inner.x, y: inner.y + inner.h } : { x: inner.x, y: inner.y };
+  const about = (centre: Point, angle: number) => {
+    const [a, b, c, d] = turnTo(0, 0, angle);
+    const [dx, dy] = [point.x - centre.x, point.y - centre.y];
+    point = { x: centre.x + a * dx + c * dy, y: centre.y + b * dx + d * dy };
+  };
+  if (turn) about(own ? { x: inner.x + inner.w / 2, y: inner.y + inner.h / 2 } : middle, turn);
+  const whole = upright ? 0 : box.rot + (box.flipV ? 180 : 0);
+  if (whole) about(middle, whole);
+  return {
+    width: vertical ? Math.max(1, inner.h) : inner.w,
+    room: vertical ? inner.w : inner.h,
+    ...point,
+    angle: (((vertical + turn + whole) % 360) + 360) % 360,
+  };
+}
+
+/** A group member's box on the page, from its place among the others and the group's own flips and turn. */
+export function withinGroup(member: Frame, group: Frame): Frame {
+  const [a, b, c, d] = turnTo(0, 0, group.rot, group.flipH, group.flipV);
+  const middle = { x: group.x + group.w / 2, y: group.y + group.h / 2 };
+  const x = member.x + member.w / 2 - middle.x;
+  const y = member.y + member.h / 2 - middle.y;
+  return {
+    x: middle.x + a * x + c * y - member.w / 2,
+    y: middle.y + b * x + d * y - member.h / 2,
+    w: member.w,
+    h: member.h,
+    rot: (group.flipH !== group.flipV ? -member.rot : member.rot) + group.rot,
+    flipH: member.flipH !== group.flipH,
+    flipV: member.flipV !== group.flipV,
+  };
+}
+
+/** A box in a group's own measures, stretched to the group's size. One on its side is stretched the way it lies. */
+export function stretched(box: { x: number; y: number; w: number; h: number }, rot: number, to: { x: number; y: number; sx: number; sy: number }) {
+  const [w, h] = onItsSide(rot) ? [box.w * to.sy, box.h * to.sx] : [box.w * to.sx, box.h * to.sy];
+  return { x: to.x + (box.x + box.w / 2) * to.sx - w / 2, y: to.y + (box.y + box.h / 2) * to.sy - h / 2, w, h };
+}
+
 const f = (value: number) => value.toFixed(3);
 
 export function toSvg(segments: Segment[], map: (point: Point) => Point): string {

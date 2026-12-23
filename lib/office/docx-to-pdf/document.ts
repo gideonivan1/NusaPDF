@@ -32,7 +32,7 @@ import {
   type Theme,
   type WebBox,
 } from './styles';
-import { DASHES, type Geometry, type LineEnd, readGeometry, readLineEnd } from '../geometry';
+import { DASHES, type Geometry, type LineEnd, onItsSide, readGeometry, readLineEnd, stretched, type TextTurn, textTurn, turnTo, withinGroup } from '../geometry';
 import { readMath, type MathAlign, type MathNode } from './math';
 import { attr, child, children, descendants, emu, localName, num, parseXml, path, toggle, val } from './xml';
 
@@ -53,7 +53,7 @@ export type Inline =
   | { kind: 'tab'; props: RunProps; ptab?: { align: 'left' | 'center' | 'right'; relativeTo: 'margin' | 'indent' } }
   | { kind: 'break'; type: 'line' | 'page' | 'column'; props: RunProps }
   | { kind: 'field'; field: 'PAGE' | 'NUMPAGES'; props: RunProps }
-  | { kind: 'image'; width: number; height: number; image: string; crop?: Crop; around: Sides; props: RunProps }
+  | { kind: 'drawing'; width: number; height: number; shapes: Shape[]; around: Sides; props: RunProps }
   | {
       kind: 'math';
       nodes: MathNode[];
@@ -147,6 +147,7 @@ export interface ShapeBox {
     anchor: 'top' | 'center' | 'bottom';
     /** The box is made to fit its text. */
     grows: boolean;
+    turn: TextTurn;
   };
 }
 
@@ -159,6 +160,8 @@ export interface ShapePicture {
   image: string;
   crop?: Crop;
   rotation: number;
+  flipH: boolean;
+  flipV: boolean;
 }
 
 export type Shape = ShapeBox | ShapePicture;
@@ -187,6 +190,8 @@ export interface Anchor {
    * extent (shadows, glow) otherwise.
    */
   outset: Sides;
+  /** Room its effects take, which counts where it is aligned to something. */
+  effect: Sides;
   /** Tight and through wrapping: the outline text follows, points from the object's top left. */
   polygon?: { x: number; y: number }[];
   shapes: Shape[];
@@ -833,34 +838,19 @@ class Parser {
     if (attr(child(frame, 'docPr'), 'hidden') === '1') return;
 
     const extent = child(frame, 'extent');
-    const width = emu(num(attr(extent, 'cx'))) ?? 0;
-    const height = emu(num(attr(extent, 'cy'))) ?? 0;
+    const [w, h] = [emu(num(attr(extent, 'cx'))) ?? 0, emu(num(attr(extent, 'cy'))) ?? 0];
     const graphic = path(frame, 'graphic', 'graphicData');
-    const shapes = this.graphicShapes(graphic, context, width, height);
+    const rotation = this.rootRotation(graphic);
+    // A drawing turned on its side takes the room of its box turned about the
+    // middle, though its extent and offset tell of the box before the turn.
+    const onSide = onItsSide(rotation);
+    const [width, height] = onSide ? [h, w] : [w, h];
+    const [dx, dy] = [(width - w) / 2, (height - h) / 2];
+    const shapes = this.graphicShapes(graphic, context, w, h).map((shape) => ({ ...shape, x: shape.x + dx, y: shape.y + dy }));
+    const effect = effectSides(frame);
 
     if (inline) {
-      const picture = shapes.length === 1 && shapes[0].kind === 'picture' ? shapes[0] : undefined;
-      if (picture) {
-        out.push({ kind: 'image', width, height, image: picture.image, crop: picture.crop, around: effectSides(inline), props });
-      } else if (shapes.length > 0) {
-        // An inline shape or group: carried as an anchor at the text position.
-        out.push({
-          kind: 'anchor',
-          anchor: {
-            behind: false,
-            z: 0,
-            h: { from: 'character', offset: 0 },
-            v: { from: 'line', offset: 0 },
-            width,
-            height,
-            wrap: 'none',
-            wrapSide: 'bothSides',
-            distance: { top: 0, bottom: 0, left: 0, right: 0 },
-            outset: { top: 0, bottom: 0, left: 0, right: 0 },
-            shapes,
-          },
-        });
-      }
+      if (shapes.length > 0) out.push({ kind: 'drawing', width, height, shapes, around: effect, props });
       return;
     }
 
@@ -870,7 +860,7 @@ class Parser {
       const align = child(node2, 'align');
       return {
         from: attr(node2, 'relativeFrom') ?? (name === 'positionH' ? 'column' : 'paragraph'),
-        offset: offset ? emu(num(offset.textContent)) : undefined,
+        offset: offset ? (emu(num(offset.textContent)) ?? 0) - (name === 'positionH' ? dx : dy) : undefined,
         align: align?.textContent ?? undefined,
       };
     };
@@ -884,23 +874,29 @@ class Parser {
     const side = attr(wrapNode, 'wrapText');
     const wrapSide = side === 'left' || side === 'right' || side === 'largest' ? side : 'bothSides';
 
-    // The polygon is in 1/21600ths of the object's box and may reach past it.
+    // The polygon is in 1/21600ths of the object's box and may reach past it;
+    // it turns with the object.
     const outset = { top: 0, bottom: 0, left: 0, right: 0 };
     let outline: Anchor['polygon'];
     const polygon = child(wrapNode, 'wrapPolygon');
     if (polygon && (wrap === 'tight' || wrap === 'through') && width > 0 && height > 0) {
-      const points = children(polygon).map((point) => ({ x: num(attr(point, 'x')) ?? 0, y: num(attr(point, 'y')) ?? 0 }));
-      if (points.length > 2) outline = points.map((point) => ({ x: (point.x / 21600) * width, y: (point.y / 21600) * height }));
+      const turned = turnTo(width / 2, height / 2, rotation);
+      const points = children(polygon).map((point) => {
+        const x = ((num(attr(point, 'x')) ?? 0) / 21600) * w - w / 2;
+        const y = ((num(attr(point, 'y')) ?? 0) / 21600) * h - h / 2;
+        return { x: turned[0] * x + turned[2] * y + turned[4], y: turned[1] * x + turned[3] * y + turned[5] };
+      });
+      if (points.length > 2) outline = points;
       if (points.length > 0) {
         const xs = points.map((point) => point.x);
         const ys = points.map((point) => point.y);
-        outset.left = Math.max(0, (-Math.min(...xs) / 21600) * width);
-        outset.right = Math.max(0, ((Math.max(...xs) - 21600) / 21600) * width);
-        outset.top = Math.max(0, (-Math.min(...ys) / 21600) * height);
-        outset.bottom = Math.max(0, ((Math.max(...ys) - 21600) / 21600) * height);
+        outset.left = Math.max(0, -Math.min(...xs));
+        outset.right = Math.max(0, Math.max(...xs) - width);
+        outset.top = Math.max(0, -Math.min(...ys));
+        outset.bottom = Math.max(0, Math.max(...ys) - height);
       }
     } else {
-      Object.assign(outset, effectSides(anchor));
+      Object.assign(outset, effect);
     }
 
     const simple = attr(anchor, 'simplePos') === '1';
@@ -911,13 +907,14 @@ class Parser {
       anchor: {
         behind: attr(anchor, 'behindDoc') === '1',
         z: num(attr(anchor, 'relativeHeight')) ?? 0,
-        h: simple ? { from: 'page', offset: emu(num(attr(simplePos, 'x'))) } : position('positionH'),
-        v: simple ? { from: 'page', offset: emu(num(attr(simplePos, 'y'))) } : position('positionV'),
+        h: simple ? { from: 'page', offset: (emu(num(attr(simplePos, 'x'))) ?? 0) - dx } : position('positionH'),
+        v: simple ? { from: 'page', offset: (emu(num(attr(simplePos, 'y'))) ?? 0) - dy } : position('positionV'),
         width,
         height,
         wrap,
         wrapSide,
         outset,
+        effect,
         polygon: outline,
         distance: {
           top: emu(num(attr(anchor, 'distT'))) ?? 0,
@@ -928,6 +925,11 @@ class Parser {
         shapes,
       },
     });
+  }
+
+  private rootRotation(graphic: Element | undefined): number {
+    const root = children(graphic).find((node) => ['pic', 'wsp', 'wgp'].includes(localName(node)));
+    return this.xfrm(child(root, root && localName(root) === 'wgp' ? 'grpSpPr' : 'spPr')).rotation;
   }
 
   /** Shapes of a graphic, in the drawing's own frame (0,0)–(width,height). */
@@ -967,10 +969,11 @@ class Parser {
     const image = this.image(context.rels, attr(blip, 'r:embed') ?? attr(blip, 'embed'));
     if (!image) return;
     const xfrm = this.xfrm(child(node, 'spPr'));
-    out.push({ kind: 'picture', ...frame, image, crop: this.crop(blipFill), rotation: xfrm.rotation });
+    out.push({ kind: 'picture', ...frame, image, crop: this.crop(blipFill), rotation: xfrm.rotation, flipH: xfrm.flipH, flipV: xfrm.flipV });
   }
 
-  private group(node: Element, context: Context, frame: { x: number; y: number; w: number; h: number }, out: Shape[]) {
+  private group(node: Element, context: Context, frame: { x: number; y: number; w: number; h: number }, into: Shape[]) {
+    const out: Shape[] = [];
     const xfrm = this.xfrm(child(node, 'grpSpPr'));
     const chOffX = emu(num(attr(xfrm.chOff, 'x'))) ?? 0;
     const chOffY = emu(num(attr(xfrm.chOff, 'y'))) ?? 0;
@@ -980,19 +983,14 @@ class Parser {
     const sy = frame.h / (chH || 1);
 
     // Children are positioned in the group's child space; map them into ours.
-    const map = (x: number, y: number, w: number, h: number) => ({
-      x: frame.x + (x - chOffX) * sx,
-      y: frame.y + (y - chOffY) * sy,
-      w: w * sx,
-      h: h * sy,
-    });
+    const to = { x: frame.x - chOffX * sx, y: frame.y - chOffY * sy, sx, sy };
 
     for (const next of children(node)) {
       const name = localName(next);
       if (name === 'grpSpPr' || name === 'cNvGrpSpPr' || name === 'cNvPr') continue;
       const spPr = child(next, name === 'grpSp' ? 'grpSpPr' : 'spPr');
       const box = this.xfrm(spPr);
-      const childFrame = map(box.x, box.y, box.w ?? 0, box.h ?? 0);
+      const childFrame = stretched({ x: box.x, y: box.y, w: box.w ?? 0, h: box.h ?? 0 }, box.rotation, to);
       if (name === 'pic') this.picture(next, context, childFrame, out);
       else if (name === 'wsp') this.shape(next, context, childFrame, out);
       else if (name === 'grpSp') this.group(next, context, childFrame, out);
@@ -1001,6 +999,14 @@ class Parser {
         if (choice) this.group(choice, context, frame, out);
       }
     }
+
+    const group = { ...frame, rot: xfrm.rotation, flipH: xfrm.flipH, flipV: xfrm.flipV };
+    into.push(
+      ...out.map((shape) => {
+        const { rot, ...box } = withinGroup({ ...shape, rot: shape.rotation }, group);
+        return { ...shape, ...box, rotation: rot };
+      }),
+    );
   }
 
   private color(node: Element | undefined): { color: string; opacity: number } | null | undefined {
@@ -1105,6 +1111,7 @@ class Parser {
         insets: { left: inset('lIns', 7.2), top: inset('tIns', 3.6), right: inset('rIns', 7.2), bottom: inset('bIns', 3.6) },
         anchor: anchorValue === 'ctr' ? 'center' : anchorValue === 'b' ? 'bottom' : 'top',
         grows: child(bodyPr, 'spAutoFit') !== undefined,
+        turn: textTurn({ vert: attr(bodyPr, 'vert') ?? undefined, rot: attr(bodyPr, 'rot') ?? undefined, upright: attr(bodyPr, 'upright') ?? undefined }),
       };
     }
 

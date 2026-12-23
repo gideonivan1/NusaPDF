@@ -1450,6 +1450,187 @@ console.log('\nWord dan PowerPoint -> PDF — diagram alir');
   checkPoints('PowerPoint: teks di dalam bentuk diagram alir', at((await present(boxes.map((box) => ({ ...box, text: 'Aa' })))).texts), expected(0, first + 0.33), 0.35);
 }
 
+/* ============================ Word and PowerPoint -> PDF: turned shapes and their text */
+console.log('\nWord dan PowerPoint -> PDF — bentuk yang diputar');
+{
+  const { zipSync, unzipSync, strToU8, strFromU8 } = await import('fflate');
+  const pdfjs = await import('pdfjs-dist/legacy/build/pdf.mjs');
+  const PptxGenJS = (await import('pptxgenjs')).default;
+  const { convertDocxToPdf } = await import('../lib/office/docx-to-pdf/index.ts');
+  const { convertPptxToPdf } = await import('../lib/office/pptx-to-pdf/index.ts');
+
+  const org = 'http://schemas.openxmlformats.org';
+  const rel = `${org}/officeDocument/2006/relationships`;
+  const part = 'application/vnd.openxmlformats-officedocument.wordprocessingml';
+  const xmlns =
+    Object.entries({ w: 'wordprocessingml/2006/main', wp: 'drawingml/2006/wordprocessingDrawing', a: 'drawingml/2006/main', pic: 'drawingml/2006/picture', r: 'officeDocument/2006/relationships', mc: 'markup-compatibility/2006' })
+      .map(([prefix, path]) => `xmlns:${prefix}="${org}/${path}"`)
+      .join(' ') + ' xmlns:wps="http://schemas.microsoft.com/office/word/2010/wordprocessingShape" xmlns:wpg="http://schemas.microsoft.com/office/word/2010/wordprocessingGroup"';
+  const emu = (points) => Math.round(points * 12700);
+  const dot = Uint8Array.from(Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==', 'base64'));
+
+  const words = (text) => `<w:r><w:t xml:space="preserve">${text}</w:t></w:r>`;
+  const p = (content, before = 0) => `<w:p><w:pPr><w:spacing w:before="${before * 20}" w:after="0" w:line="240" w:lineRule="auto"/></w:pPr>${content}</w:p>`;
+  const xfrm = (x, y, w, h, { rot = 0, flip = '' }, inner = '') => `<a:xfrm rot="${rot * 60000}" ${flip}><a:off x="${emu(x)}" y="${emu(y)}"/><a:ext cx="${emu(w)}" cy="${emu(h)}"/>${inner}</a:xfrm>`;
+  const paint = '<a:solidFill><a:srgbClr val="DDEEFF"/></a:solidFill><a:ln w="12700"><a:solidFill><a:srgbClr val="000000"/></a:solidFill></a:ln>';
+  const edges = 'wrap="square" lIns="127000" tIns="63500" rIns="254000" bIns="190500"';
+  const preset = (name = 'rect') => `<a:prstGeom prst="${name}"><a:avLst/></a:prstGeom>`;
+  const two = p(words('Satu')) + p(words('dua'));
+
+  /** Drawings: a shape with text, a picture, a group — each at x, y within what holds it. */
+  const box = (x, y, w, h, { text = two, body = '', geometry, ...turn } = {}) =>
+    `<wps:wsp><wps:cNvSpPr/><wps:spPr>${xfrm(x, y, w, h, turn)}${preset(geometry)}${paint}</wps:spPr><wps:txbx><w:txbxContent>${text}</w:txbxContent></wps:txbx><wps:bodyPr ${edges} ${body}><a:noAutofit/></wps:bodyPr></wps:wsp>`;
+  const photo = (w, h, turn) => `<pic:pic><pic:nvPicPr><pic:cNvPr id="7" name="g"/><pic:cNvPicPr/></pic:nvPicPr><pic:blipFill><a:blip r:embed="g"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill><pic:spPr>${xfrm(0, 0, w, h, turn)}${preset()}</pic:spPr></pic:pic>`;
+  const group = (w, h, inner, { of = [w, h], ...turn } = {}) =>
+    `<wpg:wgp><wpg:cNvGrpSpPr/><wpg:grpSpPr>${xfrm(0, 0, w, h, turn, `<a:chOff x="0" y="0"/><a:chExt cx="${emu(of[0])}" cy="${emu(of[1])}"/>`)}</wpg:grpSpPr>${inner}</wpg:wgp>`;
+  const graphic = (inner) => {
+    const kind = inner.startsWith('<wps') ? 'http://schemas.microsoft.com/office/word/2010/wordprocessingShape' : inner.startsWith('<wpg') ? 'http://schemas.microsoft.com/office/word/2010/wordprocessingGroup' : `${org}/drawingml/2006/picture`;
+    return `<a:graphic><a:graphicData uri="${kind}">${inner}</a:graphicData></a:graphic>`;
+  };
+  let id = 1;
+  const drawing = (content) => `<w:r><mc:AlternateContent><mc:Choice Requires="wps"><w:drawing>${content}</w:drawing></mc:Choice></mc:AlternateContent></w:r>`;
+  const offset = (axis, from, points) => `<wp:position${axis} relativeFrom="${from}"><wp:posOffset>${emu(points)}</wp:posOffset></wp:position${axis}>`;
+  const effect = (sides = [0, 0, 0, 0]) => `<wp:effectExtent ${['l', 't', 'r', 'b'].map((side, index) => `${side}="${emu(sides[index])}"`).join(' ')}/>`;
+  const floating = (w, h, inner, { across = offset('H', 'page', 200), down = offset('V', 'page', 200), wrap = '<wp:wrapNone/>', sides } = {}) =>
+    drawing(`<wp:anchor distT="0" distB="0" distL="0" distR="0" simplePos="0" relativeHeight="${++id}" behindDoc="0" locked="0" layoutInCell="1" allowOverlap="1"><wp:simplePos x="0" y="0"/>${across}${down}<wp:extent cx="${emu(w)}" cy="${emu(h)}"/>${effect(sides)}${wrap}<wp:docPr id="${id}" name="s${id}"/>${graphic(inner)}</wp:anchor>`);
+  const inline = (w, h, inner, sides) => drawing(`<wp:inline distT="0" distB="0" distL="0" distR="0"><wp:extent cx="${emu(w)}" cy="${emu(h)}"/>${effect(sides)}<wp:docPr id="${++id}" name="i${id}"/>${graphic(inner)}</wp:inline>`);
+  const alone = (turn, w = 160, h = 60) => p(floating(w, h, box(0, 0, w, h, turn)));
+  const members = box(10, 20, 80, 40, { text: p(words('Satu')) }) + box(100, 60, 80, 40, { text: p(words('Dua')), rot: 90 });
+  const besideIt = { across: offset('H', 'margin', 60), down: offset('V', 'paragraph', 60), wrap: '<wp:wrapSquare wrapText="right"/>' };
+  const over = { across: offset('H', 'margin', 0), down: offset('V', 'paragraph', 0), wrap: '<wp:wrapTopAndBottom/>' };
+
+  const pages = {
+    'diputar 90': alone({ rot: 90 }),
+    'diputar 30': alone({ rot: 30 }),
+    'dibalik tegak': alone({ flip: 'flipV="1"', geometry: 'rtTriangle', text: p(words('Satu')) }, 160, 120),
+    'dibalik datar': alone({ flip: 'flipH="1"', geometry: 'rtTriangle', text: p(words('Satu')) }, 160, 120),
+    'teks turun': alone({ body: 'vert="vert"' }),
+    'teks naik': alone({ body: 'vert="vert270" anchor="ctr"' }),
+    'teks tegak lurus': alone({ rot: 90, body: 'upright="1"' }),
+    'badan teks 180': alone({ body: 'rot="10800000"' }),
+    'grup 90': p(floating(200, 120, group(200, 120, members, { rot: 90 }))),
+    'grup dibalik': p(floating(200, 120, group(200, 120, members, { flip: 'flipH="1"' }))),
+    'grup diregang': p(floating(300, 60, group(300, 60, members, { of: [200, 120] }))),
+    'gambar 90': p(floating(100, 50, photo(100, 50, { rot: 90 }))),
+    'gambar dibalik': p(floating(100, 50, photo(100, 50, { rot: 30, flip: 'flipH="1"' }))),
+    'rata kanan': p(floating(160, 60, box(0, 0, 160, 60, { rot: 90 }), { across: '<wp:positionH relativeFrom="margin"><wp:align>right</wp:align></wp:positionH>', sides: [5, 6, 7, 8] })),
+    'dibungkus teks': p(floating(160, 60, box(0, 0, 160, 60, { rot: 90 }), besideIt) + words('kata '.repeat(150))),
+    'di dalam baris': p(words('a') + inline(160, 60, box(0, 0, 160, 60, { rot: 90 }), [5, 6, 7, 8]) + words('b')) + p(words('sesudah')),
+    'di atas teksnya': p(words('awal')) + p(floating(200, 100, box(0, 0, 200, 100), over) + words('isi'), 12) + p(words('sesudah')),
+    'di atas teks sel': `${p(words('awal'))}<w:tbl><w:tblPr><w:tblW w:w="8000" w:type="dxa"/><w:tblLayout w:type="fixed"/></w:tblPr><w:tblGrid><w:gridCol w:w="8000"/></w:tblGrid><w:tr><w:tc><w:tcPr><w:tcW w:w="8000" w:type="dxa"/></w:tcPr>${p(floating(200, 100, box(0, 0, 200, 100), { ...over, across: offset('H', 'column', 0) }) + words('isi'), 12)}</w:tc></w:tr></w:tbl>${p(words('sesudah'))}`,
+  };
+  const docx = zipSync({
+    '[Content_Types].xml': strToU8(`<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="${org}/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Default Extension="png" ContentType="image/png"/><Override PartName="/word/document.xml" ContentType="${part}.document.main+xml"/><Override PartName="/word/styles.xml" ContentType="${part}.styles+xml"/><Override PartName="/word/settings.xml" ContentType="${part}.settings+xml"/></Types>`),
+    '_rels/.rels': strToU8(`<Relationships xmlns="${org}/package/2006/relationships"><Relationship Id="d" Type="${rel}/officeDocument" Target="word/document.xml"/></Relationships>`),
+    'word/_rels/document.xml.rels': strToU8(`<Relationships xmlns="${org}/package/2006/relationships"><Relationship Id="s" Type="${rel}/styles" Target="styles.xml"/><Relationship Id="t" Type="${rel}/settings" Target="settings.xml"/><Relationship Id="g" Type="${rel}/image" Target="g.png"/></Relationships>`),
+    'word/styles.xml': strToU8(`<w:styles ${xmlns}><w:docDefaults><w:rPrDefault><w:rPr><w:rFonts w:ascii="Times New Roman" w:hAnsi="Times New Roman"/><w:sz w:val="24"/></w:rPr></w:rPrDefault><w:pPrDefault/></w:docDefaults></w:styles>`),
+    'word/settings.xml': strToU8(`<w:settings ${xmlns}><w:compat><w:compatSetting w:name="compatibilityMode" w:uri="http://schemas.microsoft.com/office/word" w:val="15"/></w:compat></w:settings>`),
+    'word/g.png': dot,
+    'word/document.xml': strToU8(`<w:document ${xmlns}><w:body>${Object.values(pages).map((body, index) => (index === 0 ? body : body.replace('<w:pPr>', '<w:pPr><w:pageBreakBefore/>'))).join('')}<w:sectPr><w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440" w:header="708" w:footer="708" w:gutter="0"/></w:sectPr></w:body></w:document>`),
+  });
+
+  // The same in PowerPoint, which turns a few things about other points.
+  const line = (text) => `<a:p><a:r><a:rPr lang="id-ID" sz="1200"><a:latin typeface="Times New Roman"/></a:rPr><a:t>${text}</a:t></a:r></a:p>`;
+  const onSlide = (x, y, w, h, { text = line('Satu') + line('dua'), body = '', geometry, ...turn } = {}) =>
+    `<p:sp><p:nvSpPr><p:cNvPr id="${++id}" name="s${id}"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr>${xfrm(x, y, w, h, turn)}${preset(geometry)}${paint}</p:spPr><p:txBody><a:bodyPr ${edges} ${body}><a:noAutofit/></a:bodyPr><a:lstStyle/>${text}</p:txBody></p:sp>`;
+  const slideGroup = (w, h, inner, { of = [w, h], ...turn } = {}) =>
+    `<p:grpSp><p:nvGrpSpPr><p:cNvPr id="${++id}" name="g${id}"/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr>${xfrm(200, 200, w, h, turn, `<a:chOff x="0" y="0"/><a:chExt cx="${emu(of[0])}" cy="${emu(of[1])}"/>`)}</p:grpSpPr>${inner}</p:grpSp>`;
+  const onSlides = onSlide(10, 20, 80, 40, { text: line('Satu') }) + onSlide(100, 60, 80, 40, { text: line('Dua'), rot: 90 });
+  const slides = {
+    'diputar 90': onSlide(200, 200, 160, 60, { rot: 90 }),
+    'teks turun': onSlide(200, 200, 160, 60, { body: 'vert="vert"' }),
+    'teks naik, diputar 90': onSlide(200, 200, 160, 60, { rot: 90, body: 'vert="vert270"' }),
+    'teks tegak lurus': onSlide(200, 200, 160, 60, { rot: 90, body: 'upright="1"' }),
+    'badan teks 180': onSlide(200, 200, 160, 60, { body: 'rot="10800000"' }),
+    'dibalik tegak': onSlide(200, 200, 160, 120, { flip: 'flipV="1"', geometry: 'rtTriangle', text: line('Satu') }),
+    'grup 90': slideGroup(200, 120, onSlides, { rot: 90 }),
+    'grup diregang': slideGroup(300, 60, onSlides, { of: [200, 120] }),
+  };
+  const blank = new PptxGenJS();
+  blank.layout = 'LAYOUT_WIDE';
+  for (let count = 0; count < Object.keys(slides).length; count++) blank.addSlide();
+  const files = unzipSync(new Uint8Array(await blank.write({ outputType: 'nodebuffer' })));
+  Object.values(slides).forEach((body, index) => {
+    const name = `ppt/slides/slide${index + 1}.xml`;
+    files[name] = strToU8(strFromU8(files[name]).replace('</p:spTree>', `${body}</p:spTree>`));
+  });
+  const pptx = zipSync(files);
+
+  const loadFont = async (file) => new Uint8Array(readFileSync(new URL(`../public/fonts/${file}`, import.meta.url)));
+  /** Each page's words, with where they start and the angle they run at, and the planes its pictures fill. */
+  const read = async (bytes, names) => {
+    const pdf = await pdfjs.getDocument({ data: new Uint8Array(bytes), verbosity: 0 }).promise;
+    const out = {};
+    for (const [index, name] of names.entries()) {
+      const page = await pdf.getPage(index + 1);
+      const height = page.view[3];
+      const texts = (await page.getTextContent()).items
+        .filter((item) => item.str.trim())
+        .map(({ str, transform: [a, b, , , x, y] }) => [str.trim(), x, height - y, (Math.round((-Math.atan2(b, a) * 180) / Math.PI) + 360) % 360]);
+      const { fnArray, argsArray } = await page.getOperatorList();
+      const multiply = (m, n) => [m[0] * n[0] + m[2] * n[1], m[1] * n[0] + m[3] * n[1], m[0] * n[2] + m[2] * n[3], m[1] * n[2] + m[3] * n[3], m[0] * n[4] + m[2] * n[5] + m[4], m[1] * n[4] + m[3] * n[5] + m[5]];
+      let matrix = [1, 0, 0, 1, 0, 0];
+      const saved = [];
+      const pictures = [];
+      fnArray.forEach((fn, at) => {
+        if (fn === pdfjs.OPS.save) saved.push(matrix);
+        else if (fn === pdfjs.OPS.restore) matrix = saved.pop() ?? matrix;
+        else if (fn === pdfjs.OPS.transform) matrix = multiply(matrix, argsArray[at]);
+        else if (fn === pdfjs.OPS.paintImageXObject) pictures.push(matrix);
+      });
+      out[name] = { texts, pictures };
+    }
+    return out;
+  };
+  const near = (value, target) => Math.abs(value - target) <= 0.35;
+  /** Whether the named words stand where Office puts them: { word: [x, y, angle] }. */
+  const stands = (page, expected) => Object.entries(expected).every(([word, [x, y, angle]]) => page?.texts.some(([text, ...at]) => text === word && near(at[0], x) && near(at[1], y) && at[2] === angle));
+  const shown = (page) => JSON.stringify(page && { texts: page.texts.slice(0, 6), pictures: page.pictures });
+  const fills = (page, matrix) => page?.pictures.length === 1 && matrix.every((value, index) => near(page.pictures[0][index], value));
+
+  // Where the words stand is Office's own, read from its PDF export of these
+  // very files. Tilted text Word exports as a picture: there the picture's
+  // plane gives the place and the angle.
+  const inWord = await read(await convertDocxToPdf(docx.buffer.slice(docx.byteOffset, docx.byteOffset + docx.byteLength), { loadFont }), Object.keys(pages));
+  const word = (label, expected) => {
+    const wrong = Object.entries(expected).filter(([name, at]) => !stands(inWord[name], at));
+    checkThat(label, wrong.length === 0, wrong.map(([name]) => `${name}: ${shown(inWord[name])}`).join(' | '));
+  };
+  word('Word: teks ikut berputar bersama bentuknya', { 'diputar 90': { Satu: [293.5, 160.4, 90], dua: [279.7, 160.4, 90] }, 'diputar 30': { Satu: [226.5, 183.7, 30] } });
+  word('Word: bentuk yang dibalik memutar atau menggeser teksnya, tidak mencerminkannya', { 'dibalik tegak': { Satu: [336.3, 293.4, 180] }, 'dibalik datar': { Satu: [277.3, 286.7, 0] } });
+  word('Word: teks menurun dan menaik, barisnya sedikit lebih renggang', { 'teks turun': { Satu: [328.1, 205.6, 90], dua: [314, 205.6, 90] }, 'teks naik': { Satu: [272.3, 244.6, 270], dua: [286.5, 244.6, 270] } });
+  word('Word: teks yang diminta tetap tegak dan teks dengan putaran sendiri', { 'teks tegak lurus': { Satu: [255.5, 171.6, 0], dua: [255.5, 185.4, 0] }, 'badan teks 180': { Satu: [339.7, 233.5, 180] } });
+  word('Word: anggota grup ikut diputar, dibalik, dan diregang', {
+    'grup 90': { Satu: [323.4, 180.5, 90], Dua: [309.5, 303.4, 180] },
+    'grup dibalik': { Satu: [320.6, 236.7, 0], Dua: [256.8, 309.6, 270] },
+    'grup diregang': { D: [423.5, 230.6, 90] },
+  });
+  checkThat(
+    'Word: gambar diputar dan dibalik',
+    fills(inWord['gambar 90'], [0, -100, 50, 0, 225, 666.9]) && fills(inWord['gambar dibalik'], [-86.6, 50, 25, 43.3, 280.8, 570.3]),
+    shown(inWord['gambar 90']) + shown(inWord['gambar dibalik']),
+  );
+  word('Word: bentuk yang rebah memakai tempat kotaknya yang sudah berputar', { 'rata kanan': { Satu: [499.9, 160.3, 90] }, 'di dalam baris': { Satu: [125.8, 88.4, 90], sesudah: [72, 259.8, 0] } });
+  const beside = inWord['dibungkus teks'].texts.filter(([text]) => text.startsWith('kata'));
+  checkThat('Word: teks membungkus bentuk yang rebah sejak baris pertamanya', beside.length > 0 && beside.slice(0, 12).every(([, x]) => near(x, 242.1)), shown(inWord['dibungkus teks']));
+  word('Word: teks tidak menimpa objek yang bergantung di paragrafnya sendiri', { 'di atas teksnya': { isi: [72, 208.9, 0], sesudah: [72, 222.7, 0], Satu: [82.6, 102.5, 0] } });
+  word('Word: begitu pula di dalam sel tabel', { 'di atas teks sel': { sesudah: [72, 222.7, 0] } });
+
+  const inPowerPoint = await read(await convertPptxToPdf(pptx.buffer.slice(pptx.byteOffset, pptx.byteOffset + pptx.byteLength), { loadFont }), Object.keys(slides));
+  const slide = (label, expected) => {
+    const wrong = Object.entries(expected).filter(([name, at]) => !stands(inPowerPoint[name], at));
+    checkThat(label, wrong.length === 0, wrong.map(([name]) => `${name}: ${shown(inPowerPoint[name])}`).join(' | '));
+  };
+  slide('PowerPoint: teks ikut berputar dan terbalik bersama bentuknya', { 'diputar 90': { Satu: [293.4, 160, 90], dua: [279, 160, 90] }, 'dibalik tegak': { Satu: [283.4, 233.4, 180] } });
+  slide('PowerPoint: arah teks, teks tetap tegak, dan putaran teks sendiri', {
+    'teks turun': { Satu: [328.4, 205.1, 90], dua: [314, 205.1, 90] },
+    'teks naik, diputar 90': { Satu: [265, 171.7, 0] },
+    'teks tegak lurus': { Satu: [260, 166.7, 0] },
+    'badan teks 180': { Satu: [350, 243.4, 180] },
+  });
+  slide('PowerPoint: anggota grup ikut diputar dan diregang', { 'grup 90': { Satu: [323.4, 180.1, 90], Dua: [310, 303.4, 180] }, 'grup diregang': { Satu: [225, 226.7, 0], D: [423.4, 230.1, 90] } });
+}
+
 /* ================================================== Word -> PDF: equations */
 console.log('\nWord -> PDF — persamaan');
 {

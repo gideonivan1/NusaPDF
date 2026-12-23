@@ -10,7 +10,7 @@
  */
 
 import type { LineCapStyle } from 'pdf-lib';
-import { lineEnds, outline, place, textRect, toSvg } from '../geometry';
+import { lineEnds, outline, place, placeText, textRect, toSvg, type Turn, turnTo, uprightOnSide, withinTurn } from '../geometry';
 import type { Anchor, Block, Cell, DocxDocument, Inline, Paragraph, Section, Shape, Sides, Table } from './document';
 import { Face, fileFor, mapSymbols, symbolMetrics, widthTable } from './fonts';
 import { setMath, type MathAlign, type MathPiece } from './math';
@@ -64,7 +64,9 @@ export interface Layered {
   layer: 0 | 1 | 2;
   order: number;
   op: DrawOp;
-  /** Shown only between these heights on the page: text its box is too short for. */
+  /** The op is drawn in a plane of its own, turned and moved onto the page. */
+  turn?: Turn;
+  /** Shown only between these heights, of its own plane: text its box is too short for. */
   clip?: { top: number; bottom: number };
 }
 
@@ -144,14 +146,13 @@ interface BreakItem {
   size: number;
 }
 
-interface ImageItem {
-  t: 'image';
+interface DrawingItem {
+  t: 'drawing';
   /** With the room its effects take around it, which text keeps clear of too. */
   width: number;
   height: number;
   around: Sides;
-  image: string;
-  crop?: { left: number; top: number; right: number; bottom: number };
+  shapes: Shape[];
   glue: boolean;
 }
 
@@ -171,7 +172,7 @@ interface AnchorItem {
   anchor: Anchor;
 }
 
-type Item = TextItem | TabItem | BreakItem | ImageItem | MathItem | AnchorItem;
+type Item = TextItem | TabItem | BreakItem | DrawingItem | MathItem | AnchorItem;
 
 interface Placed {
   item: Item;
@@ -217,6 +218,8 @@ export interface LayoutContext {
   pageNumber?: number;
   totalPages?: number;
   pageFormat?: string;
+  /** Set for text running up or down a shape: its lines stand further apart. */
+  vertical?: boolean;
   /** Reports where each body paragraph's first line landed (page index, top). */
   onParagraph?: (paragraph: Paragraph, page: number, top: number, heights: number[]) => void;
 }
@@ -274,7 +277,7 @@ function itemsOf(paragraph: Paragraph, context: LayoutContext): Item[] {
           !isSpace &&
           index === 0 &&
           previous !== undefined &&
-          ((previous.t === 'text' && !previous.space && !/[-‐–—]$/.test(previous.text)) || previous.t === 'image' || previous.t === 'math');
+          ((previous.t === 'text' && !previous.space && !/[-‐–—]$/.test(previous.text)) || previous.t === 'drawing' || previous.t === 'math');
         items.push({
           t: 'text',
           text: piece,
@@ -321,15 +324,14 @@ function itemsOf(paragraph: Paragraph, context: LayoutContext): Item[] {
         pushText(value, inline.props);
         break;
       }
-      case 'image': {
+      case 'drawing': {
         const previous = items[items.length - 1];
         items.push({
-          t: 'image',
+          t: 'drawing',
           width: inline.width + inline.around.left + inline.around.right,
           height: inline.height + inline.around.top + inline.around.bottom,
           around: inline.around,
-          image: inline.image,
-          crop: inline.crop,
+          shapes: inline.shapes,
           glue: previous !== undefined && previous.t === 'text' && !previous.space,
         });
         break;
@@ -399,6 +401,12 @@ interface Attempt {
  */
 const EMPTY_LINE_MIN_GAP = 10;
 
+/**
+ * What lines running up or down a shape gain above and below, ems. Measured
+ * on four fonts from 8 to 28pt.
+ */
+const VERTICAL_LINE = { above: 0.0145, below: 0.0165 };
+
 /** How far the later lines of a long equation are set in: Word's default. */
 const MATH_WRAP_INDENT = 72;
 
@@ -418,6 +426,7 @@ class LineBreaker {
   private readonly markSize: number;
   private readonly squeezes: boolean;
   private readonly eastAsian: boolean;
+  private readonly vertical: boolean;
   private readonly items: Item[];
   private readonly width: number;
   private i = 0;
@@ -442,6 +451,7 @@ class LineBreaker {
     this.markFace = context.face(paragraph.mark);
     this.markSize = sizeOf(paragraph.mark);
     this.eastAsian = context.doc.styles.eastAsian;
+    this.vertical = Boolean(context.vertical);
     this.squeezes = props.align === 'both' || props.align === 'distribute';
     // A right-aligned number ends at the indent (lvlJc="right"), so 1.1 and
     // 1.10 line up on their last digit; a centred one straddles it.
@@ -501,7 +511,7 @@ class LineBreaker {
     for (let j = from; j < this.items.length; j++) {
       const item = this.items[j];
       if (item.t === 'tab' || item.t === 'break') break;
-      if (item.t === 'text' || item.t === 'image' || item.t === 'math') total += item.width;
+      if (item.t === 'text' || item.t === 'drawing' || item.t === 'math') total += item.width;
     }
     return total;
   }
@@ -668,7 +678,7 @@ class LineBreaker {
     // Beside an object, a list label does not go on a line of its own: the
     // label and the first word it introduces go together or not at all.
     if (strict && !this.emptyRest()) {
-      const real = placed.some(({ item }) => (item.t === 'text' && !item.space && !item.label) || item.t === 'image' || item.t === 'math');
+      const real = placed.some(({ item }) => (item.t === 'text' && !item.space && !item.label) || item.t === 'drawing' || item.t === 'math');
       if (!real && !endsWithBreak) return null;
     }
 
@@ -724,7 +734,7 @@ class LineBreaker {
         descent = Math.max(descent, item.face.descent * item.size);
         hasText = true;
         if (!item.space) visible = true;
-      } else if (item.t === 'image') {
+      } else if (item.t === 'drawing') {
         end = Math.max(end, entry.x + entry.width);
         picture = Math.max(picture, item.height);
       } else if (item.t === 'math') {
@@ -757,6 +767,12 @@ class LineBreaker {
         ascent = picture;
         descent = 0;
       } else ascent = Math.max(ascent, picture);
+    }
+
+    if (this.vertical) {
+      const size = Math.max(0, ...placed.map(({ item }) => (item.t === 'text' ? item.size : 0))) || markSize;
+      ascent += VERTICAL_LINE.above * size;
+      descent += VERTICAL_LINE.below * size;
     }
 
     const settled = this.alignMath(placed, end, limit);
@@ -984,6 +1000,9 @@ function wraps(anchor: Anchor): boolean {
   return anchor.wrap !== 'none';
 }
 
+/** Whether an object hangs from its own line rather than from its paragraph or page. */
+const hangsFromLine = ({ h, v }: Anchor) => v.from === 'line' || h.from === 'character';
+
 function shiftRequest(request: AnchorRequest, dx: number, dy: number): AnchorRequest {
   return {
     ...request,
@@ -1068,7 +1087,7 @@ function frameTail(frame: FrameResult, cut: { cut: number }): FrameResult {
   const shift = tops.length > 0 ? Math.min(...tops) : cut.cut;
   return {
     height: Math.max(0, frame.height - shift),
-    ops: frame.ops.filter((_, index) => keep[index]).map((layered) => ({ ...layered, op: translate(layered.op, 0, -shift) })),
+    ops: frame.ops.filter((_, index) => keep[index]).map((layered) => moved(layered, 0, -shift)),
     bands: frame.bands.filter((_, index) => keep[index]).map((band) => band - shift),
     anchors: anchors.map((request) => shiftRequest(request, 0, -shift)),
     marks: frame.marks.filter((mark) => mark.at > cut.cut + 0.01).map((mark) => ({ at: mark.at - shift, fit: mark.fit - shift })),
@@ -1091,6 +1110,13 @@ function translate(op: DrawOp, dx: number, dy: number): DrawOp {
     case 'path':
       return { ...op, d: translatePath(op.d, dx, dy) };
   }
+}
+
+/** A drawn thing moved, with whatever plane it is drawn in. */
+function moved(layered: Layered, dx: number, dy: number): Layered {
+  if (layered.turn) return { ...layered, turn: withinTurn([1, 0, 0, 1, dx, dy], layered.turn) };
+  const { clip } = layered;
+  return { ...layered, op: translate(layered.op, dx, dy), clip: clip && { top: clip.top + dy, bottom: clip.bottom + dy } };
 }
 
 function translatePath(d: string, dx: number, dy: number): string {
@@ -1264,10 +1290,12 @@ export class Typesetter {
       return;
     }
 
-    this.y += before;
     // Where the paragraph starts on the page being filled: a floating object
     // anchored in a line that ran over to the next page is placed from there.
+    // Its own space above is not part of it. Measured.
     let paraTop = this.y;
+    const startPage = this.page;
+    this.y += before;
     let paraPage = this.page;
 
     /* -------------------------------------- lines, page by page */
@@ -1316,10 +1344,10 @@ export class Typesetter {
           this.context.onParagraph?.(paragraph, this.page.index, this.y, lines.map((l) => l.height));
         }
         if (lineIndex === 0 || this.page !== paraPage) {
-          paraTop = this.y;
+          paraTop = this.y - (this.page === startPage ? before : 0);
           paraPage = this.page;
         }
-        this.drawLine(line, paragraph, left, width, this.y, this.page.ops, this.page.anchors, paraTop);
+        this.drawLine(line, paragraph, left, width, this.y, this.page.ops, this.page.anchors, paraTop, lineIndex === 0);
         this.y += line.height;
         lineIndex++;
         if (line.pageBreak) {
@@ -1341,7 +1369,8 @@ export class Typesetter {
    * A paragraph among floating objects that text wraps around. Each line is
    * tried at the full width first; where an object is in the way, it goes in
    * the free stretches beside it — left, then right, on the same line, as
-   * Word does — or, when not even its first word fits there, below it.
+   * Word does — or, when not even its first word fits there, below it. The
+   * objects of the paragraph itself are in place before its first line is.
    */
   private flowWrapped(paragraph: Paragraph, left: number, width: number, before: number, after: number) {
     const props = paragraph.props;
@@ -1356,7 +1385,7 @@ export class Typesetter {
         if (item.t !== 'anchor' || !wraps(item.anchor)) continue;
         const v = item.anchor.v;
         if (v.from !== 'paragraph' && v.from !== 'line') continue;
-        if (this.y + before + (v.offset ?? 0) + item.anchor.height > this.page.bodyBottom + 0.01) {
+        if (this.y + (v.offset ?? 0) + item.anchor.height > this.page.bodyBottom + 0.01) {
           this.breakPage();
           before = 0;
           break;
@@ -1364,20 +1393,49 @@ export class Typesetter {
       }
     }
 
-    this.y += before;
+    // Pushed down by an object, a paragraph has its space above there too,
+    // even one that had none at the top of its page.
+    const again = this.atPageTop() ? (props.beforeAuto ? 14 : (props.before ?? 0)) : before;
     let paraTop = this.y;
+    this.y += before;
     let paraPage = this.page;
     let firstTop = this.y;
     let started = false;
     const breaker = new LineBreaker(paragraph, items, width, this.context);
 
+    let held = new Map<Anchor, { at: { x: number; y: number }; area: Exclusion }>();
+    const hold = (anchor: Anchor, lineTop: number) => {
+      const at = this.anchorPosition({ anchor, paraTop, lineTop, columnLeft: left }, this.page.section);
+      const area = exclusionFor(anchor, at.x, at.y);
+      held.set(anchor, { at, area });
+      this.page.exclusions.push(area);
+    };
+    const holdAll = () => {
+      for (const item of items) if (item.t === 'anchor' && wraps(item.anchor) && !hangsFromLine(item.anchor)) hold(item.anchor, paraTop);
+    };
+    const letGo = () => {
+      const areas = new Set([...held.values()].map((entry) => entry.area));
+      paraPage.exclusions = paraPage.exclusions.filter((area) => !areas.has(area));
+      held = new Map();
+    };
+    holdAll();
+
     while (!breaker.done()) {
       const full = breaker.attempt()!;
       if (this.y + full.line.height - full.line.hang > this.page.bodyBottom + 0.01 && !this.atPageTop()) {
         this.breakPage();
-        if (!started) paraTop = this.y;
+        if (!started) {
+          letGo();
+          paraTop = this.y;
+          paraPage = this.page;
+          before = 0;
+          holdAll();
+        }
         continue;
       }
+
+      const lineTop = started ? this.y : this.y - before;
+      for (const { item } of full.line.placed) if (item.t === 'anchor' && wraps(item.anchor) && !held.has(item.anchor)) hold(item.anchor, lineTop);
 
       const free = freeRanges(this.page.exclusions, this.y, this.y + full.line.height - full.line.hang, left, left + width);
       const placed: Line[] = [];
@@ -1392,7 +1450,10 @@ export class Typesetter {
       if (placed.length === 0) {
         // Nothing fits beside the object: continue below it.
         this.y = nextTry(this.y, full.line, free!);
-        if (!started) paraTop = this.y;
+        if (!started && !free!.tight) {
+          before = again;
+          this.y += before;
+        }
         continue;
       }
 
@@ -1410,6 +1471,13 @@ export class Typesetter {
         this.drawLine(line, paragraph, left, width, this.y, this.page.ops, this.page.anchors, paraTop);
         for (const request of this.page.anchors.slice(count)) {
           if (!wraps(request.anchor)) continue;
+          const known = held.get(request.anchor);
+          if (known && this.page.exclusions.includes(known.area)) {
+            request.fixed = known.at;
+            continue;
+          }
+          // Its line ran over to this page, and the object with it.
+          if (known) for (const page of this.pages) page.exclusions = page.exclusions.filter((area) => area !== known.area);
           const { x, y } = this.anchorPosition(request, this.page.section);
           this.page.exclusions.push(exclusionFor(request.anchor, x, y));
         }
@@ -1473,6 +1541,8 @@ export class Typesetter {
     ops: Layered[],
     anchors: AnchorRequest[],
     paraTop: number,
+    /** The paragraph's first line, which starts where the paragraph does: above its own space. */
+    first = false,
   ) {
     const props = paragraph.props;
     const align = props.align ?? 'left';
@@ -1569,16 +1639,16 @@ export class Typesetter {
             });
           }
         }
-      } else if (item.t === 'image') {
-        const { top, right, bottom, left: near } = item.around;
-        ops.push({ layer: 1, order: 0, op: { kind: 'image', x: x + near, y: baseline - item.height + top, w: item.width - near - right, h: item.height - top - bottom, image: item.image, crop: item.crop } });
+      } else if (item.t === 'drawing') {
+        const from = { x: x + item.around.left, y: baseline - item.height + item.around.top };
+        for (const shape of item.shapes) this.drawShape(shape, from.x, from.y, 1, 0, ops, this.page?.number);
       } else if (item.t === 'math') {
         const drawn: DrawOp[] = [];
         item.draw(x, baseline, drawn);
         if (entry.tag !== undefined) item.display?.tag?.draw(x + entry.tag, baseline, drawn);
         for (const op of drawn) ops.push({ layer: 1, order: 0, op });
       } else if (item.t === 'anchor') {
-        anchors.push({ anchor: item.anchor, paraTop, lineTop: top, columnLeft: left });
+        anchors.push({ anchor: item.anchor, paraTop, lineTop: first ? paraTop : top, columnLeft: left });
       }
     }
     void width;
@@ -1676,18 +1746,19 @@ export class Typesetter {
       while (bands.length < ops.length) bands.push(band);
       if (line && starts[starts.length - 1] !== band) starts.push(band);
     };
+    const held = new Map<Anchor, { x: number; y: number }>();
     const place = (request: AnchorRequest) => {
       const at = this.anchorPosition(request, this.doc.sections[0], { width });
-      request.fixed = at;
+      held.set(request.anchor, at);
       exclusions.push(exclusionFor(request.anchor, at.x, at.y));
       spans.push({ top: at.y, bottom: at.y + request.anchor.height, owner: request.paraTop });
       reach = Math.max(reach, at.y + request.anchor.height + request.anchor.distance.bottom);
     };
 
-    blocks.forEach((block) => {
+    blocks.forEach((block, blockIndex) => {
       if (block.kind === 'table') {
         const result = this.tableFrame(block, 0, width, context);
-        for (const layered of result.ops) ops.push({ ...layered, op: translate(layered.op, 0, y) });
+        for (const layered of result.ops) ops.push(moved(layered, 0, y));
         tag(y);
         for (const request of result.anchors) anchors.push(shiftRequest(request, 0, y));
         y += result.height;
@@ -1697,10 +1768,12 @@ export class Typesetter {
       }
 
       const props = block.props;
-      let before = props.beforeAuto ? 14 : (props.before ?? 0);
+      // Automatic space is left out at the top and the bottom.
+      let before = props.beforeAuto ? (blockIndex > 0 ? 14 : 0) : (props.before ?? 0);
       before = Math.max(0, before - previousAfter);
-      let after = props.afterAuto ? 14 : (props.after ?? 0);
+      const after = props.afterAuto ? (blockIndex < blocks.length - 1 ? 14 : 0) : (props.after ?? 0);
 
+      const paraTop = y;
       y += before;
       const top = y;
       const items = itemsOf(block, context);
@@ -1713,7 +1786,7 @@ export class Typesetter {
         // moved a row whole rather than leave one line of a cell behind.
         const widow = props.widowControl !== false && lines.length > 1;
         for (const [lineIndex, line] of lines.entries()) {
-          this.drawLine(line, block, 0, width, y, ops, anchors, lineIndex === 0 ? y : top);
+          this.drawLine(line, block, 0, width, y, ops, anchors, paraTop, lineIndex === 0);
           tag(y);
           y += line.height;
           const count = lineIndex + 1;
@@ -1722,11 +1795,13 @@ export class Typesetter {
       } else {
         // As on the page: each line where it fits beside the objects.
         const breaker = new LineBreaker(block, items, width, context);
-        let paraTop = y;
         let started = false;
+        const request = (anchor: Anchor, lineTop: number): AnchorRequest => ({ anchor, paraTop, lineTop, columnLeft: 0 });
+        for (const item of items) if (item.t === 'anchor' && wraps(item.anchor) && !hangsFromLine(item.anchor)) place(request(item.anchor, paraTop));
         const bottoms: FrameResult['marks'] = [];
         while (!breaker.done()) {
           const full = breaker.attempt()!;
+          for (const { item } of full.line.placed) if (item.t === 'anchor' && wraps(item.anchor) && !held.has(item.anchor)) place(request(item.anchor, started ? y : y - before));
           const free = freeRanges(exclusions, y, y + full.line.height - full.line.hang, 0, width);
           const placed: Line[] = [];
           if (!free) placed.push(breaker.commit(full));
@@ -1739,14 +1814,18 @@ export class Typesetter {
           }
           if (placed.length === 0) {
             y = nextTry(y, full.line, free!);
-            if (!started) paraTop = y;
+            if (!started && !free!.tight) y += before;
             continue;
           }
           started = true;
           for (const line of placed) {
             const count = anchors.length;
             this.drawLine(line, block, 0, width, y, ops, anchors, paraTop);
-            for (const request of anchors.slice(count)) if (wraps(request.anchor)) place(request);
+            for (const drawn of anchors.slice(count)) {
+              if (!wraps(drawn.anchor)) continue;
+              if (!held.has(drawn.anchor)) place(drawn);
+              drawn.fixed = held.get(drawn.anchor);
+            }
           }
           tag(y);
           const tallest = placed.reduce((a, b) => (b.height > a.height ? b : a));
@@ -1962,7 +2041,7 @@ export class Typesetter {
       const free = spannedHeight - row.above - lastSpanned.below - (cellMargins.top ?? 0) - (cellMargins.bottom ?? 0) - box.frame.height;
       const dy = box.cell.vAlign === 'center' ? Math.max(0, free / 2) : box.cell.vAlign === 'bottom' ? Math.max(0, free) : 0;
       const dx = box.x0 + (cellMargins.left ?? 0);
-      for (const layered of box.frame.ops) ops.push({ ...layered, op: translate(layered.op, dx, contentTop + dy) });
+      for (const layered of box.frame.ops) ops.push(moved(layered, dx, contentTop + dy));
       for (const request of box.frame.anchors) anchors.push(shiftRequest(request, dx, contentTop + dy));
 
       const lastRowOfCell = source === undefined ? rowIndex + box.rowSpan - 1 >= rows.length - 1 || isLast : isLast;
@@ -2033,7 +2112,7 @@ export class Typesetter {
       const free = spannedHeight - row.above - lastSpanned.below - (cellMargins.top ?? 0) - (cellMargins.bottom ?? 0) - box.frame.height;
       const dy = box.cell.vAlign === 'center' ? Math.max(0, free / 2) : box.cell.vAlign === 'bottom' ? Math.max(0, free) : 0;
       const dx = x0 + (left?.width ?? 0) + (cellMargins.left ?? 0);
-      for (const layered of box.frame.ops) ops.push({ ...layered, op: translate(layered.op, dx, contentTop + dy) });
+      for (const layered of box.frame.ops) ops.push(moved(layered, dx, contentTop + dy));
       for (const request of box.frame.anchors) anchors.push(shiftRequest(request, dx, contentTop + dy));
 
       line(sides.top, x0, y0 + half(sides.top), x1, y0 + half(sides.top));
@@ -2222,6 +2301,7 @@ export class Typesetter {
   anchorPosition(request: AnchorRequest, section: Section, cell?: { width: number }): { x: number; y: number } {
     if (request.fixed) return request.fixed;
     const { anchor } = request;
+    const { effect } = anchor;
     const content = cell
       ? { left: 0, right: cell.width, top: 0, bottom: 0 }
       : {
@@ -2241,10 +2321,11 @@ export class Typesetter {
     else if (h.from === 'column' || h.from === 'margin' || h.from === 'insideMargin' || h.from === 'outsideMargin') {
       across = { from: h.from === 'column' ? request.columnLeft : content.left, to: content.right };
     }
-    let x = across.from;
+    let x: number;
     if (h.offset !== undefined) x = across.from + h.offset;
-    else if (h.align === 'center') x = (across.from + across.to - anchor.width) / 2;
-    else if (h.align === 'right' || h.align === 'outside') x = across.to - anchor.width;
+    else if (h.align === 'center') x = (across.from + across.to - anchor.width + effect.left - effect.right) / 2;
+    else if (h.align === 'right' || h.align === 'outside') x = across.to - anchor.width - effect.right;
+    else x = across.from + effect.left;
 
     const v = anchor.v;
     let down = { from: content.top, to: content.bottom };
@@ -2253,10 +2334,11 @@ export class Typesetter {
     else if (v.from === 'line') down = { from: request.lineTop, to: request.lineTop };
     else if (v.from === 'topMargin') down = { from: 0, to: content.top };
     else if (v.from === 'bottomMargin') down = { from: content.bottom, to: page.height };
-    let y = down.from;
+    let y: number;
     if (v.offset !== undefined) y = down.from + v.offset;
-    else if (v.align === 'center') y = (down.from + down.to - anchor.height) / 2;
-    else if (v.align === 'bottom' || v.align === 'outside') y = down.to - anchor.height;
+    else if (v.align === 'center') y = (down.from + down.to - anchor.height + effect.top - effect.bottom) / 2;
+    else if (v.align === 'bottom' || v.align === 'outside') y = down.to - anchor.height - effect.bottom;
+    else y = down.from + effect.top;
 
     return { x, y };
   }
@@ -2266,21 +2348,24 @@ export class Typesetter {
       const { anchor } = request;
       const { x, y } = this.anchorPosition(request, page.section);
       const layer = anchor.behind ? 0 : 2;
-      for (const shape of anchor.shapes) this.drawShape(shape, x, y, layer, anchor.z, page.ops, page);
+      for (const shape of anchor.shapes) this.drawShape(shape, x, y, layer, anchor.z, page.ops, page.number);
     }
   }
 
-  private drawShape(shape: Shape, originX: number, originY: number, layer: 0 | 1 | 2, order: number, ops: Layered[], page: PageState) {
+  private drawShape(shape: Shape, originX: number, originY: number, layer: 0 | 1 | 2, order: number, ops: Layered[], pageNumber?: number) {
     const x = originX + shape.x;
     const y = originY + shape.y;
 
     if (shape.kind === 'picture') {
-      ops.push({ layer, order, op: { kind: 'image', x, y, w: shape.w, h: shape.h, image: shape.image, crop: shape.crop } });
+      const { w, h, image, crop, rotation, flipH, flipV } = shape;
+      if (rotation % 360 === 0 && !flipH && !flipV) ops.push({ layer, order, op: { kind: 'image', x, y, w, h, image, crop } });
+      else ops.push({ layer, order, op: { kind: 'image', x: -w / 2, y: -h / 2, w, h, image, crop }, turn: turnTo(x + w / 2, y + h / 2, rotation, flipH, flipV) });
       return;
     }
 
     const { stroke } = shape;
-    const map = place({ x, y, w: shape.w, h: shape.h, rot: shape.rotation, flipH: shape.flipH, flipV: shape.flipV });
+    const box = { x, y, w: shape.w, h: shape.h, rot: shape.rotation, flipH: shape.flipH, flipV: shape.flipV };
+    const map = place(box);
     const draw = (d: string, paint: Omit<Extract<DrawOp, { kind: 'path' }>, 'kind' | 'd'>) => {
       if (d) ops.push({ layer, order, op: { kind: 'path', d, ...paint } });
     };
@@ -2300,26 +2385,27 @@ export class Typesetter {
     if (shape.text) {
       // The line is drawn astride the shape's edge; Word keeps the text off
       // its inner half too.
-      const inside = textRect(shape.geometry, shape.w, shape.h);
+      const { insets, turn, blocks, anchor, grows } = shape.text;
       const edge = (stroke?.width ?? 0) / 2;
-      const insets = {
-        left: shape.text.insets.left + inside.l + edge,
-        right: shape.text.insets.right + inside.r + edge,
-        top: shape.text.insets.top + inside.t + edge,
-        bottom: shape.text.insets.bottom + inside.b + edge,
-      };
-      const innerWidth = Math.max(1, shape.w - insets.left - insets.right);
-      const frame = this.frame(shape.text.blocks, innerWidth, { pageNumber: page.number });
+      let { l, t, r, b } = textRect(shape.geometry, shape.w, shape.h);
+      if (shape.flipH && !turn.upright) [l, r] = [r, l];
+      if (shape.flipV && !turn.upright) [t, b] = [b, t];
+      const keep = { l: l + insets.left + edge, t: t + insets.top + edge, r: r + insets.right + edge, b: b + insets.bottom + edge };
+      // Turned upright, the text keeps from the left what it kept from the top.
+      const from = placeText(box, turn, uprightOnSide(box, turn) ? { l: keep.t, t: keep.l, r: keep.b, b: keep.r } : keep, true);
+      const frame = this.frame(blocks, from.width, { pageNumber, vertical: turn.vertical !== 0 });
       // The space after the last paragraph counts as text. Text taller than
       // its box starts at the top however it is anchored, and is cut off
       // where the box's inside ends. Measured in Word.
-      const room = Math.max(0, shape.h - insets.top - insets.bottom);
-      const free = room - frame.height;
-      const dy = free <= 0 ? 0 : shape.text.anchor === 'center' ? free / 2 : shape.text.anchor === 'bottom' ? free : 0;
-      const dx = x + insets.left;
-      const top = y + insets.top + dy;
-      const clip = free < -0.5 && !shape.text.grows ? { top: y, bottom: top + room } : undefined;
-      for (const layered of frame.ops) ops.push({ layer, order: order + 0.5, op: translate(layered.op, dx, top), clip });
+      const free = from.room - frame.height;
+      const dy = free <= 0 ? 0 : anchor === 'center' ? free / 2 : anchor === 'bottom' ? free : 0;
+      const clip = free < -0.5 && !grows ? { top: -insets.top - edge, bottom: from.room } : undefined;
+      const turned = turnTo(from.x, from.y, from.angle);
+      for (const layered of frame.ops) {
+        const line = { ...moved(layered, 0, dy), layer, order: order + 0.5 };
+        const cut = { ...line, clip: line.clip ?? clip };
+        ops.push(from.angle === 0 ? moved(cut, from.x, from.y) : { ...cut, turn: cut.turn ? withinTurn(turned, cut.turn) : turned });
+      }
     }
   }
 
@@ -2341,7 +2427,7 @@ export class Typesetter {
         const top = section.height - section.margins.footer - frame.height;
         // Headers and footers sit beneath everything in the body, even
         // pictures set behind the text — a full-page cover image hides them.
-        for (const layered of frame.ops) page.ops.push({ layer: 0, order: CHROME_ORDER + layered.order, op: translate(layered.op, section.margins.left, top) });
+        for (const layered of frame.ops) page.ops.push({ ...moved(layered, section.margins.left, top), layer: 0, order: CHROME_ORDER + layered.order });
         for (const request of frame.anchors) {
           page.anchors.push(shiftRequest(request, section.margins.left, top));
         }
@@ -2351,7 +2437,7 @@ export class Typesetter {
       if (header) {
         const frame = this.frame(header, width, context);
         const top = section.margins.header;
-        for (const layered of frame.ops) page.ops.push({ layer: 0, order: CHROME_ORDER + layered.order, op: translate(layered.op, section.margins.left, top) });
+        for (const layered of frame.ops) page.ops.push({ ...moved(layered, section.margins.left, top), layer: 0, order: CHROME_ORDER + layered.order });
         for (const request of frame.anchors) {
           page.anchors.push(shiftRequest(request, section.margins.left, top));
         }
