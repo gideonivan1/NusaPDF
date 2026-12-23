@@ -2536,6 +2536,73 @@ console.log('\nWord -> PDF — gaya tabel');
     [sized(pair, { name: 't20', inside: { 11: big }, cell: '<w:tcW w:w="0" w:type="auto"/>' }), 't20b2k1', [36.2, 247.5, 291.1]],
     [sized([1000, 1000, 2000], { name: 't10', cell: '<w:tcW w:w="0" w:type="auto"/>', spans: { 1: [2, 1] }, inside: { 11: say('satu dua tiga empat lima enam tujuh delapan sembilan satu dua tiga empat lima enam tujuh delapan sembilan'), 21: say('satu dua tiga'), 22: say('W'.repeat(10)) } }), 't10b2k1', [36.2, 201.2, 483.9, 527.4]],
   ]);
+
+  // Files of other programs: what the cells ask for, and the grid, need not agree.
+  /** Rows of cells as [width, span, text]: twips, a percentage as '25%', or null for none. */
+  const asks = (rows, { name = 't1', grid = null, width = asking(0, 'auto'), fixed = false, props = '', rowProps = {} } = {}) => {
+    const cellWidth = (value) => (value === null ? '' : `<w:tcW w:w="${typeof value === 'string' ? parseFloat(value) * 50 : value}" w:type="${typeof value === 'string' ? 'pct' : 'dxa'}"/>`);
+    const cell = (item, row, index) => {
+      const [value, span = 1, text] = Array.isArray(item) ? item : [item];
+      return `<w:tc><w:tcPr>${cellWidth(value)}<w:gridSpan w:val="${span}"/></w:tcPr>${text ? say(text) : ''}${say(`${name}b${row}k${index}`)}</w:tc>`;
+    };
+    return `<w:tbl><w:tblPr>${width}${props}${black}${fixed ? '<w:tblLayout w:type="fixed"/>' : ''}</w:tblPr>${grid ? `<w:tblGrid>${grid.map((column) => `<w:gridCol w:w="${column}"/>`).join('')}</w:tblGrid>` : ''}${rows.map((row, at) => `<w:tr><w:trPr>${rowProps[at + 1] ?? ''}</w:trPr>${row.map((item, index) => cell(item, at + 1, index + 1)).join('')}</w:tr>`).join('')}</w:tbl>`;
+  };
+  const nine = 'satu dua tiga empat lima enam tujuh delapan sembilan';
+  const four = `${nine} `.repeat(4);
+
+  await checkColumns('lebar yang diminta sel mengalahkan kisi, yang terbesar di tiap kolom', [
+    [asks([[3600, 1200], [1200, 3600]], { grid: [2400, 2400] }), 't1b2k1', [36.2, 216, 396.1]],
+    [asks([[3600, 1200], [1200, 3600]], { grid: [2400, 2400], fixed: true }), 't1b2k1', [36.2, 216.2, 396.1]],
+    [asks([[3000, 2000, 1000], [3000, 2000, 1000]], { grid: [100, 100, 100], fixed: true }), 't1b2k1', [36.2, 186.2, 286.1, 336.1]],
+    [asks([[3600, 1200], [null, null]], { grid: [2400, 2400], fixed: true }), 't1b2k1', [36.2, 216.2, 336.1]],
+  ]);
+  await checkColumns('banyaknya kolom menurut selnya, bukan kisinya', [
+    [asks([[3000, 2000], [3000, 2000]], { grid: [2400] }), 't1b2k1', [36.2, 186, 286.1]],
+    [asks([[3000, 2000], [3000, 2000]], { grid: [2400, 2400, 2400], fixed: true }), 't1b2k1', [36.2, 186.2, 286.1]],
+    [asks([[3600, 1200], [3600, 1200]]), 't1b2k1', [36.2, 216, 276.1]],
+  ]);
+  await checkColumns('kolom yang tidak meminta lebar mengikuti teksnya dan menampung sisanya', [
+    [asks([[null, null, null], [null, null, null]], { grid: [100, 100, 100] }), 't1b2k1', [36.2, 74.9, 113.5, 152]],
+    [asks([[3600, null], [3600, null]], { name: 't10', width: asking(8000) }), 't10b2k1', [36.2, 216.2, 436]],
+    [asks([[4000, [null, 1, four], [null, 1, nine]], [4000, [null, 1, four], [null, 1, nine]]], { width: asking(7000) }), 't1b2k1', [36.2, 236, 329.5, 386]],
+    [asks([[null, null, null], [null, null, null]], { grid: [100, 100, 100], width: asking(5000, 'pct') }), 't1b2k1', [36.2, 210.6, 384.9, 559.1]],
+  ]);
+  await checkColumns('kolom berpersen didahulukan, lalu yang berlebar tetap', [
+    [asks([['30%', 1200, 1800], ['30%', 1200, 1800]], { width: asking(9000) }), 't1b2k1', [36.2, 171, 297.1, 486]],
+    [asks([['70%', 4000, 4000], ['70%', 4000, 4000]], { width: asking(7000) }), 't1b2k1', [36.2, 281, 333.6, 386]],
+    [asks([['50%', 2000], ['50%', 2000]]), 't1b2k1', [36.2, 136, 236.1]],
+    [asks([['40%', '20%'], ['40%', '20%']], { name: 't2' }), 't2b2k1', [36.2, 164.9, 229.2]],
+    [asks([['40%', '20%'], ['40%', '20%']], { name: 't19', width: asking(5000, 'pct'), fixed: true }), 't19b2k1', [36.2, 384.7, 559.1]],
+  ]);
+  await checkColumns('kolom tetap yang harus menyusut menyisakan margin selnya', [
+    [asks([[3600, 1200], [3600, 1200]], { width: asking(3000), fixed: true }), 't1b2k1', [36.2, 146.2, 186.2]],
+    [asks([[3600, 1800], [3600, 1800]], { width: asking(4800), fixed: true }), 't1b2k1', [36.2, 195.7, 276.1]],
+  ]);
+  const crossed = asks([[1000, 1500, [2000, 2]], [[2600, 3], 1200]]);
+  await checkColumns('sel gabungan menetapkan tepi kolom dari kiri ke kanan', [
+    [asks([[[6000, 2], 1500], [1200, 1800, 1500]]), 't1b2k1', [36.2, 96.2, 336, 411]],
+    [asks([[[3000, 2], 1500], [1500, [4000, 2]]]), 't1b2k1', [36.2, 111.2, 311]],
+    [asks([[[5000, 2], 900], [null, 1200, 900]]), 't1b2k1', [36.2, 134.1, 286, 331.1]],
+    [crossed, 't1b1k1', [36.2, 86.1, 161.1, 261.1]],
+    [crossed, 't1b2k1', [36.2, 166.1, 261]],
+  ]);
+  await checkColumns('baris yang mulai lebih kanan atau berakhir lebih awal ikut dihitung', [
+    [asks([[1200, 1800, 900], [1800, 900]], { grid: [1500, 1500, 1500], rowProps: { 2: '<w:gridBefore w:val="1"/><w:wBefore w:w="2000" w:type="dxa"/>' } }), 't1b1k1', [36.2, 136.2, 226.2, 271]],
+    [asks([[1200, 1800, 900], [1200, 1800]], { grid: [1500, 1500, 1500] }), 't1b1k1', [36.2, 96.2, 186, 261]],
+  ]);
+
+  const placed = async (body, names) => {
+    const { cells } = await read('', body);
+    return names.map((name) => cells.find((cell) => cell.text === name)?.x ?? NaN);
+  };
+  const spaced = (width) => asks([[1200, 1800, 900], [1200, 1800, 900]], { width, props: '<w:tblCellSpacing w:w="60" w:type="dxa"/>' });
+  const texts = ['t1b1k1', 't1b1k2', 't1b1k3'];
+  const gaps = [...(await placed(spaced(asking(0, 'auto')), texts)), ...(await placed(spaced(asking(6000)), texts))];
+  checkThat('jarak antarsel ditambahkan di luar lebar yang diminta sel', gaps.every((x, index) => Math.abs(x - [48.1, 114.1, 210.2, 48.1, 139.1, 272.5][index]) < 0.3), gaps.map((x) => x.toFixed(1)).join(' '));
+  const heavy = black.replaceAll('w:sz="4"', 'w:sz="24"');
+  const tight = asks([[null], [null]], { name: 't19', props: '<w:tblCellMar><w:left w:w="0" w:type="dxa"/><w:right w:w="0" w:type="dxa"/></w:tblCellMar>' }).replace(black, heavy);
+  const [upright19, [start19]] = [await uprights(tight, 't19b2k1'), await placed(tight, ['t19b1k1'])];
+  checkThat('garis yang lebih tebal daripada margin sel menggeser teks dan melebarkan kolom', Math.abs(start19 - 39) < 0.15 && [37.5, 73.3].every((x, index) => Math.abs(x - upright19[index]) < 0.2), `${start19} ${upright19.join(' ')}`);
 }
 
 /* ================================================== Word -> PDF: equations */

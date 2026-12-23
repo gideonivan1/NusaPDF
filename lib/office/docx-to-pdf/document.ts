@@ -118,6 +118,10 @@ export interface Row {
   header: boolean;
   cantSplit: boolean;
   gridBefore: number;
+  /** What the columns left out before and after the cells ask for. */
+  before?: TableWidth;
+  after?: TableWidth;
+  gridAfter: number;
   cells: Cell[];
 }
 
@@ -730,8 +734,8 @@ class Parser {
     const style = this.styles.tableStyle(direct?.styleId);
     const props = mergeTable(style.table, direct);
     // Word's built-in cell margins come with its default table style. Measured:
-    // in a document that has none, text touches the cell's edge.
-    const side = this.styles.defaultTableStyle ? 5.4 : 0;
+    // in a document that has none, text all but touches the cell's edge.
+    const side = this.styles.defaultTableStyle ? 5.4 : 0.5;
     props.cellMargins = { left: side, right: side, top: 0, bottom: 0, ...props.cellMargins };
 
     const grid = children(child(node, 'tblGrid'), 'gridCol').map((col) => (num(attr(col, 'w')) ?? 0) / 20);
@@ -759,6 +763,9 @@ class Parser {
         header: isHeader(rowNode),
         cantSplit: toggle(child(trPr, 'cantSplit')) ?? false,
         gridBefore: num(val(child(trPr, 'gridBefore'))) ?? 0,
+        before: parseTableWidth(child(trPr, 'wBefore')),
+        after: parseTableWidth(child(trPr, 'wAfter')),
+        gridAfter: num(val(child(trPr, 'gridAfter'))) ?? 0,
         cells: [],
       };
 
@@ -807,12 +814,10 @@ class Parser {
       rows.push(row);
     });
 
-    // A grid missing from the file is rebuilt from the first row's cell widths.
-    if (grid.length === 0 && rowNodes[0]) {
-      for (const cellNode of children(rowNodes[0], 'tc')) {
-        grid.push((num(attr(path(cellNode, 'tcPr', 'tcW'), 'w')) ?? 1440) / 20);
-      }
-    }
+    // The cells decide how many columns there are, not the grid.
+    const columns = Math.max(0, ...rows.map((row) => row.gridBefore + row.gridAfter + row.cells.reduce((sum, cell) => sum + Math.max(1, cell.span), 0)));
+    while (grid.length < columns) grid.push(0);
+    grid.length = columns;
 
     // Boxes do not move a table: measured, it stays at the margin.
     return { kind: 'table', props, grid, rows, boxes: this.boxes(path(node, 'tr', 'trPr')) };

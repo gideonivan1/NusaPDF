@@ -15,9 +15,9 @@ import type { Anchor, Block, Cell, DocxDocument, Inline, Paragraph, Section, Sha
 import { drawBorder, ParagraphBox, raised, stronger, thickness } from './borders';
 import { Face, fileFor, halfPoint, mapSymbols, symbolMetrics, widthTable } from './fonts';
 import { setMath, type MathAlign, type MathPiece } from './math';
-import { columnNeeds, fittedGrid, fixedGrid, type CellWidth } from './table-grid';
+import { columnNeeds, fittedGrid, fixedGrid, naturalWidth, type CellWidth } from './table-grid';
 import { drawGrounds, drawRules, type Span } from './underline';
-import { automaticColor, formatNumber, type BorderLine, type CellMargins, type ParaProps, type RunProps, type TabStop } from './styles';
+import { automaticColor, formatNumber, type BorderLine, type CellMargins, type ParaProps, type RunProps, type TableWidth, type TabStop } from './styles';
 
 /* ==========================================================================
    Output
@@ -1988,10 +1988,24 @@ export class Typesetter {
     const { width, indent = 0, align } = table.props;
     const [before, after] = this.outerHalves(table);
     const around = before + after + (align === 'center' || align === 'right' ? 0 : Math.max(0, indent));
-    const { min, want } = columnNeeds(table.grid, this.cellWidths(table), 0);
-    const total = (values: number[]) => values.reduce((sum, value) => sum + value, 0);
-    const asked = width?.type === 'points' && width.value > 0 ? Math.max(width.value, total(min)) : undefined;
-    return { min: (asked ?? total(min)) + around, max: (asked ?? total(want)) + around };
+    const columns = columnNeeds(table.grid.length, this.cellWidths(table));
+    const least = columns.reduce((sum, { min }) => sum + min, 0);
+    const asked = width?.type === 'points' && width.value > 0 ? Math.max(width.value, least) : undefined;
+    return { min: (asked ?? least) + around, max: (asked ?? naturalWidth(columns)) + around };
+  }
+
+  /**
+   * What a cell keeps clear left and right of its text: its margins, or where
+   * they are narrower, the halves of its borders that lie inside it. A cell
+   * with space around it has its borders beside its margins instead.
+   */
+  private sides(table: Table, cell: Cell, column: number, columns: number): { left: number; right: number } {
+    const { left = 0, right = 0 } = { ...table.props.cellMargins, ...cell.margins };
+    if (table.props.cellSpacing) return { left, right };
+    const before = thicknessOf(this.edge(table, cell, 'left', column === 0)) / 2;
+    const after = thicknessOf(this.edge(table, cell, 'right', column + Math.max(1, cell.span) >= columns)) / 2;
+    const own = Math.max(left, before);
+    return { left: own, right: Math.max(right, before + after - own) };
   }
 
   private cellWidths(table: Table): CellWidth[] {
@@ -2001,23 +2015,31 @@ export class Typesetter {
     const out: CellWidth[] = [];
     for (const row of table.rows) {
       let column = row.gridBefore;
+      const empty = { min: 0, max: 0, bare: 0 };
+      if (column > 0 && row.before?.value) out.push({ from: 0, to: column, ...empty, asked: row.before });
       for (const cell of row.cells) {
         const span = Math.max(1, cell.span);
         const [from, to] = [Math.min(column, columns), Math.min(column + span, columns)];
-        const margins = { ...table.props.cellMargins, ...cell.margins };
-        let around = (margins.left ?? 0) + (margins.right ?? 0);
+        const sides = this.sides(table, cell, column, columns);
+        let around = sides.left + sides.right;
+        let gap = 0;
         if (table.props.cellSpacing) {
           const own = this.spacedCell(table, { cell, column, span, x0: 0, x1: 0 }, columns);
-          around += own.x0 - own.x1 + (own.left?.width ?? 0) + (own.right?.width ?? 0);
+          gap = own.x0 - own.x1;
+          around += gap + (own.left?.width ?? 0) + (own.right?.width ?? 0);
         }
         // What a vertically merged cell holds below its first row is not shown.
         const { min, max } = this.contentWidths(cell.vMerge === 'continue' ? [] : cell.blocks);
-        const box: CellWidth = { from, to, min: min + around, max: max + around, bare: around, asked: cell.width };
+        const box: CellWidth = { from, to, min: min + around, max: max + around, bare: around, gap, asked: cell.width };
         // Text that is not to wrap still does in a cell of a given width, which then does not shrink.
         if (cell.noWrap) box.min = Math.max(box.min, cell.width?.value ? (cell.width.type === 'points' ? cell.width.value : 0) : box.max);
         out.push(box);
         column += span;
       }
+      // A row that just ends early leaves its last columns as wide as the grid has them.
+      const rest: TableWidth = { type: 'points', value: table.grid.slice(column).reduce((sum, value) => sum + value, 0) };
+      const after = row.gridAfter ? row.after : rest;
+      if (column < columns && after?.value) out.push({ from: column, to: columns, ...empty, asked: after });
     }
     this.cellWidthsOf.set(table, out);
     return out;
@@ -2031,14 +2053,17 @@ export class Typesetter {
   }
 
   private columnGrid(table: Table, width: number, within: LayoutContext['within']): number[] {
-    const { indent = 0, align, cellMargins } = table.props;
+    const { indent = 0, align, cellMargins, cellSpacing = 0 } = table.props;
     const [before, after] = this.outerHalves(table);
     let room = width;
     if (align !== 'center' && align !== 'right') room -= within ? Math.max(0, indent) : indent;
     // Before Word 2013 the text, not the cells' edges, lined up with the margins.
-    if (this.doc.settings.compatibility < 15 && !within) room += (cellMargins?.left ?? 0) + (cellMargins?.right ?? 0);
-    else room -= before + after;
-    if (this.isFixed(table, within)) return fixedGrid(table.grid, table.props.width, room);
+    if (this.doc.settings.compatibility < 15 && !within) {
+      room += (cellMargins?.left ?? 0) + (cellMargins?.right ?? 0);
+      if (cellSpacing > 0) room += 4 * cellSpacing + 2 * (before + after);
+    } else room -= before + after;
+    room = Math.max(1, room);
+    if (this.isFixed(table, within)) return fixedGrid(table.grid, this.cellWidths(table), table.props.width, room);
     return fittedGrid(table.grid, this.cellWidths(table), table.props.width, room);
   }
 
@@ -2208,13 +2233,13 @@ export class Typesetter {
           column += span;
           continue;
         }
-        const cellMargins = { ...margins, ...cell.margins };
+        const sides = this.sides(table, cell, column, edges.length - 1);
         let room = x1 - x0;
         if (spacing > 0) {
           const own = this.spacedCell(table, { cell, column, span, x0, x1 }, edges.length - 1);
           room = own.x1 - own.x0 - (own.left?.width ?? 0) - (own.right?.width ?? 0);
         }
-        const inner = Math.max(1, room - (cellMargins.left ?? 0) - (cellMargins.right ?? 0));
+        const inner = Math.max(1, room - sides.left - sides.right);
         const box: CellBox = {
           cell,
           column,
@@ -2317,7 +2342,7 @@ export class Typesetter {
       const contentTop = top + row.above + (cellMargins.top ?? 0);
       const free = spannedHeight - row.above - lastSpanned.below - (cellMargins.top ?? 0) - (cellMargins.bottom ?? 0) - box.frame.height;
       const dy = box.cell.vAlign === 'center' ? Math.max(0, free / 2) : box.cell.vAlign === 'bottom' ? Math.max(0, free) : 0;
-      const dx = box.x0 + (cellMargins.left ?? 0);
+      const dx = box.x0 + this.sides(table, box.cell, box.column, edges.length - 1).left;
       for (const layered of box.frame.ops) ops.push(moved(layered, dx, contentTop + dy));
       for (const request of box.frame.anchors) anchors.push(shiftRequest(request, dx, contentTop + dy));
     }
