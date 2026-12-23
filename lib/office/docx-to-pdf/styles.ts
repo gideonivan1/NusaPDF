@@ -3,8 +3,9 @@
  *
  * A run's final look is the merge, in order, of: document defaults → table
  * style → paragraph style chain → character style chain → direct formatting.
- * Paragraphs follow the same order with numbering-level properties slotted in
- * between the paragraph style and direct formatting. Getting this order right
+ * Paragraphs follow the same order, with a list level's indents slotted in just
+ * before the properties that name the list, in a style or on the paragraph
+ * itself. Getting this order right
  * is most of what makes the output look like Word: the body text of the test
  * report is Arial 12 at 1.5 spacing purely through the "List Paragraph" style
  * and the table text is single-spaced purely through "Table Grid".
@@ -495,8 +496,10 @@ export class StyleSheet {
   readonly defaultTableStyle?: string;
   private readonly styles = new Map<string, RawStyle>();
   private readonly paraCache = new Map<string, { para: ParaProps; run: RunProps }>();
+  private readonly numbering: Numbering;
 
-  constructor(xml: string | null) {
+  constructor(xml: string | null, numbering: Numbering) {
+    this.numbering = numbering;
     this.defaultRun = { font: undefined, fontTheme: 'minorHAnsi', size: 10 };
     this.defaultPara = {};
     if (!xml) return;
@@ -545,7 +548,7 @@ export class StyleSheet {
     if (cached) return cached;
     const chain = this.chain(key);
     const result = {
-      para: mergePara(...chain.map((style) => style.para)),
+      para: chain.reduce<ParaProps>((para, style) => this.numbering.apply(para, style.para), {}),
       run: mergeRun(...chain.map((style) => style.run)),
     };
     this.paraCache.set(key, result);
@@ -645,6 +648,19 @@ export class Numbering {
     const instance = this.instances.get(numId);
     if (!instance) return undefined;
     return instance.overrides.get(ilvl)?.level ?? this.abstracts.get(instance.abstractId)?.get(ilvl);
+  }
+
+  /**
+   * Adds a layer of paragraph properties. A layer that names a list (or another
+   * level of it) brings in that level's indents: they replace what was set
+   * before, and the layer's own indents replace them. Leaving a list (numId 0)
+   * clears the indents. Measured in Word over some 100 combinations.
+   */
+  apply(base: ParaProps, layer: ParaProps | undefined): ParaProps {
+    if (layer?.numId === undefined && layer?.ilvl === undefined) return mergePara(base, layer);
+    const numId = layer.numId ?? base.numId;
+    const list = numId === '0' ? { indLeft: 0, firstLine: 0 } : this.level(numId, layer.ilvl ?? base.ilvl ?? 0)?.para;
+    return mergePara(base, list, layer);
   }
 
   /** Advances the list counter and returns the label text for this paragraph. */

@@ -1008,6 +1008,88 @@ console.log('\nWord -> PDF — bagian dan nomor halaman');
   checkThat('kepala halaman yang diwarisi diukur ulang di halaman melintang', starts[0] - starts[1] > 30 && Math.abs(starts[0] - starts[2]) < 0.1, starts.join(', '));
 }
 
+/* ================================ Word -> PDF: list numbers and their indents */
+console.log('\nWord -> PDF — nomor subjudul dan daftar');
+{
+  const { zipSync, strToU8 } = await import('fflate');
+  const pdfjs = await import('pdfjs-dist/legacy/build/pdf.mjs');
+  const { convertDocxToPdf } = await import('../lib/office/docx-to-pdf/index.ts');
+
+  const W = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"';
+  const REL = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
+  const MIME = 'application/vnd.openxmlformats-officedocument.wordprocessingml';
+  const PACK = 'http://schemas.openxmlformats.org/package/2006';
+  const ind = (left, hanging) => `<w:ind${left === undefined ? '' : ` w:left="${left}"`}${hanging === undefined ? '' : ` w:hanging="${hanging}"`}/>`;
+  const list = (id) => `<w:numPr><w:ilvl w:val="0"/><w:numId w:val="${id}"/></w:numPr>`;
+  const style = (id, properties, base = 'Normal') =>
+    `<w:style w:type="paragraph" w:customStyle="1" w:styleId="${id}"><w:name w:val="${id}"/><w:basedOn w:val="${base}"/><w:pPr>${properties}</w:pPr></w:style>`;
+  const HIDDEN = '<w:rPr><w:vanish/></w:rPr>';
+  const p = (text, properties = '', mark = '') =>
+    `<w:p><w:pPr>${properties}${mark}</w:pPr>${text ? `<w:r><w:t xml:space="preserve">${text}</w:t></w:r>` : ''}</w:p>`;
+  const styled = (text, id, properties = '') => p(text, `<w:pStyle w:val="${id}"/>${properties}`);
+
+  /** Lists 1–9 all set their text at 1000 and the number 400 before it; a style may own one. */
+  const typeset = async (body, styles = '', owners = {}) => {
+    const ids = [1, 2, 3, 4, 5, 6, 7, 8, 9];
+    const files = {
+      '[Content_Types].xml': `<Types xmlns="${PACK}/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="${MIME}.document.main+xml"/><Override PartName="/word/styles.xml" ContentType="${MIME}.styles+xml"/><Override PartName="/word/numbering.xml" ContentType="${MIME}.numbering+xml"/></Types>`,
+      '_rels/.rels': `<Relationships xmlns="${PACK}/relationships"><Relationship Id="doc" Type="${REL}/officeDocument" Target="word/document.xml"/></Relationships>`,
+      'word/_rels/document.xml.rels': `<Relationships xmlns="${PACK}/relationships"><Relationship Id="s" Type="${REL}/styles" Target="styles.xml"/><Relationship Id="n" Type="${REL}/numbering" Target="numbering.xml"/></Relationships>`,
+      'word/styles.xml': `<w:styles ${W}><w:docDefaults><w:rPrDefault><w:rPr><w:rFonts w:ascii="Times New Roman" w:hAnsi="Times New Roman"/><w:sz w:val="20"/></w:rPr></w:rPrDefault><w:pPrDefault/></w:docDefaults><w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/></w:style>${styles}</w:styles>`,
+      'word/numbering.xml': `<w:numbering ${W}>${ids.map((id) => `<w:abstractNum w:abstractNumId="${id}"><w:multiLevelType w:val="multilevel"/><w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="decimal"/>${owners[id] ? `<w:pStyle w:val="${owners[id]}"/>` : ''}<w:lvlText w:val="%1)"/><w:lvlJc w:val="left"/><w:pPr>${ind(1000, 400)}</w:pPr></w:lvl></w:abstractNum>`).join('')}${ids.map((id) => `<w:num w:numId="${id}"><w:abstractNumId w:val="${id}"/></w:num>`).join('')}</w:numbering>`,
+      'word/document.xml': `<w:document ${W}><w:body>${body}<w:sectPr><w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="1000" w:right="1440" w:bottom="1000" w:left="1440" w:header="500" w:footer="500" w:gutter="0"/></w:sectPr></w:body></w:document>`,
+    };
+    const docx = zipSync(Object.fromEntries(Object.entries(files).map(([name, xml]) => [name, strToU8(xml)])));
+    const bytes = await convertDocxToPdf(docx.buffer.slice(docx.byteOffset, docx.byteOffset + docx.byteLength), {
+      loadFont: async (file) => new Uint8Array(readFileSync(new URL(`../public/fonts/${file}`, import.meta.url))),
+    });
+    const page = await (await pdfjs.getDocument({ data: bytes, verbosity: 0 }).promise).getPage(1);
+    const lines = new Map();
+    for (const item of (await page.getTextContent()).items) {
+      if (!item.str?.trim()) continue;
+      const y = Math.round(item.transform[5]);
+      // Twips from the left margin, as Word files state them.
+      lines.set(y, [...(lines.get(y) ?? []), `${item.str.trim()}@${Math.round(item.transform[4] - 72) * 20}`]);
+    }
+    return [...lines].sort(([a], [b]) => b - a).map(([, items]) => items.join(' '));
+  };
+
+  // What is expected below is what Word makes of the same documents.
+  const styles =
+    style('A', list(1) + ind(700, 300)) +
+    style('B', ind(700, 300)) +
+    style('BA', list(2), 'B') +
+    style('AA', list(3), 'A') +
+    style('AB', ind(900), 'A') +
+    style('AC', '<w:jc w:val="left"/>', 'A');
+  const owners = { 1: 'A', 2: 'BA', 3: 'AA' };
+  check(
+    'jorokan yang ditulis di gaya bernomor mengalahkan jorokan daftarnya, juga di gaya turunannya',
+    await typeset(styled('a', 'A') + styled('b', 'AC') + styled('c', 'AB'), styles, owners),
+    ['1)@400 a@700', '2)@400 b@700', '3)@600 c@900'],
+  );
+  check(
+    'gaya yang memasang daftar sendiri memakai jorokan daftar itu, bukan warisan gaya induknya',
+    await typeset(styled('a', 'BA') + styled('b', 'AA'), styles, owners),
+    ['1)@600 a@1000', '1)@600 b@1000'],
+  );
+  check(
+    'daftar yang dipasang langsung mengalahkan gaya, dan jorokan langsung mengalahkan keduanya',
+    await typeset(styled('a', 'A', list(4)) + styled('b', 'A', list(4) + ind(900)) + styled('c', 'A', ind(900)), styles, owners),
+    ['1)@600 a@1000', '2)@500 b@900', '1)@600 c@900'],
+  );
+  check(
+    'paragraf yang dikeluarkan dari daftar kembali ke tepi kiri',
+    await typeset(styled('a', 'A', list(0)) + styled('b', 'A', list(0) + ind(900)), styles, owners),
+    ['a@0', 'b@900'],
+  );
+
+  const hidden = await typeset(p('', list(5) + ind(3000), HIDDEN) + p('a', list(6)) + p('', list(6), HIDDEN) + p('b', list(6)));
+  check('paragraf kosong tersembunyi tidak menghilangkan nomor subjudul sesudahnya', hidden, ['1)@600 a@1000', '3)@600 b@1000']);
+  const joined = await typeset(p('Judul ', list(7), HIDDEN) + p('lanjutannya'));
+  checkThat('judul yang disambung teks di baris yang sama tetap bernomor', joined.length === 1 && joined[0].startsWith('1)@600 Judul') && joined[0].includes('lanjutannya'), joined.join(' | '));
+}
+
 /* ================================================== Word -> PDF: equations */
 console.log('\nWord -> PDF — persamaan');
 {

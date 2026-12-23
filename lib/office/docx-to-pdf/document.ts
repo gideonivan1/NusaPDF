@@ -270,8 +270,8 @@ class Parser {
 
   constructor(files: Files) {
     this.files = files;
-    this.styles = new StyleSheet(text(files, 'word/styles.xml'));
     this.numbering = new Numbering(text(files, 'word/numbering.xml'));
+    this.styles = new StyleSheet(text(files, 'word/styles.xml'), this.numbering);
     this.theme = parseTheme(text(files, 'word/theme/theme1.xml'));
     this.settings = parseSettings(text(files, 'word/settings.xml'));
   }
@@ -430,13 +430,7 @@ class Parser {
     const ilvl = direct?.ilvl ?? style.para.ilvl ?? 0;
     const level = this.numbering.level(numId, ilvl);
 
-    const props = mergePara(
-      this.styles.defaultPara,
-      context.tablePara,
-      style.para,
-      level?.para,
-      direct,
-    );
+    const props = this.numbering.apply(mergePara(this.styles.defaultPara, context.tablePara, style.para), direct);
     props.styleId = styleId;
 
     const baseRun = mergeRun(this.styles.defaultRun, context.tableRun, style.run);
@@ -1054,8 +1048,11 @@ function joinHiddenMarks(blocks: Block[]): Block[] {
       // A hidden mark (a style separator) runs the two paragraphs together.
       // The joined paragraph is laid out with the first one's formatting —
       // measured: a Heading 1 joined to a Normal paragraph kept 1.5 spacing
-      // and its keep-with-next.
-      blocks[index + 1] = { ...block, inlines: [...block.inlines, ...next.inlines], mark: next.mark };
+      // and its keep-with-next. Its number shows, though its mark is hidden;
+      // with nothing in it, it leaves no trace but the count of its list.
+      if (block.inlines.length === 0) continue;
+      const label = block.label && { ...block.label, props: { ...block.label.props, vanish: undefined } };
+      blocks[index + 1] = { ...block, label, inlines: [...block.inlines, ...next.inlines], mark: next.mark };
       continue;
     }
     out.push(block);
