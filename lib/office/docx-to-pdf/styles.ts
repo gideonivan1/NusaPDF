@@ -25,6 +25,7 @@ export interface RunProps {
   italic?: boolean;
   /** Points. */
   size?: number;
+  /** 'auto', like none at all: black, or white on a dark ground. */
   color?: string;
   underline?: string;
   /** Where it differs from the text's. */
@@ -186,21 +187,23 @@ export function mergeTable(...layers: (TableProps | undefined)[]): TableProps {
    Parsing
    ========================================================================== */
 
+/** As Word's own PDF export writes them. */
 const HIGHLIGHT: Record<string, string> = {
+  none: '',
   yellow: '#FFFF00',
   green: '#00FF00',
   cyan: '#00FFFF',
   magenta: '#FF00FF',
   blue: '#0000FF',
   red: '#FF0000',
-  darkBlue: '#000080',
-  darkCyan: '#008080',
-  darkGreen: '#008000',
+  darkBlue: '#00008B',
+  darkCyan: '#008B8B',
+  darkGreen: '#006400',
   darkMagenta: '#800080',
-  darkRed: '#800000',
+  darkRed: '#8B0000',
   darkYellow: '#808000',
-  darkGray: '#808080',
-  lightGray: '#C0C0C0',
+  darkGray: '#A9A9A9',
+  lightGray: '#D3D3D3',
   black: '#000000',
   white: '#FFFFFF',
 };
@@ -228,7 +231,7 @@ export function parseRunProps(rPr: Element | undefined): RunProps | undefined {
   if (size !== undefined) props.size = size / 2;
 
   const colorElement = child(rPr, 'color');
-  if (colorElement) props.color = color(val(colorElement)) ?? (val(colorElement) === 'auto' ? '#000000' : undefined);
+  if (colorElement) props.color = color(val(colorElement)) ?? (val(colorElement) === 'auto' ? 'auto' : undefined);
 
   const underline = child(rPr, 'u');
   if (underline) {
@@ -248,10 +251,10 @@ export function parseRunProps(rPr: Element | undefined): RunProps | undefined {
   if (position !== undefined) props.position = position / 2;
 
   const highlight = val(child(rPr, 'highlight'));
-  if (highlight && highlight !== 'none') props.highlight = HIGHLIGHT[highlight];
+  if (highlight) props.highlight = HIGHLIGHT[highlight];
 
   const shd = child(rPr, 'shd');
-  if (shd) props.shading = color(attr(shd, 'fill'));
+  if (shd) props.shading = shadingColor(shd);
 
   const spacing = num(val(child(rPr, 'spacing')));
   if (spacing !== undefined) props.spacing = spacing / 20;
@@ -364,7 +367,7 @@ export function parseParaProps(pPr: Element | undefined): ParaProps | undefined 
   }
 
   const shd = child(pPr, 'shd');
-  if (shd) props.shading = color(attr(shd, 'fill'));
+  if (shd) props.shading = shadingColor(shd);
 
   const outline = num(val(child(pPr, 'outlineLvl')));
   if (outline !== undefined) props.outlineLvl = outline;
@@ -420,7 +423,7 @@ export function parseTableProps(tblPr: Element | undefined): TableProps | undefi
   const jc = val(child(tblPr, 'jc'));
   if (jc) props.align = jc === 'center' ? 'center' : jc === 'right' || jc === 'end' ? 'right' : 'left';
   const shd = child(tblPr, 'shd');
-  if (shd) props.shading = color(attr(shd, 'fill'));
+  if (shd) props.shading = shadingColor(shd);
   const spacing = child(tblPr, 'tblCellSpacing');
   if (spacing && (attr(spacing, 'type') ?? 'dxa') === 'dxa') props.cellSpacing = twips(num(attr(spacing, 'w')));
   const floating = child(tblPr, 'tblpPr');
@@ -442,9 +445,46 @@ export function parseTableProps(tblPr: Element | undefined): TableProps | undefi
   return props;
 }
 
+/** How much of a pattern is in its own colour, where the name does not say: stripes and lattices, drawn as an even tint. */
+const PATTERNS: Record<string, number> = {
+  solid: 1,
+  horzStripe: 0.5,
+  vertStripe: 0.5,
+  diagStripe: 0.5,
+  reverseDiagStripe: 0.5,
+  horzCross: 0.75,
+  diagCross: 0.75,
+  thinHorzStripe: 0.25,
+  thinVertStripe: 0.25,
+  thinDiagStripe: 0.25,
+  thinReverseDiagStripe: 0.25,
+  thinHorzCross: 0.44,
+  thinDiagCross: 0.44,
+  pct12: 0.125,
+  pct37: 0.375,
+  pct62: 0.625,
+  pct87: 0.875,
+};
+
+/** The colour of `w:shd`: its fill, with a pattern's own colour mixed in. */
 export function shadingColor(element: Element | undefined): string | undefined {
   if (!element) return undefined;
-  return color(attr(element, 'fill'));
+  const pattern = val(element) ?? 'clear';
+  if (pattern === 'nil') return undefined;
+  const fill = color(attr(element, 'fill'));
+  const share = PATTERNS[pattern] ?? (/^pct\d+$/.test(pattern) ? Number(pattern.slice(3)) / 100 : 0);
+  if (share === 0) return fill;
+  const [ground, ink] = [channels(fill ?? '#FFFFFF'), channels(color(attr(element, 'color')) ?? '#000000')];
+  return `#${ground.map((value, index) => Math.ceil(value + (ink[index] - value) * share - 0.5).toString(16).padStart(2, '0')).join('').toUpperCase()}`;
+}
+
+const channels = (hex: string) => [1, 3, 5].map((at) => parseInt(hex.slice(at, at + 2), 16));
+
+/** What text of no colour of its own is set in: white on a dark ground, else black. Highlighting is no ground. */
+export function automaticColor(ground: string | undefined): string {
+  if (!ground) return '#000000';
+  const [red, green, blue] = channels(ground);
+  return 0.299 * red + 0.587 * green + 0.114 * blue < 60 ? '#FFFFFF' : '#000000';
 }
 
 /* ==========================================================================

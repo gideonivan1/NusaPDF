@@ -525,8 +525,8 @@ class Parser {
         label = {
           text: labelText,
           // The label takes the paragraph mark's formatting, but not its
-          // underline, then the level's own.
-          props: mergeRun({ ...mark, underline: undefined }, level.run),
+          // underline or shading, then the level's own.
+          props: mergeRun({ ...mark, underline: undefined, shading: undefined }, level.run),
           suffix: level.suffix,
           align: level.align,
         };

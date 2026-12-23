@@ -15,8 +15,8 @@ import type { Anchor, Block, Cell, DocxDocument, Inline, Paragraph, Section, Sha
 import { ParagraphBox } from './borders';
 import { Face, fileFor, halfPoint, mapSymbols, symbolMetrics, widthTable } from './fonts';
 import { setMath, type MathAlign, type MathPiece } from './math';
-import { drawRules, type Span } from './underline';
-import { formatNumber, type BorderLine, type CellMargins, type ParaProps, type RunProps, type TabStop } from './styles';
+import { drawGrounds, drawRules, type Span } from './underline';
+import { automaticColor, formatNumber, type BorderLine, type CellMargins, type ParaProps, type RunProps, type TabStop } from './styles';
 
 /* ==========================================================================
    Output
@@ -143,6 +143,7 @@ interface TabItem {
   t: 'tab';
   face: Face;
   size: number;
+  color: string;
   props: RunProps;
   ptab?: { align: 'left' | 'center' | 'right'; relativeTo: 'margin' | 'indent' };
   /** The tab after a list label. */
@@ -208,6 +209,8 @@ interface Line {
   descent: number;
   height: number;
   baseline: number;
+  /** How far highlighting reaches above and below the baseline. */
+  ground: { above: number; below: number };
   pageBreak: boolean;
   endsWithBreak: boolean;
   last: boolean;
@@ -230,6 +233,8 @@ export interface LayoutContext {
   pageFormat?: string;
   /** Set for text running up or down a shape: its lines stand further apart. */
   vertical?: boolean;
+  /** The colour of the table cell or shape the text is in. */
+  backdrop?: string;
   /** Reports where each body paragraph's first line landed (page index, top). */
   onParagraph?: (paragraph: Paragraph, page: number, top: number, heights: number[]) => void;
 }
@@ -275,6 +280,20 @@ const runWidth = (text: string, face: Face, size: number, props: RunProps) => fa
 function itemsOf(paragraph: Paragraph, context: LayoutContext): Item[] {
   const items: Item[] = [];
   const doc = context.doc;
+  const ground = paragraph.props.shading ?? context.backdrop;
+  const ink = (props: RunProps) => (props.color && props.color !== 'auto' ? props.color : automaticColor(props.shading ?? ground));
+  /** An equation's drawing, its automatic colour settled. */
+  const inked = (draw: MathPiece['draw']): MathPiece['draw'] => (x, y, ops) => {
+    const from = ops.length;
+    draw(x, y, ops);
+    const settle = (color: string | undefined) => (color === 'auto' ? automaticColor(ground) : color);
+    for (let index = from; index < ops.length; index++) {
+      const op = ops[index];
+      if (op.kind === 'text' || op.kind === 'line') ops[index] = { ...op, color: settle(op.color)! };
+      else if (op.kind === 'rect') ops[index] = { ...op, fill: settle(op.fill) };
+      else if (op.kind === 'path') ops[index] = { ...op, fill: settle(op.fill), stroke: settle(op.stroke) };
+    }
+  };
 
   const pushText = (raw: string, props: RunProps, label = false) => {
     const face = context.face(props);
@@ -293,7 +312,7 @@ function itemsOf(paragraph: Paragraph, context: LayoutContext): Item[] {
   const pushSized = (text: string, props: RunProps, face: Face, size: number, scriptRise: number, label: boolean) => {
     const full = sizeOf(props);
     const rise = scriptRise + (props.position ?? 0);
-    const color = props.color ?? '#000000';
+    const color = ink(props);
     // Words and spaces become separate items; a word may also break after a
     // hyphen or dash, as Word allows.
     const parts = text.match(/[  　]+|[^  　]+/g) ?? [];
@@ -335,7 +354,7 @@ function itemsOf(paragraph: Paragraph, context: LayoutContext): Item[] {
     pushText(paragraph.label.text, paragraph.label.props, true);
     const labelFace = context.face(paragraph.label.props);
     if (paragraph.label.suffix === 'tab') {
-      items.push({ t: 'tab', face: labelFace, size: sizeOf(paragraph.label.props), props: paragraph.label.props, label: true });
+      items.push({ t: 'tab', face: labelFace, size: sizeOf(paragraph.label.props), color: ink(paragraph.label.props), props: paragraph.label.props, label: true });
     } else if (paragraph.label.suffix === 'space') {
       pushText(' ', paragraph.label.props, true);
     }
@@ -347,7 +366,7 @@ function itemsOf(paragraph: Paragraph, context: LayoutContext): Item[] {
         pushText(inline.text, inline.props);
         break;
       case 'tab':
-        items.push({ t: 'tab', face: context.face(inline.props), size: sizeOf(inline.props), props: inline.props, ptab: inline.ptab });
+        items.push({ t: 'tab', face: context.face(inline.props), size: sizeOf(inline.props), color: ink(inline.props), props: inline.props, ptab: inline.ptab });
         break;
       case 'break':
         items.push({ t: 'break', type: inline.type, face: context.face(inline.props), size: sizeOf(inline.props) });
@@ -385,10 +404,11 @@ function itemsOf(paragraph: Paragraph, context: LayoutContext): Item[] {
             items.push({
               t: 'math',
               ...piece,
+              draw: inked(piece.draw),
               size,
               glue: index === 0 && previous !== undefined && ((previous.t === 'text' && !previous.space) || previous.t === 'math'),
               open: index < pieces.length - 1,
-              display: inline.display ? { align: inline.align, first: index === 0, widest, tag: index === 0 ? tag : undefined } : undefined,
+              display: inline.display ? { align: inline.align, first: index === 0, widest, tag: index === 0 && tag ? { ...tag, draw: inked(tag.draw) } : undefined } : undefined,
             });
           });
         });
@@ -756,7 +776,6 @@ class LineBreaker {
     let end = start;
     let ascent = 0;
     let descent = 0;
-    let hasText = false;
     let visible = false;
     let picture = 0;
     /** One line of the text's own font: what multiple spacing multiplies. */
@@ -764,8 +783,11 @@ class LineBreaker {
     for (const entry of placed) {
       const item = entry.item;
       if (item.t === 'text') {
+        // Spaces never size their line, whatever their own size: not among
+        // words, nor on a line of nothing else.
+        if (item.space) continue;
         if (!item.label) base = Math.max(base, item.face.lineHeight(item.full));
-        if (!item.space) end = Math.max(end, entry.x + entry.width);
+        end = Math.max(end, entry.x + entry.width);
         // A font's external leading sits above its ascent, so the line's top
         // part is the tallest ascent-plus-leading, not the two maxima added.
         // Superscripts and small capitals take the room of full-sized text;
@@ -773,8 +795,7 @@ class LineBreaker {
         const raised = item.props.position ?? 0;
         ascent = Math.max(ascent, (item.face.ascent + item.face.leading) * item.full + raised);
         descent = Math.max(descent, item.face.descent * item.full - raised);
-        hasText = true;
-        if (!item.space) visible = true;
+        visible = true;
       } else if (item.t === 'drawing') {
         end = Math.max(end, entry.x + entry.width);
         picture = Math.max(picture, item.height);
@@ -791,7 +812,7 @@ class LineBreaker {
       }
     }
     // The paragraph mark sizes a line with nothing visible on it: a line of
-    // 5pt spaces ending in a 12pt mark is a 12pt line in Word, and an empty
+    // 5pt or 36pt spaces ending in a 12pt mark is a 12pt line in Word, and an empty
     // line is sized by the mark alone. Beside visible text it does not count
     // — measured: an 11pt line ending in a 36pt mark stayed 13.44pt.
     if (!visible) {
@@ -811,7 +832,7 @@ class LineBreaker {
     }
 
     if (this.vertical) {
-      const size = Math.max(0, ...placed.map(({ item }) => (item.t === 'text' ? item.full : 0))) || markSize;
+      const size = Math.max(0, ...placed.map(({ item }) => (item.t === 'text' && !item.space ? item.full : 0))) || markSize;
       ascent += VERTICAL_LINE.above * size;
       descent += VERTICAL_LINE.below * size;
     }
@@ -839,7 +860,10 @@ class LineBreaker {
       // paragraph mark's font.
       const single = base || markFace.lineHeight(markSize);
       height = natural + (value / 240 - 1) * single;
+      // Less than single spacing takes from above and below the text alike.
+      if (height < natural && picture === 0 && !placed.some(({ item }) => item.t === 'math')) baseline = ascent * Math.max(0, height / natural);
     }
+    const whole = rule === 'exact' || height < natural;
 
     return {
       placed,
@@ -850,6 +874,7 @@ class LineBreaker {
       descent,
       height,
       baseline,
+      ground: whole ? { above: baseline, below: height - baseline } : { above: ascent, below: descent },
       pageBreak,
       endsWithBreak,
       last: false,
@@ -1670,12 +1695,18 @@ export class Typesetter {
     let offset = shift;
     /** What underlines and strikes are drawn along, gathered as the line is set. */
     const spans: (Span | null)[] = [];
+    /** And what is highlighted: the space after a list's number too. */
+    const grounds: { x: number; w: number; color: string }[] = [];
     const ruled = (item: TextItem | TabItem, x: number, w: number) => {
-      const { face, props: run } = item;
+      const { face, color, props: run } = item;
+      const ground = run.highlight || run.shading;
+      if (ground) grounds.push({ x, w, color: ground });
+      // Between a list's number and its text no line is drawn.
+      if (item.label && (item.t === 'tab' || item.space)) return spans.push(null);
       const scripted = run.vertAlign === 'superscript' || run.vertAlign === 'subscript';
       const full = item.t === 'text' ? item.full : item.size;
       const rise = item.t === 'text' ? item.rise : (run.position ?? 0);
-      spans.push({ props: run, face, size: scripted ? face.script(full, false).size : full, rise, x, w, blank: item.t === 'tab' || item.space });
+      return spans.push({ props: run, color, face, size: scripted ? face.script(full, false).size : full, rise, x, w, blank: item.t === 'tab' || item.space });
     };
 
     for (const [index, entry] of line.placed.entries()) {
@@ -1689,30 +1720,14 @@ export class Typesetter {
           const own = edge === undefined ? entry.width : entry.width - oneSpace(entry);
           const extra = (edge ?? 0) + (index > lastTab && index < trailing ? extraPerSpace * own : 0);
           offset += extra;
-          // Not at the end of a line, nor between a list's number and its text.
-          if (item.label || (index > trailing && !this.doc.settings.underlineTrailing)) spans.push(null);
-          else ruled(item, x, entry.width + extra);
+          // Not at the end of a line.
+          if (index < trailing || this.doc.settings.underlineTrailing) ruled(item, x, entry.width + extra);
           continue;
-        }
-        if (item.props.highlight || item.props.shading) {
-          ops.push({
-            layer: 1,
-            order: -1,
-            op: {
-              kind: 'rect',
-              x,
-              y: top,
-              w: entry.width,
-              h: line.height,
-              fill: item.props.highlight ?? item.props.shading,
-            },
-          });
         }
         ops.push({ layer: 1, order: 0, op: { kind: 'text', x, y: baseline - item.rise, text: item.text, face: item.face, size: item.size, color: item.color, width: kerned(item.props) ? item.width : undefined, spacing: item.props.spacing } });
         ruled(item, x, entry.width);
       } else if (item.t === 'tab') {
-        if (item.label) spans.push(null);
-        else ruled(item, x, entry.width);
+        ruled(item, x, entry.width);
         if (entry.leader) {
           const dot = item.face.width(entry.leader.char, item.size);
           const from = left + entry.leader.from + offset;
@@ -1725,7 +1740,7 @@ export class Typesetter {
             ops.push({
               layer: 1,
               order: 0,
-              op: { kind: 'text', x: start, y: baseline, text: entry.leader.char.repeat(count), face: item.face, size: item.size, color: item.props.color ?? '#000000' },
+              op: { kind: 'text', x: start, y: baseline, text: entry.leader.char.repeat(count), face: item.face, size: item.size, color: item.color },
             });
           }
         }
@@ -1743,6 +1758,7 @@ export class Typesetter {
         anchors.push({ anchor: item.anchor, paraTop, lineTop: first ? paraTop : top, columnLeft: left });
       }
     }
+    drawGrounds(grounds, baseline - line.ground.above, line.ground.above + line.ground.below, ops);
     drawRules(spans, baseline, ops);
     void width;
   }
@@ -1985,7 +2001,7 @@ export class Typesetter {
           span,
           x0,
           x1,
-          frame: this.frame(cell.blocks, inner, context, true),
+          frame: this.frame(cell.blocks, inner, { ...context, backdrop: cell.shading ?? context.backdrop }, true),
           rowSpan: 1,
         };
         boxes.push(box);
@@ -2425,7 +2441,7 @@ export class Typesetter {
       const keep = { l: l + insets.left + edge, t: t + insets.top + edge, r: r + insets.right + edge, b: b + insets.bottom + edge };
       // Turned upright, the text keeps from the left what it kept from the top.
       const from = placeText(box, turn, uprightOnSide(box, turn) ? { l: keep.t, t: keep.l, r: keep.b, b: keep.r } : keep, true);
-      const frame = this.frame(blocks, from.width, { pageNumber, vertical: turn.vertical !== 0 });
+      const frame = this.frame(blocks, from.width, { pageNumber, vertical: turn.vertical !== 0, backdrop: shape.fill?.color });
       // The space after the last paragraph counts as text. Text taller than
       // its box starts at the top however it is anchored, and is cut off
       // where the box's inside ends. Measured in Word.

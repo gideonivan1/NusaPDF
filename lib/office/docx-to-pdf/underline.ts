@@ -1,5 +1,5 @@
 /**
- * Underlines and strikes, the way Word sets them. Both sit where the font
+ * Underlines, strikes and highlighting, the way Word sets them. The lines sit where the font
  * asks, but an underline belongs to the whole underlined stretch: one line,
  * placed and as thick as the average of the text over it. Measured on Word's
  * PDF export.
@@ -12,6 +12,7 @@ import type { RunProps } from './styles';
 /** A stretch of one line set alike: a word, spaces, or a tab. */
 export interface Span {
   props: RunProps;
+  color: string;
   face: Face;
   /** The size the lines are made for. */
   size: number;
@@ -82,6 +83,13 @@ function joined<T extends { x: number; w: number }>(parts: T[], same: (a: T, b: 
   return out;
 }
 
+/** Highlighting and shading behind text: one box over each stretch in a colour, spaces and tabs included. */
+export function drawGrounds(parts: { x: number; w: number; color: string }[], top: number, height: number, ops: Layered[]) {
+  for (const { x, w, color } of joined(parts, (a, b) => a.color === b.color)) {
+    ops.push({ layer: 1, order: -1, op: { kind: 'rect', x, y: top, w, h: height, fill: color } });
+  }
+}
+
 function underline(group: Span[], baseline: number, ops: Layered[]) {
   // The lowest text carries the line: a superscript in the stretch neither
   // moves it nor counts towards its thickness.
@@ -95,7 +103,7 @@ function underline(group: Span[], baseline: number, ops: Layered[]) {
 
   const foot = baseline - rise;
   const style = group[0].props.underline!;
-  const colored = group.filter((span) => style !== 'words' || !span.blank).map((span) => ({ x: span.x, w: span.w, color: span.props.underlineColor ?? span.props.color ?? '#000000' }));
+  const colored = group.filter((span) => style !== 'words' || !span.blank).map((span) => ({ x: span.x, w: span.w, color: span.props.underlineColor ?? span.color }));
   for (const { x, w, color } of joined(colored, (a, b) => a.color === b.color)) {
     for (const op of strands(style, x, x + w, foot, depth, thick, color)) ops.push({ layer: 1, order: 0, op });
   }
@@ -151,7 +159,7 @@ function strikes(spans: (Span | null)[], baseline: number, ops: Layered[]) {
     if (!span || !(span.props.strike || span.props.doubleStrike)) return [];
     const { face, size, props } = span;
     const width = Math.max(HAIRLINE, face.rules.strikeWidth * size);
-    return [{ x: span.x, w: span.w, y: baseline - span.rise - face.rules.strike * size + width / 2, width, double: Boolean(props.doubleStrike), color: props.color ?? '#000000' }];
+    return [{ x: span.x, w: span.w, y: baseline - span.rise - face.rules.strike * size + width / 2, width, double: Boolean(props.doubleStrike), color: span.color }];
   });
   const alike = (a: (typeof parts)[number], b: (typeof parts)[number]) => a.color === b.color && a.double === b.double && Math.abs(a.y - b.y) < 0.01 && Math.abs(a.width - b.width) < 0.01;
   for (const { x, w, y, width, double, color } of joined(parts, alike)) {

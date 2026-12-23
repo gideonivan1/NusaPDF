@@ -505,7 +505,8 @@ function sizeAt(size: number, level: Level): number {
 }
 
 const smaller = (level: Level): Level => (level < 2 ? 2 : 3);
-const colorOf = (props: RunProps) => props.color ?? '#000000';
+/** 'auto' is settled where the equation meets its paragraph. */
+const colorOf = (props: RunProps) => props.color ?? 'auto';
 const EMPTY: Box = { width: 0, height: 0, depth: 0, slant: 0, draw: () => {} };
 
 const f = (value: number) => value.toFixed(3);

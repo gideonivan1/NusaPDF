@@ -2153,6 +2153,126 @@ console.log('\nWord -> PDF — garis bawah dan coretan');
   checkThat('garis putus-putus berpola sama, gelombang bergelombang', Object.values(dashes).every((dash, index) => String(patterns[index][0]?.dash) === String(dash)) && wave?.wavy && Math.abs(wave.h - 0.96) < 0.2, `${patterns.map(([line]) => line?.dash.join(' ')).join(' | ')} ; ${wave?.h}`);
 }
 
+/* ====================================== Word -> PDF: highlighting, shading, automatic colour */
+console.log('\nWord -> PDF — sorotan dan arsiran teks');
+{
+  const { zipSync, strToU8 } = await import('fflate');
+  const pdfjs = await import('pdfjs-dist/legacy/build/pdf.mjs');
+  const { convertDocxToPdf } = await import('../lib/office/docx-to-pdf/index.ts');
+
+  const W = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"';
+  const REL = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
+  const MIME = 'application/vnd.openxmlformats-officedocument.wordprocessingml';
+  const PACK = 'http://schemas.openxmlformats.org/package/2006';
+  const TIMES = 'Times New Roman';
+  const r = (text, extra = '', size = 12) =>
+    `<w:r><w:rPr><w:rFonts w:ascii="${TIMES}" w:hAnsi="${TIMES}"/>${extra}<w:sz w:val="${size * 2}"/></w:rPr>${text === '\t' ? '<w:tab/>' : `<w:t xml:space="preserve">${text}</w:t>`}</w:r>`;
+  const p = (runs, props = '') => `<w:p><w:pPr>${props}</w:pPr>${runs}</w:p>`;
+  const glow = (color = 'yellow') => `<w:highlight w:val="${color}"/>`;
+  const shade = (fill, pattern = 'clear', color = 'auto') => `<w:shd w:val="${pattern}" w:color="${color}" w:fill="${fill}"/>`;
+  const lines = (value, rule = 'auto') => `<w:spacing w:line="${value}" w:lineRule="${rule}"/>`;
+  const build = (body) =>
+    zipSync({
+      '[Content_Types].xml': strToU8(`<Types xmlns="${PACK}/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="${MIME}.document.main+xml"/><Override PartName="/word/styles.xml" ContentType="${MIME}.styles+xml"/><Override PartName="/word/settings.xml" ContentType="${MIME}.settings+xml"/><Override PartName="/word/numbering.xml" ContentType="${MIME}.numbering+xml"/></Types>`),
+      '_rels/.rels': strToU8(`<Relationships xmlns="${PACK}/relationships"><Relationship Id="doc" Type="${REL}/officeDocument" Target="word/document.xml"/></Relationships>`),
+      'word/_rels/document.xml.rels': strToU8(`<Relationships xmlns="${PACK}/relationships"><Relationship Id="s" Type="${REL}/styles" Target="styles.xml"/><Relationship Id="t" Type="${REL}/settings" Target="settings.xml"/><Relationship Id="n" Type="${REL}/numbering" Target="numbering.xml"/></Relationships>`),
+      'word/styles.xml': strToU8(`<w:styles ${W}><w:docDefaults><w:rPrDefault><w:rPr><w:rFonts w:ascii="${TIMES}" w:hAnsi="${TIMES}"/><w:sz w:val="24"/></w:rPr></w:rPrDefault><w:pPrDefault/></w:docDefaults><w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/></w:style></w:styles>`),
+      'word/settings.xml': strToU8(`<w:settings ${W}><w:compat><w:compatSetting w:name="compatibilityMode" w:uri="http://schemas.microsoft.com/office/word" w:val="15"/></w:compat></w:settings>`),
+      'word/numbering.xml': strToU8(`<w:numbering ${W}><w:abstractNum w:abstractNumId="0"><w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="decimal"/><w:lvlText w:val="%1."/><w:lvlJc w:val="left"/><w:pPr><w:ind w:left="720" w:hanging="360"/></w:pPr></w:lvl></w:abstractNum><w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num></w:numbering>`),
+      'word/document.xml': strToU8(`<w:document ${W}><w:body>${body}<w:sectPr><w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440" w:header="708" w:footer="708" w:gutter="0"/></w:sectPr></w:body></w:document>`),
+    });
+  const loadFont = async (file) => new Uint8Array(readFileSync(new URL(`../public/fonts/${file}`, import.meta.url)));
+
+  /** The first page: its texts with their colours, and its filled boxes. */
+  const read = async (body) => {
+    const bytes = await convertDocxToPdf(build(body), { loadFont });
+    const page = await (await pdfjs.getDocument({ data: (bytes.bytes ?? bytes).slice(), verbosity: 0 }).promise).getPage(1);
+    const height = page.view[3];
+    const texts = (await page.getTextContent()).items.filter((item) => item.str.trim()).map((item) => ({ text: item.str.trim(), y: height - item.transform[5] }));
+    const { fnArray, argsArray } = await page.getOperatorList();
+    let fill = '#000000';
+    let origin = [0, 0];
+    const saved = [];
+    const boxes = [];
+    const inks = [];
+    fnArray.forEach((fn, index) => {
+      const args = argsArray[index];
+      if (fn === pdfjs.OPS.save) saved.push([fill, origin]);
+      else if (fn === pdfjs.OPS.restore) [fill, origin] = saved.pop() ?? [fill, origin];
+      else if (fn === pdfjs.OPS.transform) origin = [origin[0] + args[4], origin[1] + args[5]];
+      else if (fn === pdfjs.OPS.setFillRGBColor) fill = args[0];
+      else if (fn === pdfjs.OPS.showText) {
+        const text = args[0].map((glyph) => glyph?.unicode ?? '').join('').trim();
+        if (text) inks.push([text, fill]);
+      } else if (fn === pdfjs.OPS.constructPath && args[2] && args[0] !== pdfjs.OPS.stroke && args[0] !== pdfjs.OPS.endPath) {
+        const [x1, y1, x2, y2] = args[2];
+        boxes.push([origin[0] + x1, origin[0] + x2, height - origin[1] - y2, height - origin[1] - y1, fill]);
+      }
+    });
+    return { texts, boxes, inks };
+  };
+  const show = (boxes) => boxes.map(([x1, x2, top, bottom, color]) => `${x1.toFixed(1)}–${x2.toFixed(1)} ${top.toFixed(1)}..${bottom.toFixed(1)} ${color}`).join(' | ');
+  /** Against [from, to, top, bottom, colour] read off Word's PDF, the heights from the baseline of the last line. */
+  const check = async (label, cases) => {
+    const wrong = [];
+    for (const [body, word] of cases) {
+      const { texts, boxes } = await read(body);
+      const base = texts[texts.length - 1].y;
+      const got = boxes.map(([x1, x2, top, bottom, color]) => [x1, x2, top - base, bottom - base, color]);
+      const good = got.length === word.length && word.every((box, index) => box.slice(0, 4).every((value, at) => Math.abs(got[index][at] - value) < 0.35) && got[index][4] === (box[4] ?? '#ffff00'));
+      if (!good) wrong.push(show(got) || 'kosong');
+    }
+    checkThat(label, wrong.length === 0, wrong.join('; '));
+  };
+
+  await check('sorotan satu kotak: spasi dan tab ikut, spasi di ujung baris tidak', [
+    [p(r('sorot dua kata', glow()) + r(' Hx')), [[72, 139.2, -11.16, 2.64]]],
+    [p(r('ujung baris   ', glow())), [[72, 125.7, -11.16, 2.64]]],
+    [p(r('Nama') + r('\t', glow()), '<w:tabs><w:tab w:val="left" w:pos="5000"/></w:tabs>'), [[100.7, 322, -11.16, 2.64]]],
+    [p(r('dua ', glow()) + r('warna ', glow('cyan')) + r('lagi', glow())), [[72, 92.3, -11.16, 2.64], [92.3, 124.6, -11.16, 2.64, '#00ffff'], [124.6, 142.7, -11.16, 2.64]]],
+    [p(r('Hx tiga', glow()), `<w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr><w:rPr>${glow()}</w:rPr>`), [[90, 143.7, -11.16, 2.64]]],
+  ]);
+  await check('tinggi sorotan: jarak baris tambahan tidak ikut', [
+    [p(r('satu setengah', glow()) + r(' Hx'), lines(360)), [[72, 136.2, -11.16, 2.64]]],
+    [p(r('minimal', glow()) + r(' Hx'), lines(400, 'atLeast')), [[72, 112.1, -11.16, 2.64]]],
+    [p(r('persis', glow()) + r(' Hx'), lines(400, 'exact')), [[72, 100, -16.08, 3.96]]],
+    [p(r('rapat', glow()) + r(' Hx'), lines(200)), [[72, 95.9, -9.36, 2.16]]],
+  ]);
+  await check('warna sorotan gelap dan pola arsiran', [
+    [p(r('warna darkGreen', glow('darkGreen'))), [[72, 154.9, -11.16, 2.64, '#006400']]],
+    [p(r('pola arsir', shade('auto', 'pct10'))), [[72, 116.9, -11.16, 2.64, '#e5e5e5']]],
+    [p(r('pola arsir', shade('FFFF00', 'pct25', 'FF0000'))), [[72, 116.9, -11.16, 2.64, '#ffbf00']]],
+    [p(r('pola arsir', shade('FFFF00', 'solid', '0000FF'))), [[72, 116.9, -11.16, 2.64, '#0000ff']]],
+    [p(r('pola arsir', shade('FF0000', 'nil'))), []],
+  ]);
+
+  const cell = (fill, content) => `<w:tc><w:tcPr><w:tcW w:w="4000" w:type="dxa"/>${fill && shade(fill)}</w:tcPr>${content}</w:tc>`;
+  const box = `<w:r><w:drawing><wp:inline xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing" distT="0" distB="0" distL="0" distR="0"><wp:extent cx="2000000" cy="400000"/><wp:docPr id="1" name="kotak"/><a:graphic xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><a:graphicData uri="http://schemas.microsoft.com/office/word/2010/wordprocessingShape"><wps:wsp xmlns:wps="http://schemas.microsoft.com/office/word/2010/wordprocessingShape"><wps:cNvSpPr txBox="1"/><wps:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="2000000" cy="400000"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom><a:solidFill><a:srgbClr val="000080"/></a:solidFill></wps:spPr><wps:txbx><w:txbxContent>${p(r('Kotak'))}</w:txbxContent></wps:txbx><wps:bodyPr/></wps:wsp></a:graphicData></a:graphic></wp:inline></w:drawing></w:r>`;
+  const { inks } = await read(
+    p(r('3B3B3B', shade('3B3B3B'))) + p(r('3C3C3C', shade('3C3C3C'))) + p(r('C00000', shade('C00000'))) + p(r('D00000', shade('D00000'))) + p(r('Sorot', glow('black'))) +
+      p(r('Paragraf') + r('Disorot', glow()) + r('Diarsir', shade('FFFF00')) + r('Merah', '<w:color w:val="FF0000"/>') + r('Otomatis', '<w:color w:val="auto"/>'), shade('000000')) +
+      `<w:tbl><w:tblPr><w:tblW w:w="8000" w:type="dxa"/></w:tblPr><w:tblGrid><w:gridCol w:w="4000"/><w:gridCol w:w="4000"/></w:tblGrid><w:tr>${cell('000080', p(r('Sel')))}${cell('000080', p(r('Terang'), shade('FFFFFF')))}</w:tr></w:tbl>` +
+      p(box),
+  );
+  const [WHITE, BLACK] = ['#ffffff', '#000000'];
+  const word = { '3B3B3B': WHITE, '3C3C3C': BLACK, C00000: WHITE, D00000: BLACK, Sorot: BLACK, Paragraf: WHITE, Disorot: WHITE, Diarsir: BLACK, Merah: '#ff0000', Otomatis: WHITE, Sel: WHITE, Terang: BLACK, Kotak: WHITE };
+  const seen = Object.fromEntries(inks);
+  checkThat('teks berwarna otomatis menjadi putih di atas arsiran gelap', Object.entries(word).every(([text, color]) => seen[text] === color), JSON.stringify(seen));
+
+  // Word: a 36 pt space leaves the line as it is, 13.8 pt; tight lines move their text up too.
+  const steps = async (body) => {
+    const { texts } = await read(body);
+    const heights = [...new Set(texts.map(({ y }) => y.toFixed(1)))].map(Number);
+    return heights.slice(1).map((y, index) => y - heights[index]);
+  };
+  const near = (got, expected) => got.length === expected.length && expected.every((value, index) => Math.abs(got[index] - value) < 0.25);
+  const Hx = p(r('Hx'));
+  const spaced = await steps(Hx + p(r('aa') + r(' ', '', 36) + r('bb')) + Hx + p(r(' ', '', 36)) + Hx + p(r('aa') + r(' ', '', 36) + r('bb'), lines(360)) + Hx);
+  checkThat('spasi berukuran besar tidak meninggikan barisnya', near(spaced, [13.8, 13.8, 27.6, 13.8, 20.7]), spaced.map((value) => value.toFixed(1)).join(' '));
+  const tight = await steps(Hx + p(r('Hx'), lines(120)) + p(r('Hx'), lines(168)) + p(r('Hx'), lines(216)) + Hx);
+  checkThat('jarak baris di bawah satu merapatkan bagian atas dan bawah teksnya', near(tight, [8.2, 9.2, 11.9, 13.5]), tight.map((value) => value.toFixed(1)).join(' '));
+}
+
 /* ================================================== Word -> PDF: equations */
 console.log('\nWord -> PDF — persamaan');
 {
