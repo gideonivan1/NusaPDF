@@ -119,7 +119,12 @@ export async function renderPages(
       .sort((a, b) => a.layered.layer - b.layered.layer || a.layered.order - b.layered.order || a.sequence - b.sequence)
       .map((entry) => entry.layered);
 
-    for (const layered of ordered) await draw(page, laidOut.height, layered, imageFor);
+    for (const layered of ordered) {
+      const { clip: band } = layered;
+      if (band) page.pushOperators(pushGraphicsState(), rectangle(0, laidOut.height - band.bottom, laidOut.width, band.bottom - band.top), clip(), endPath());
+      await draw(page, laidOut.height, layered, imageFor);
+      if (band) page.pushOperators(popGraphicsState());
+    }
     onPage?.(index);
   }
 }

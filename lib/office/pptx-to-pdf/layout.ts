@@ -13,7 +13,8 @@ import type { Face } from '../docx-to-pdf/fonts';
 import { mapSymbols } from '../docx-to-pdf/fonts';
 import type { DrawOp, LaidOutPage, Layered } from '../docx-to-pdf/layout';
 import { Emf } from '../emf';
-import type { Box, Bullet, Deck, Fill, Geometry, Paint, Run, ShapeElement, Slide, Stroke, TableElement, TextBody, TextParagraph } from './deck';
+import { lineEnds, outline, place, textRect, toSvg } from '../geometry';
+import type { Box, Bullet, Deck, Fill, Paint, Run, ShapeElement, Slide, Stroke, TableElement, TextBody, TextParagraph } from './deck';
 
 export type FaceFor = (font: string, bold: boolean, italic: boolean) => Face;
 
@@ -43,300 +44,6 @@ const LOOSE_BASELINE = 0.75;
  */
 const WRAP_TOLERANCE = 0.05;
 
-/* ==========================================================================
-   Geometry
-   ========================================================================== */
-
-type Point = { x: number; y: number };
-type Segment = { op: 'M' | 'L'; p: Point } | { op: 'C'; c1: Point; c2: Point; p: Point } | { op: 'Z' };
-
-/** Quarter-ellipse arcs as Béziers: kappa. */
-const K = 0.5522847498;
-
-function ellipse(cx: number, cy: number, rx: number, ry: number): Segment[] {
-  return [
-    { op: 'M', p: { x: cx + rx, y: cy } },
-    { op: 'C', c1: { x: cx + rx, y: cy + ry * K }, c2: { x: cx + rx * K, y: cy + ry }, p: { x: cx, y: cy + ry } },
-    { op: 'C', c1: { x: cx - rx * K, y: cy + ry }, c2: { x: cx - rx, y: cy + ry * K }, p: { x: cx - rx, y: cy } },
-    { op: 'C', c1: { x: cx - rx, y: cy - ry * K }, c2: { x: cx - rx * K, y: cy - ry }, p: { x: cx, y: cy - ry } },
-    { op: 'C', c1: { x: cx + rx * K, y: cy - ry }, c2: { x: cx + rx, y: cy - ry * K }, p: { x: cx + rx, y: cy } },
-    { op: 'Z' },
-  ];
-}
-
-function polygon(points: [number, number][], closed = true): Segment[] {
-  const out: Segment[] = points.map(([x, y], index) => ({ op: index === 0 ? 'M' : 'L', p: { x, y } }) as Segment);
-  if (closed) out.push({ op: 'Z' });
-  return out;
-}
-
-function roundRect(w: number, h: number, r: number): Segment[] {
-  const radius = Math.max(0, Math.min(r, w / 2, h / 2));
-  const k = radius * (1 - K);
-  return [
-    { op: 'M', p: { x: radius, y: 0 } },
-    { op: 'L', p: { x: w - radius, y: 0 } },
-    { op: 'C', c1: { x: w - k, y: 0 }, c2: { x: w, y: k }, p: { x: w, y: radius } },
-    { op: 'L', p: { x: w, y: h - radius } },
-    { op: 'C', c1: { x: w, y: h - k }, c2: { x: w - k, y: h }, p: { x: w - radius, y: h } },
-    { op: 'L', p: { x: radius, y: h } },
-    { op: 'C', c1: { x: k, y: h }, c2: { x: 0, y: h - k }, p: { x: 0, y: h - radius } },
-    { op: 'L', p: { x: 0, y: radius } },
-    { op: 'C', c1: { x: 0, y: k }, c2: { x: k, y: 0 }, p: { x: radius, y: 0 } },
-    { op: 'Z' },
-  ];
-}
-
-/** An arc of an ellipse as Béziers, from the current point (DrawingML arcTo). */
-function arc(from: Point, wR: number, hR: number, stAng: number, swAng: number): Segment[] {
-  const toRad = Math.PI / 180;
-  // DrawingML angles are visual; turn them into the ellipse's parameter.
-  const param = (angle: number) => Math.atan2(Math.sin(angle * toRad) * wR, Math.cos(angle * toRad) * hR);
-  const start = param(stAng);
-  const end = start + swAng * toRad;
-  const cx = from.x - wR * Math.cos(start);
-  const cy = from.y - hR * Math.sin(start);
-  const pieces = Math.max(1, Math.ceil(Math.abs(end - start) / (Math.PI / 2)));
-  const step = (end - start) / pieces;
-  const out: Segment[] = [];
-  for (let index = 0; index < pieces; index++) {
-    const a = start + step * index;
-    const b = a + step;
-    const t = (4 / 3) * Math.tan(step / 4);
-    const p1 = { x: cx + wR * Math.cos(a), y: cy + hR * Math.sin(a) };
-    const p2 = { x: cx + wR * Math.cos(b), y: cy + hR * Math.sin(b) };
-    out.push({
-      op: 'C',
-      c1: { x: p1.x - t * wR * Math.sin(a), y: p1.y + t * hR * Math.cos(a) },
-      c2: { x: p2.x + t * wR * Math.sin(b), y: p2.y - t * hR * Math.cos(b) },
-      p: p2,
-    });
-  }
-  return out;
-}
-
-/** A shape's outline in its own box (0,0)–(w,h), and whether it is a line. */
-function outline(geometry: Geometry, w: number, h: number): { segments: Segment[]; open: boolean }[] {
-  if ('custom' in geometry) {
-    return geometry.custom.map((custom) => {
-      const sx = custom.w > 0 ? w / custom.w : 1;
-      const sy = custom.h > 0 ? h / custom.h : 1;
-      const segments: Segment[] = [];
-      let current: Point = { x: 0, y: 0 };
-      let closed = false;
-      for (const command of custom.commands) {
-        if (command.op === 'M' || command.op === 'L') {
-          current = { x: command.x * sx, y: command.y * sy };
-          segments.push({ op: command.op, p: current });
-        } else if (command.op === 'C') {
-          current = { x: command.x * sx, y: command.y * sy };
-          segments.push({ op: 'C', c1: { x: command.x1 * sx, y: command.y1 * sy }, c2: { x: command.x2 * sx, y: command.y2 * sy }, p: current });
-        } else if (command.op === 'A') {
-          const pieces = arc(current, command.wR * sx, command.hR * sy, command.stAng, command.swAng);
-          segments.push(...pieces);
-          const last = pieces[pieces.length - 1];
-          if (last && last.op !== 'Z') current = last.p;
-        } else {
-          segments.push({ op: 'Z' });
-          closed = true;
-        }
-      }
-      return { segments, open: !closed && !custom.fill };
-    });
-  }
-
-  const a = (name: string, fallback: number) => (geometry.adjust[name] ?? fallback) / 100000;
-  const m = Math.min(w, h);
-  const closed = (segments: Segment[]) => [{ segments, open: false }];
-  switch (geometry.preset) {
-    case 'line':
-    case 'straightConnector1':
-      return [{ segments: polygon([[0, 0], [w, h]], false), open: true }];
-    case 'bentConnector2':
-      return [{ segments: polygon([[0, 0], [w, 0], [w, h]], false), open: true }];
-    case 'bentConnector3': {
-      const x = w * a('adj1', 50000);
-      return [{ segments: polygon([[0, 0], [x, 0], [x, h], [w, h]], false), open: true }];
-    }
-    case 'bentConnector4': {
-      const x = w * a('adj1', 50000);
-      const y = h * a('adj2', 50000);
-      return [{ segments: polygon([[0, 0], [x, 0], [x, y], [w, y], [w, h]], false), open: true }];
-    }
-    case 'curvedConnector3': {
-      const x = w * a('adj1', 50000);
-      return [
-        {
-          segments: [
-            { op: 'M', p: { x: 0, y: 0 } },
-            { op: 'C', c1: { x: x / 2, y: 0 }, c2: { x, y: h / 4 }, p: { x, y: h / 2 } },
-            { op: 'C', c1: { x, y: (h * 3) / 4 }, c2: { x: (w + x) / 2, y: h }, p: { x: w, y: h } },
-          ],
-          open: true,
-        },
-      ];
-    }
-    case 'ellipse':
-    case 'flowChartConnector':
-      return closed(ellipse(w / 2, h / 2, w / 2, h / 2));
-    case 'roundRect':
-      return closed(roundRect(w, h, m * a('adj', 16667)));
-    case 'flowChartAlternateProcess':
-      return closed(roundRect(w, h, m * 0.1667));
-    case 'flowChartTerminator':
-      return closed(roundRect(w, h, h / 2));
-    case 'diamond':
-    case 'flowChartDecision':
-      return closed(polygon([[w / 2, 0], [w, h / 2], [w / 2, h], [0, h / 2]]));
-    case 'triangle': {
-      const x = w * a('adj', 50000);
-      return closed(polygon([[x, 0], [w, h], [0, h]]));
-    }
-    case 'rtTriangle':
-      return closed(polygon([[0, 0], [w, h], [0, h]]));
-    case 'parallelogram':
-    case 'flowChartInputOutput': {
-      const x = geometry.preset === 'flowChartInputOutput' ? w / 5 : m * a('adj', 25000);
-      return closed(polygon([[x, 0], [w, 0], [w - x, h], [0, h]]));
-    }
-    case 'trapezoid': {
-      const x = m * a('adj', 25000);
-      return closed(polygon([[x, 0], [w - x, 0], [w, h], [0, h]]));
-    }
-    case 'hexagon': {
-      const x = m * a('adj', 25000);
-      return closed(polygon([[x, 0], [w - x, 0], [w, h / 2], [w - x, h], [x, h], [0, h / 2]]));
-    }
-    case 'octagon': {
-      const x = m * a('adj', 29289);
-      return closed(polygon([[x, 0], [w - x, 0], [w, x], [w, h - x], [w - x, h], [x, h], [0, h - x], [0, x]]));
-    }
-    case 'pentagon':
-      return closed(polygon([[w / 2, 0], [w, h * 0.38], [w * 0.81, h], [w * 0.19, h], [0, h * 0.38]]));
-    case 'homePlate': {
-      const x = w - m * a('adj', 50000);
-      return closed(polygon([[0, 0], [x, 0], [w, h / 2], [x, h], [0, h]]));
-    }
-    case 'chevron': {
-      const x = m * a('adj', 50000);
-      return closed(polygon([[0, 0], [w - x, 0], [w, h / 2], [w - x, h], [0, h], [x, h / 2]]));
-    }
-    case 'rightArrow': {
-      const shaft = h * a('adj1', 50000);
-      const head = m * a('adj2', 50000);
-      const top = (h - shaft) / 2;
-      return closed(polygon([[0, top], [w - head, top], [w - head, 0], [w, h / 2], [w - head, h], [w - head, h - top], [0, h - top]]));
-    }
-    case 'leftArrow': {
-      const shaft = h * a('adj1', 50000);
-      const head = m * a('adj2', 50000);
-      const top = (h - shaft) / 2;
-      return closed(polygon([[w, top], [head, top], [head, 0], [0, h / 2], [head, h], [head, h - top], [w, h - top]]));
-    }
-    case 'downArrow': {
-      const shaft = w * a('adj1', 50000);
-      const head = m * a('adj2', 50000);
-      const left = (w - shaft) / 2;
-      return closed(polygon([[left, 0], [w - left, 0], [w - left, h - head], [w, h - head], [w / 2, h], [0, h - head], [left, h - head]]));
-    }
-    case 'upArrow': {
-      const shaft = w * a('adj1', 50000);
-      const head = m * a('adj2', 50000);
-      const left = (w - shaft) / 2;
-      return closed(polygon([[left, h], [w - left, h], [w - left, head], [w, head], [w / 2, 0], [0, head], [left, head]]));
-    }
-    case 'plus': {
-      const x = m * a('adj', 25000);
-      return closed(polygon([[x, 0], [w - x, 0], [w - x, x], [w, x], [w, h - x], [w - x, h - x], [w - x, h], [x, h], [x, h - x], [0, h - x], [0, x], [x, x]]));
-    }
-    case 'snip1Rect': {
-      const x = m * a('adj', 16667);
-      return closed(polygon([[0, 0], [w - x, 0], [w, x], [w, h], [0, h]]));
-    }
-    case 'round2SameRect': {
-      const r = m * a('adj1', 16667);
-      const k = r * (1 - K);
-      return closed([
-        { op: 'M', p: { x: r, y: 0 } },
-        { op: 'L', p: { x: w - r, y: 0 } },
-        { op: 'C', c1: { x: w - k, y: 0 }, c2: { x: w, y: k }, p: { x: w, y: r } },
-        { op: 'L', p: { x: w, y: h } },
-        { op: 'L', p: { x: 0, y: h } },
-        { op: 'L', p: { x: 0, y: r } },
-        { op: 'C', c1: { x: 0, y: k }, c2: { x: k, y: 0 }, p: { x: r, y: 0 } },
-        { op: 'Z' },
-      ]);
-    }
-    default:
-      return closed(polygon([[0, 0], [w, 0], [w, h], [0, h]]));
-  }
-}
-
-/**
- * Where text goes inside a preset shape (its text rectangle), as insets from
- * the shape's box — the presets' own definitions. A rounded rectangle keeps
- * its text clear of the corners, a diamond to its middle.
- */
-function textRect(geometry: Geometry, w: number, h: number): { l: number; t: number; r: number; b: number } {
-  const none = { l: 0, t: 0, r: 0, b: 0 };
-  if ('custom' in geometry) return none;
-  const a = (name: string, fallback: number) => (geometry.adjust[name] ?? fallback) / 100000;
-  const m = Math.min(w, h);
-  switch (geometry.preset) {
-    case 'roundRect': {
-      const inset = m * a('adj', 16667) * 0.29289;
-      return { l: inset, t: inset, r: inset, b: inset };
-    }
-    case 'flowChartAlternateProcess': {
-      const inset = m * 0.16667 * 0.29289;
-      return { l: inset, t: inset, r: inset, b: inset };
-    }
-    case 'ellipse':
-    case 'flowChartConnector':
-      return { l: w * 0.14645, t: h * 0.14645, r: w * 0.14645, b: h * 0.14645 };
-    case 'diamond':
-    case 'flowChartDecision':
-      return { l: w / 4, t: h / 4, r: w / 4, b: h / 4 };
-    case 'flowChartTerminator':
-      return { l: (w * 1018) / 21600, t: (h * 3163) / 21600, r: (w * 1018) / 21600, b: (h * 3163) / 21600 };
-    case 'triangle':
-      return { l: w / 4, t: h / 2, r: w / 4, b: 0 };
-    case 'parallelogram':
-    case 'flowChartInputOutput': {
-      const x = geometry.preset === 'flowChartInputOutput' ? w / 5 : m * a('adj', 25000);
-      return { l: x / 2, t: 0, r: x / 2, b: 0 };
-    }
-    case 'hexagon': {
-      const x = m * a('adj', 25000);
-      return { l: x / 2, t: 0, r: x / 2, b: 0 };
-    }
-    case 'homePlate':
-      return { l: 0, t: 0, r: (m * a('adj', 50000)) / 2, b: 0 };
-    case 'chevron': {
-      const x = m * a('adj', 50000);
-      return { l: x, t: 0, r: x, b: 0 };
-    }
-    default:
-      return none;
-  }
-}
-
-/** Places a point of a shape's own box on the slide: flip, rotate, move. */
-function place(box: Box): (point: Point) => Point {
-  const cx = box.w / 2;
-  const cy = box.h / 2;
-  const angle = (box.rot * Math.PI) / 180;
-  const cos = Math.cos(angle);
-  const sin = Math.sin(angle);
-  return ({ x, y }) => {
-    const fx = box.flipH ? box.w - x : x;
-    const fy = box.flipV ? box.h - y : y;
-    const dx = fx - cx;
-    const dy = fy - cy;
-    return { x: box.x + cx + dx * cos - dy * sin, y: box.y + cy + dx * sin + dy * cos };
-  };
-}
-
 const f = (value: number) => value.toFixed(3);
 
 /** A font's ascent and descent in a line at 100% spacing. */
@@ -352,21 +59,6 @@ function split(face: Face, size: number): [number, number] {
  */
 function scaled(size: number, scale: number): number {
   return scale === 1 ? size : Math.max(1, Math.round(size * scale));
-}
-
-function toSvg(segments: Segment[], map: (point: Point) => Point): string {
-  return segments
-    .map((segment) => {
-      if (segment.op === 'Z') return 'Z';
-      const p = map(segment.p);
-      if (segment.op === 'C') {
-        const c1 = map(segment.c1);
-        const c2 = map(segment.c2);
-        return `C${f(c1.x)},${f(c1.y)} ${f(c2.x)},${f(c2.y)} ${f(p.x)},${f(p.y)}`;
-      }
-      return `${segment.op}${f(p.x)},${f(p.y)}`;
-    })
-    .join(' ');
 }
 
 /* ==========================================================================
@@ -386,14 +78,14 @@ class Canvas {
   }
 
   strokePath(d: string, stroke: Stroke) {
-    if (stroke.paint.alpha <= 0 || stroke.width <= 0) return;
+    if (!d || stroke.paint.alpha <= 0 || stroke.width <= 0) return;
     this.push({
       kind: 'path',
       d,
       stroke: stroke.paint.color,
       strokeWidth: stroke.width,
       strokeOpacity: stroke.paint.alpha < 1 ? stroke.paint.alpha : undefined,
-      dash: stroke.dash?.map((length) => length * Math.max(1, stroke.width)),
+      dash: stroke.dash?.map((length) => length * stroke.width),
       cap: stroke.cap === 'round' ? 1 : stroke.cap === 'square' ? 2 : 0,
     });
   }
@@ -401,48 +93,6 @@ class Canvas {
   image(image: string, x: number, y: number, w: number, h: number, crop?: { left: number; top: number; right: number; bottom: number }, alpha = 1) {
     this.push({ kind: 'image', x, y, w, h, image, crop, opacity: alpha < 1 ? alpha : undefined });
   }
-}
-
-/** Arrowheads at the ends of an open outline. */
-function arrowHeads(canvas: Canvas, points: Point[], stroke: Stroke) {
-  const draw = (tip: Point, from: Point, end: NonNullable<Stroke['head']>) => {
-    const scale = (value: string) => (value === 'sm' ? 2 : value === 'lg' ? 5 : 3);
-    const width = Math.max(stroke.width, 0.75);
-    const length = scale(end.len) * width;
-    const half = (scale(end.w) * width) / 2;
-    const dx = tip.x - from.x;
-    const dy = tip.y - from.y;
-    const d = Math.hypot(dx, dy);
-    if (d < 0.001) return;
-    const ux = dx / d;
-    const uy = dy / d;
-    const base = { x: tip.x - ux * length, y: tip.y - uy * length };
-    const left = { x: base.x - uy * half, y: base.y + ux * half };
-    const right = { x: base.x + uy * half, y: base.y - ux * half };
-    if (end.type === 'arrow') {
-      canvas.strokePath(`M${f(left.x)},${f(left.y)} L${f(tip.x)},${f(tip.y)} L${f(right.x)},${f(right.y)}`, stroke);
-      return;
-    }
-    if (end.type === 'oval') {
-      const r = half;
-      const c = { x: tip.x - ux * r, y: tip.y - uy * r };
-      canvas.fillPath(toSvg(ellipse(c.x, c.y, r, r), (p) => p), { kind: 'solid', paint: stroke.paint });
-      return;
-    }
-    if (end.type === 'diamond') {
-      const mid = { x: tip.x - ux * length, y: tip.y - uy * length };
-      const center = { x: tip.x - (ux * length) / 2, y: tip.y - (uy * length) / 2 };
-      const l2 = { x: center.x - uy * half, y: center.y + ux * half };
-      const r2 = { x: center.x + uy * half, y: center.y - ux * half };
-      canvas.fillPath(`M${f(tip.x)},${f(tip.y)} L${f(l2.x)},${f(l2.y)} L${f(mid.x)},${f(mid.y)} L${f(r2.x)},${f(r2.y)} Z`, { kind: 'solid', paint: stroke.paint });
-      return;
-    }
-    // triangle, stealth
-    canvas.fillPath(`M${f(tip.x)},${f(tip.y)} L${f(left.x)},${f(left.y)} L${f(right.x)},${f(right.y)} Z`, { kind: 'solid', paint: stroke.paint });
-  };
-  if (points.length < 2) return;
-  if (stroke.head) draw(points[0], points[1], stroke.head);
-  if (stroke.tail) draw(points[points.length - 1], points[points.length - 2], stroke.tail);
 }
 
 /* ==========================================================================
@@ -829,13 +479,13 @@ export class SlideTypesetter {
         if (element.fill.kind === 'image') canvas.image(element.fill.image, box.x, box.y, box.w, box.h, element.fill.crop, element.fill.alpha);
         else canvas.fillPath(d, element.fill);
       }
-      if (element.stroke) {
-        canvas.strokePath(d, element.stroke);
-        if (open && (element.stroke.head || element.stroke.tail)) {
-          const points = segments.filter((segment) => segment.op !== 'Z').map((segment) => map((segment as { p: Point }).p));
-          arrowHeads(canvas, points, element.stroke);
-        }
-      }
+      const { stroke } = element;
+      if (stroke && open) {
+        const ends = lineEnds(segments, stroke.width, stroke.head, stroke.tail);
+        canvas.strokePath(toSvg(ends.line, map), stroke);
+        for (const head of ends.fills) canvas.fillPath(toSvg(head, map), { kind: 'solid', paint: stroke.paint });
+        for (const head of ends.strokes) canvas.strokePath(toSvg(head, map), { ...stroke, dash: undefined, cap: 'round' });
+      } else if (stroke) canvas.strokePath(d, stroke);
     }
     if (element.text && element.text.paragraphs.some((paragraph) => paragraph.runs.some((run) => run.text.trim() || run.br))) {
       // Text boxes turned a quarter keep their text upright in the turned box.

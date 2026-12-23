@@ -10,7 +10,8 @@
  */
 
 import type { LineCapStyle } from 'pdf-lib';
-import type { Anchor, Block, Cell, DocxDocument, Inline, Paragraph, Section, Shape, ShapeBox, Table } from './document';
+import { lineEnds, outline, place, textRect, toSvg } from '../geometry';
+import type { Anchor, Block, Cell, DocxDocument, Inline, Paragraph, Section, Shape, Table } from './document';
 import { Face, fileFor, mapSymbols, symbolMetrics, widthTable } from './fonts';
 import { setMath, type MathAlign, type MathPiece } from './math';
 import { formatNumber, type BorderLine, type CellMargins, type ParaProps, type RunProps, type TabStop } from './styles';
@@ -63,6 +64,8 @@ export interface Layered {
   layer: 0 | 1 | 2;
   order: number;
   op: DrawOp;
+  /** Shown only between these heights on the page: text its box is too short for. */
+  clip?: { top: number; bottom: number };
 }
 
 export interface LaidOutPage {
@@ -395,6 +398,8 @@ class LineBreaker {
   private readonly width: number;
   private i = 0;
   private emitted = 0;
+  /** The line just taken ended in a line break. */
+  private opened = false;
   /** How far a right- or centre-aligned list number sits left of the indent. */
   private readonly labelShift: number = 0;
   /** Where the current equation's first line starts. */
@@ -426,9 +431,12 @@ class LineBreaker {
     }
   }
 
-  /** Every item is on a line (and there is at least one line). */
+  /**
+   * Every item is on a line, and there is at least one line. A line break
+   * always opens another line: at the end of a paragraph, an empty one.
+   */
   done(): boolean {
-    return this.emitted > 0 && this.i >= this.items.length;
+    return this.emitted > 0 && this.i >= this.items.length && !this.opened;
   }
 
   /** Whether what is left is only floating objects and the paragraph mark. */
@@ -445,7 +453,8 @@ class LineBreaker {
     while (!attempt.line.endsWithBreak && i < this.items.length && this.items[i].t === 'text' && (this.items[i] as TextItem).space) i++;
     this.i = i;
     this.emitted++;
-    attempt.line.last = i >= this.items.length;
+    this.opened = attempt.line.endsWithBreak && !attempt.line.pageBreak;
+    attempt.line.last = i >= this.items.length && !this.opened;
     return attempt.line;
   }
 
@@ -2146,47 +2155,47 @@ export class Typesetter {
       return;
     }
 
-    const d = geometryPath(shape, x, y);
-    if (d && (shape.fill || shape.stroke)) {
-      ops.push({
-        layer,
-        order,
-        op: {
-          kind: 'path',
-          d,
-          fill: shape.fill?.color,
-          fillOpacity: shape.fill?.opacity,
-          stroke: shape.stroke?.color,
-          strokeWidth: shape.stroke?.width,
-          strokeOpacity: shape.stroke?.opacity,
-        },
-      });
-      if (shape.stroke && (shape.stroke.headArrow || shape.stroke.tailArrow)) {
-        for (const arrow of arrowHeads(shape, x, y)) {
-          ops.push({ layer, order, op: { kind: 'path', d: arrow, fill: shape.stroke.color, fillOpacity: shape.stroke.opacity } });
-        }
+    const { stroke } = shape;
+    const map = place({ x, y, w: shape.w, h: shape.h, rot: shape.rotation, flipH: shape.flipH, flipV: shape.flipV });
+    const draw = (d: string, paint: Omit<Extract<DrawOp, { kind: 'path' }>, 'kind' | 'd'>) => {
+      if (d) ops.push({ layer, order, op: { kind: 'path', d, ...paint } });
+    };
+    const filled = shape.fill && { fill: shape.fill.color, fillOpacity: shape.fill.opacity };
+    const drawn = stroke && { stroke: stroke.color, strokeWidth: stroke.width, strokeOpacity: stroke.opacity };
+    for (const { segments, open } of outline(shape.geometry, shape.w, shape.h)) {
+      if (!open) {
+        if (filled || drawn) draw(toSvg(segments, map), { ...filled, ...drawn, dash: stroke?.dash });
+      } else if (stroke && drawn) {
+        const ends = lineEnds(segments, stroke.width, stroke.head, stroke.tail);
+        draw(toSvg(ends.line, map), { ...drawn, dash: stroke.dash });
+        for (const head of ends.fills) draw(toSvg(head, map), { fill: stroke.color, fillOpacity: stroke.opacity });
+        for (const head of ends.strokes) draw(toSvg(head, map), { ...drawn, cap: 1 satisfies LineCapStyle.Round });
       }
     }
 
     if (shape.text) {
-      const { insets } = shape.text;
-      // Slanted shapes keep their text inside the upright part, the way the
-      // preset geometry's text rectangle defines it.
-      const slant =
-        shape.geometry === 'flowChartInputOutput'
-          ? shape.w / 5
-          : shape.geometry === 'parallelogram'
-            ? Math.min(shape.w, shape.h) * 0.25
-            : 0;
-      const innerWidth = Math.max(1, shape.w - 2 * slant - insets.left - insets.right);
+      // The line is drawn astride the shape's edge; Word keeps the text off
+      // its inner half too.
+      const inside = textRect(shape.geometry, shape.w, shape.h);
+      const edge = (stroke?.width ?? 0) / 2;
+      const insets = {
+        left: shape.text.insets.left + inside.l + edge,
+        right: shape.text.insets.right + inside.r + edge,
+        top: shape.text.insets.top + inside.t + edge,
+        bottom: shape.text.insets.bottom + inside.b + edge,
+      };
+      const innerWidth = Math.max(1, shape.w - insets.left - insets.right);
       const frame = this.frame(shape.text.blocks, innerWidth, { pageNumber: page.number });
-      const lastBlock = shape.text.blocks[shape.text.blocks.length - 1];
-      const trailing = lastBlock?.kind === 'paragraph' ? (lastBlock.props.after ?? 0) : 0;
-      const free = shape.h - insets.top - insets.bottom - (frame.height - trailing);
-      const dy = shape.text.anchor === 'center' ? free / 2 : shape.text.anchor === 'bottom' ? free : 0;
-      const dx = x + slant + insets.left;
+      // The space after the last paragraph counts as text. Text taller than
+      // its box starts at the top however it is anchored, and is cut off
+      // where the box's inside ends. Measured in Word.
+      const room = Math.max(0, shape.h - insets.top - insets.bottom);
+      const free = room - frame.height;
+      const dy = free <= 0 ? 0 : shape.text.anchor === 'center' ? free / 2 : shape.text.anchor === 'bottom' ? free : 0;
+      const dx = x + insets.left;
       const top = y + insets.top + dy;
-      for (const layered of frame.ops) ops.push({ layer, order: order + 0.5, op: translate(layered.op, dx, top) });
+      const clip = free < -0.5 && !shape.text.grows ? { top: y, bottom: top + room } : undefined;
+      for (const layered of frame.ops) ops.push({ layer, order: order + 0.5, op: translate(layered.op, dx, top), clip });
     }
   }
 
@@ -2230,102 +2239,6 @@ export class Typesetter {
 
     return out;
   }
-}
-
-/* ==========================================================================
-   Shape geometry
-   ========================================================================== */
-
-const f = (value: number) => value.toFixed(3);
-
-function geometryPath(shape: ShapeBox, x: number, y: number): string | null {
-  const { w, h } = shape;
-  const x1 = x + w;
-  const y1 = y + h;
-  const poly = (points: [number, number][]) => `M${points.map(([px, py]) => `${f(px)},${f(py)}`).join(' L')} Z`;
-
-  switch (shape.geometry) {
-    case 'line':
-    case 'straightConnector1':
-    case 'bentConnector1': {
-      const [ax, ay, bx, by] = [
-        shape.flipH ? x1 : x,
-        shape.flipV ? y1 : y,
-        shape.flipH ? x : x1,
-        shape.flipV ? y : y1,
-      ];
-      return `M${f(ax)},${f(ay)} L${f(bx)},${f(by)}`;
-    }
-    case 'ellipse':
-    case 'flowChartConnector': {
-      const k = 0.5523;
-      const cx = x + w / 2;
-      const cy = y + h / 2;
-      const rx = w / 2;
-      const ry = h / 2;
-      return (
-        `M${f(cx)},${f(y)} C${f(cx + rx * k)},${f(y)} ${f(x1)},${f(cy - ry * k)} ${f(x1)},${f(cy)} ` +
-        `C${f(x1)},${f(cy + ry * k)} ${f(cx + rx * k)},${f(y1)} ${f(cx)},${f(y1)} ` +
-        `C${f(cx - rx * k)},${f(y1)} ${f(x)},${f(cy + ry * k)} ${f(x)},${f(cy)} ` +
-        `C${f(x)},${f(cy - ry * k)} ${f(cx - rx * k)},${f(y)} ${f(cx)},${f(y)} Z`
-      );
-    }
-    case 'roundRect':
-    case 'flowChartAlternateProcess':
-    case 'flowChartTerminator': {
-      const r = shape.geometry === 'flowChartTerminator' ? Math.min(w, h) / 2 : Math.min(w, h) * 0.1667;
-      const k = 0.5523 * r;
-      return (
-        `M${f(x + r)},${f(y)} L${f(x1 - r)},${f(y)} C${f(x1 - r + k)},${f(y)} ${f(x1)},${f(y + r - k)} ${f(x1)},${f(y + r)} ` +
-        `L${f(x1)},${f(y1 - r)} C${f(x1)},${f(y1 - r + k)} ${f(x1 - r + k)},${f(y1)} ${f(x1 - r)},${f(y1)} ` +
-        `L${f(x + r)},${f(y1)} C${f(x + r - k)},${f(y1)} ${f(x)},${f(y1 - r + k)} ${f(x)},${f(y1 - r)} ` +
-        `L${f(x)},${f(y + r)} C${f(x)},${f(y + r - k)} ${f(x + r - k)},${f(y)} ${f(x + r)},${f(y)} Z`
-      );
-    }
-    case 'parallelogram':
-    case 'flowChartInputOutput': {
-      const o = shape.geometry === 'parallelogram' ? Math.min(w, h) * 0.25 : w / 5;
-      return poly([[x + o, y], [x1, y], [x1 - o, y1], [x, y1]]);
-    }
-    case 'diamond':
-    case 'flowChartDecision':
-      return poly([[x + w / 2, y], [x1, y + h / 2], [x + w / 2, y1], [x, y + h / 2]]);
-    case 'triangle':
-      return poly([[x + w / 2, y], [x1, y1], [x, y1]]);
-    case 'downArrow': {
-      const shaft = w * 0.25;
-      const head = h * 0.5;
-      return poly([[x + shaft, y], [x1 - shaft, y], [x1 - shaft, y1 - head], [x1, y1 - head], [x + w / 2, y1], [x, y1 - head], [x + shaft, y1 - head]]);
-    }
-    case 'rightArrow': {
-      const shaft = h * 0.25;
-      const head = w * 0.5;
-      return poly([[x, y + shaft], [x1 - head, y + shaft], [x1 - head, y], [x1, y + h / 2], [x1 - head, y1], [x1 - head, y1 - shaft], [x, y1 - shaft]]);
-    }
-    default:
-      return poly([[x, y], [x1, y], [x1, y1], [x, y1]]);
-  }
-}
-
-function arrowHeads(shape: ShapeBox, x: number, y: number): string[] {
-  if (!shape.stroke) return [];
-  const [ax, ay, bx, by] = [
-    shape.flipH ? x + shape.w : x,
-    shape.flipV ? y + shape.h : y,
-    shape.flipH ? x : x + shape.w,
-    shape.flipV ? y : y + shape.h,
-  ];
-  const size = Math.max(6, shape.stroke.width * 6);
-  const head = (tipX: number, tipY: number, fromX: number, fromY: number) => {
-    const angle = Math.atan2(tipY - fromY, tipX - fromX);
-    const left = [tipX - size * Math.cos(angle - 0.45), tipY - size * Math.sin(angle - 0.45)];
-    const right = [tipX - size * Math.cos(angle + 0.45), tipY - size * Math.sin(angle + 0.45)];
-    return `M${f(tipX)},${f(tipY)} L${f(left[0])},${f(left[1])} L${f(right[0])},${f(right[1])} Z`;
-  };
-  const out: string[] = [];
-  if (shape.stroke.tailArrow) out.push(head(bx, by, ax, ay));
-  if (shape.stroke.headArrow) out.push(head(ax, ay, bx, by));
-  return out;
 }
 
 export type { Inline };

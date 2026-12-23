@@ -1283,6 +1283,173 @@ console.log('\nWord -> PDF — tabel dan huruf Aptos');
   checkThat('huruf Aptos memakai lebar dan tinggi baris aslinya', near(ends, [251.7, 195.7, 97.7], 0.6) && near(steps(aptos), [14.65, 14.65], 0.2), `${show(ends)} / ${show(steps(aptos))}`);
 }
 
+/* ======================================== Word and PowerPoint -> PDF: flowcharts */
+console.log('\nWord dan PowerPoint -> PDF — diagram alir');
+{
+  const { zipSync, unzipSync, strToU8, strFromU8 } = await import('fflate');
+  const pdfjs = await import('pdfjs-dist/legacy/build/pdf.mjs');
+  const PptxGenJS = (await import('pptxgenjs')).default;
+  const { convertDocxToPdf } = await import('../lib/office/docx-to-pdf/index.ts');
+  const { convertPptxToPdf } = await import('../lib/office/pptx-to-pdf/index.ts');
+
+  const REL = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
+  const PACK = 'http://schemas.openxmlformats.org/package/2006';
+  const MIME = 'application/vnd.openxmlformats-officedocument.wordprocessingml';
+  const NS =
+    'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:wps="http://schemas.microsoft.com/office/word/2010/wordprocessingShape" xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"';
+  const emu = (points) => Math.round(points * 12700);
+  const line = (width, extra = '') => `<a:ln w="${emu(width)}"><a:solidFill><a:srgbClr val="FF0000"/></a:solidFill>${extra}</a:ln>`;
+  const TAIL = '<a:tailEnd type="triangle"/>';
+  const preset = (name, adjust = {}) => `<a:prstGeom prst="${name}"><a:avLst>${Object.entries(adjust).map(([key, value]) => `<a:gd name="${key}" fmla="val ${value}"/>`).join('')}</a:avLst></a:prstGeom>`;
+  const properties = ({ x = 0, y = 0, w, h, flip = '', geometry, ln }) => `<a:xfrm ${flip}><a:off x="${emu(x)}" y="${emu(y)}"/><a:ext cx="${emu(w)}" cy="${emu(h)}"/></a:xfrm>${geometry}${ln}`;
+  const p = (content, spacing = '') => `<w:p><w:pPr>${spacing}</w:pPr>${content}</w:p>`;
+  const r = (text) => `<w:r><w:t xml:space="preserve">${text}</w:t></w:r>`;
+  const br = '<w:r><w:br/></w:r>';
+
+  let id = 1;
+  /** A shape floating at x, y points from the page's top left. */
+  const shape = ({ x, y, w, h, text = '', body = '', ...rest }) =>
+    `<w:r><mc:AlternateContent><mc:Choice Requires="wps"><w:drawing><wp:anchor distT="0" distB="0" distL="0" distR="0" simplePos="0" relativeHeight="${++id}" behindDoc="0" locked="0" layoutInCell="1" allowOverlap="1"><wp:simplePos x="0" y="0"/><wp:positionH relativeFrom="page"><wp:posOffset>${emu(x)}</wp:posOffset></wp:positionH><wp:positionV relativeFrom="page"><wp:posOffset>${emu(y)}</wp:posOffset></wp:positionV><wp:extent cx="${emu(w)}" cy="${emu(h)}"/><wp:effectExtent l="0" t="0" r="0" b="0"/><wp:wrapNone/><wp:docPr id="${id}" name="b${id}"/><wp:cNvGraphicFramePr/><a:graphic><a:graphicData uri="http://schemas.microsoft.com/office/word/2010/wordprocessingShape"><wps:wsp>${text ? '<wps:cNvSpPr/>' : '<wps:cNvCnPr/>'}<wps:spPr>${properties({ w, h, ...rest })}</wps:spPr>${text && `<wps:txbx><w:txbxContent>${text}</w:txbxContent></wps:txbx>`}<wps:bodyPr ${body}/></wps:wsp></a:graphicData></a:graphic></wp:anchor></w:drawing></mc:Choice></mc:AlternateContent></w:r>`;
+
+  /** Text and outlines of a page: x, y from its top left; dashes as set. */
+  const read = async (bytes) => {
+    const page = await (await pdfjs.getDocument({ data: new Uint8Array(bytes), verbosity: 0 }).promise).getPage(1);
+    const height = page.view[3];
+    const texts = (await page.getTextContent()).items.filter((item) => item.str?.trim()).map((item) => ({ text: item.str.trim(), x: item.transform[4], y: height - item.transform[5] }));
+    const { fnArray, argsArray } = await page.getOperatorList();
+    const multiply = (m, n) => [m[0] * n[0] + m[2] * n[1], m[1] * n[0] + m[3] * n[1], m[0] * n[2] + m[2] * n[3], m[1] * n[2] + m[3] * n[3], m[0] * n[4] + m[2] * n[5] + m[4], m[1] * n[4] + m[3] * n[5] + m[5]];
+    let state = { matrix: [1, 0, 0, 1, 0, 0], dash: [] };
+    const saved = [];
+    const paths = [];
+    let clips = 0;
+    fnArray.forEach((fn, index) => {
+      const args = argsArray[index];
+      if (fn === pdfjs.OPS.save) saved.push(state);
+      else if (fn === pdfjs.OPS.restore) state = saved.pop() ?? state;
+      else if (fn === pdfjs.OPS.transform) state = { ...state, matrix: multiply(state.matrix, args) };
+      else if (fn === pdfjs.OPS.setDash) state = { ...state, dash: [...args[0]] };
+      else if (fn === pdfjs.OPS.clip) clips++;
+      else if (fn === pdfjs.OPS.constructPath && args[0] !== pdfjs.OPS.endPath && args[1]?.[0]) {
+        const data = args[1][0];
+        const points = [];
+        // Codes: 0 move, 1 line, 2 curve, 3 quadratic, 4 close.
+        for (let at = 0; at < data.length; ) {
+          const count = [1, 1, 3, 2, 0][data[at++]];
+          for (let k = 0; k < count; k++, at += 2) {
+            const m = state.matrix;
+            points.push([m[0] * data[at] + m[2] * data[at + 1] + m[4], height - (m[1] * data[at] + m[3] * data[at + 1] + m[5])]);
+          }
+        }
+        paths.push({ points, dash: state.dash, filled: args[0] === pdfjs.OPS.fill });
+      }
+    });
+    return { texts, paths, clips };
+  };
+
+  const loadFont = async (file) => new Uint8Array(readFileSync(new URL(`../public/fonts/${file}`, import.meta.url)));
+  const typeset = async (body) => {
+    const files = {
+      '[Content_Types].xml': `<Types xmlns="${PACK}/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="${MIME}.document.main+xml"/><Override PartName="/word/styles.xml" ContentType="${MIME}.styles+xml"/></Types>`,
+      '_rels/.rels': `<Relationships xmlns="${PACK}/relationships"><Relationship Id="doc" Type="${REL}/officeDocument" Target="word/document.xml"/></Relationships>`,
+      'word/_rels/document.xml.rels': `<Relationships xmlns="${PACK}/relationships"><Relationship Id="s" Type="${REL}/styles" Target="styles.xml"/></Relationships>`,
+      'word/styles.xml': `<w:styles ${NS}><w:docDefaults><w:rPrDefault><w:rPr><w:rFonts w:ascii="Arial" w:hAnsi="Arial"/><w:sz w:val="20"/></w:rPr></w:rPrDefault><w:pPrDefault/></w:docDefaults><w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/></w:style></w:styles>`,
+      'word/document.xml': `<w:document ${NS}><w:body>${body}<w:sectPr><w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="1000" w:right="1440" w:bottom="1000" w:left="1440" w:header="500" w:footer="500" w:gutter="0"/></w:sectPr></w:body></w:document>`,
+    };
+    const docx = zipSync(Object.fromEntries(Object.entries(files).map(([name, xml]) => [name, strToU8(xml)])));
+    return read(await convertDocxToPdf(docx.buffer.slice(docx.byteOffset, docx.byteOffset + docx.byteLength), { loadFont }));
+  };
+  const near = (points, expected, slack = 0.15) => points?.length === expected.length && points.every((point, index) => point.every((value, axis) => Math.abs(value - expected[index][axis]) <= slack));
+  const show = (points) => (points ?? []).map((point) => point.map((value) => value.toFixed(1)).join(',')).join(' ');
+  const checkPoints = (label, points, expected, slack) => checkThat(label, near(points, expected, slack), show(points));
+  const at = (items) => items.map((item) => [item.x, item.y]);
+
+  // The numbers below are Word's and PowerPoint's own, from their PDFs of the same files.
+  const lines = (await typeset(p(r('a')) + p(r('b') + br) + p(r('c')) + p(br) + p(r('d')) + p(r('e') + br + br) + p(r('f')))).texts;
+  const steps = lines.slice(1).map((item, index) => Math.round((item.y - lines[index].y) / 11.5));
+  check('pemisah baris di akhir paragraf membuka satu baris kosong', steps, [1, 2, 3, 1, 3]);
+
+  // The connectors of a real flowchart: bent beyond their ends, one mirrored.
+  const elbows = [
+    { x: 60, y: 60, w: 80, h: 50, geometry: preset('bentConnector3', { adj1: 135000 }), ln: line(1.5, TAIL) },
+    { x: 200, y: 60, w: 4, h: 80, flip: 'flipH="1"', geometry: preset('bentConnector3', { adj1: -600000 }), ln: line(1.5, TAIL) },
+    { x: 300, y: 60, w: 80, h: 50, flip: 'rot="5400000"', geometry: preset('bentConnector3', { adj1: 30000 }), ln: line(1.5, TAIL) },
+    { x: 420, y: 60, w: 80, h: 50, geometry: preset('curvedConnector2'), ln: line(1.5, TAIL) },
+  ];
+  const ends = [
+    { x: 60, y: 200, w: 100, h: 0, geometry: preset('line'), ln: line(0.5, TAIL) },
+    { x: 60, y: 220, w: 100, h: 0, geometry: preset('line'), ln: line(6, TAIL) },
+    { x: 60, y: 250, w: 100, h: 0, geometry: preset('line'), ln: line(3, '<a:tailEnd type="oval"/>') },
+    { x: 200, y: 200, w: 100, h: 0, geometry: preset('line'), ln: line(3, '<a:prstDash val="lgDash"/>') },
+  ];
+  const checkLines = (app, { paths }) => {
+    const [bent, bentHead, mirrored, mirroredHead, turned, turnedHead, , curvedHead, , thin, , thick, , dot, dashed] = paths;
+    checkPoints(`${app}: garis siku berbelok di luar ujungnya`, bent?.points, [[60, 60], [168, 60], [168, 110], [145, 110]]);
+    checkPoints(`${app}: panahnya searah ruas terakhir`, bentHead?.points, [[140, 110], [146, 107], [146, 113]]);
+    checkPoints(`${app}: garis siku yang dicerminkan`, mirrored?.points, [[204, 60], [228, 60], [228, 140], [205, 140]]);
+    checkPoints(`${app}: panah garis yang dicerminkan`, mirroredHead?.points, [[200, 140], [206, 143], [206, 137]]);
+    checkPoints(`${app}: garis siku yang diputar`, turned?.points, [[365, 45], [365, 69], [315, 69], [315, 120]]);
+    checkPoints(`${app}: panah garis yang diputar`, turnedHead?.points, [[315, 125], [312, 119], [318, 119]]);
+    checkPoints(`${app}: panah garis lengkung mengikuti lengkungnya`, curvedHead?.points, [[500, 110], [496.3, 104.4], [502.2, 103.7]]);
+    checkPoints(`${app}: panah garis tipis tidak ikut mengecil`, thin?.points, [[160, 200], [154, 203], [154, 197]]);
+    checkPoints(`${app}: panah garis tebal ikut membesar`, thick?.points, [[160, 220], [142, 229], [142, 211]]);
+    const across = (dot?.points ?? []).map(([x]) => x);
+    checkPoints(`${app}: bulatan berpusat di ujung garis`, [[Math.min(...across), Math.max(...across)]], [[155.5, 164.5]]);
+    check(`${app}: garis putus-putus`, dashed?.dash, [24, 9]);
+  };
+  checkLines('Word', await typeset(p([...elbows, ...ends].map(shape).join(''))));
+
+  const boxes = [
+    ['diamond', {}], ['parallelogram', { adj: 50000 }], ['flowChartPredefinedProcess', {}], ['flowChartInputOutput', {}],
+    ['downArrow', {}], ['hexagon', {}], ['flowChartMagneticDisk', {}], ['flowChartManualInput', {}],
+  ].map(([name, adjust], index) => ({ x: 60 + (index % 4) * 120, y: 60 + Math.floor(index / 4) * 90, w: 100, h: 60, geometry: preset(name, adjust), ln: line(1) }));
+  const insides = [[25, 15], [20.8, 12.5], [12.5, 0], [20, 0], [25, 0], [13.3, 8], [0, 20], [0, 12]];
+  const word = await typeset(p(boxes.map((box) => shape({ ...box, text: p(r('Aa')) })).join('')));
+  // Word keeps the text off half the line's width too; PowerPoint does not.
+  const first = 3.6 + 9.4;
+  const expected = (edge, baseline) => boxes.map((box, index) => [box.x + insides[index][0] + 7.2 + edge, box.y + insides[index][1] + baseline + edge]);
+  checkPoints('Word: teks di dalam bentuk diagram alir', at(word.texts), expected(0.5, first), 0.35);
+  check('Word: garis dalam bentuk proses terdefinisi ikut digambar', word.paths.filter(({ points }) => points.length === 2 && Math.abs(points[0][0] - points[1][0]) < 0.01).map(({ points }) => Math.round(points[0][0] * 2) / 2), [312.5, 387.5]);
+
+  const freeform = '<a:custGeom><a:avLst/><a:gdLst/><a:ahLst/><a:cxnLst/><a:rect l="0" t="0" r="r" b="b"/><a:pathLst><a:path w="100" h="50"><a:moveTo><a:pt x="0" y="25"/></a:moveTo><a:lnTo><a:pt x="50" y="0"/></a:lnTo><a:lnTo><a:pt x="100" y="50"/></a:lnTo><a:close/></a:path></a:pathLst></a:custGeom>';
+  const drawn = await typeset(p(shape({ x: 60, y: 60, w: 120, h: 60, geometry: freeform, ln: line(1) }) + shape({ x: 60, y: 200, w: 40, h: 20, geometry: freeform.replace('x="50"', 'x="hc"'), ln: line(1) })));
+  checkPoints('Word: bentuk bebas digambar menurut titiknya', drawn.paths[0]?.points, [[60, 90], [120, 60], [180, 120]]);
+  check('Word: bentuk bebas yang titiknya berupa rumus menjadi kotak, tanpa galat', drawn.paths[1]?.points.length, 4);
+
+  const rect = { y: 60, w: 60, h: 60, geometry: preset('rect'), ln: line(1) };
+  const after = (points) => `<w:spacing w:after="${points * 20}"/>`;
+  const tall = p(r('satu') + br + r('dua') + br + r('tiga'));
+  const anchored = await typeset(
+    p(
+      shape({ ...rect, x: 60, body: 'anchor="ctr"', text: p(r('A')) }) +
+        shape({ ...rect, x: 140, body: 'anchor="ctr"', text: p(r('B'), after(20)) }) +
+        shape({ ...rect, x: 220, body: 'anchor="b"', text: p(r('C'), after(20)) }) +
+        shape({ ...rect, x: 300, h: 30, body: 'anchor="ctr"', text: tall }),
+    ),
+  );
+  checkPoints('Word: jarak setelah paragraf terakhir ikut dihitung saat teks ditengahkan', at(anchored.texts.slice(0, 3)), [[67.7, 93.6], [147.7, 83.6], [227.7, 93.8]], 0.3);
+  checkPoints('Word: teks yang lebih tinggi dari kotaknya dimulai dari atas', at(anchored.texts.slice(3)), [[307.7, 73.5], [307.7, 85], [307.7, 96.5]], 0.3);
+  check('Word: dan dipotong di batas dalam kotaknya', [anchored.clips, word.clips], [3, 0]);
+
+  /** The same shapes on a slide. */
+  const present = async (items) => {
+    const deck = new PptxGenJS();
+    deck.defineLayout({ name: 'A4', width: 595.3 / 72, height: 841.9 / 72 });
+    deck.layout = 'A4';
+    deck.addSlide();
+    const files = unzipSync(new Uint8Array(await deck.write({ outputType: 'nodebuffer' })));
+    const xml = items.map((item, index) => {
+      const text = item.text ? `<p:txBody><a:bodyPr wrap="square" anchor="t"/><a:lstStyle/><a:p><a:pPr algn="l"/><a:r><a:rPr lang="en-US" sz="1000"><a:latin typeface="Arial"/></a:rPr><a:t>${item.text}</a:t></a:r></a:p></p:txBody>` : '';
+      return `<p:sp><p:nvSpPr><p:cNvPr id="${index + 10}" name="b${index}"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr>${properties(item)}</p:spPr>${text}</p:sp>`;
+    });
+    files['ppt/slides/slide1.xml'] = strToU8(strFromU8(files['ppt/slides/slide1.xml']).replace('</p:spTree>', `${xml.join('')}</p:spTree>`));
+    const pptx = zipSync(files);
+    return read(await convertPptxToPdf(pptx.buffer.slice(pptx.byteOffset, pptx.byteOffset + pptx.byteLength), { loadFont }));
+  };
+  const slide = await present([...elbows, ...ends]);
+  checkLines('PowerPoint', { paths: slide.paths.slice(-15) });
+  checkPoints('PowerPoint: teks di dalam bentuk diagram alir', at((await present(boxes.map((box) => ({ ...box, text: 'Aa' })))).texts), expected(0, first + 0.33), 0.35);
+}
+
 /* ================================================== Word -> PDF: equations */
 console.log('\nWord -> PDF — persamaan');
 {

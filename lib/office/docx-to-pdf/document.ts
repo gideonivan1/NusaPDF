@@ -32,6 +32,7 @@ import {
   type Theme,
   type WebBox,
 } from './styles';
+import { DASHES, type Geometry, type LineEnd, readGeometry, readLineEnd } from '../geometry';
 import { readMath, type MathAlign, type MathNode } from './math';
 import { attr, child, children, descendants, emu, localName, num, parseXml, path, toggle, val } from './xml';
 
@@ -119,9 +120,9 @@ export interface ShapeBox {
   y: number;
   w: number;
   h: number;
-  geometry: string;
+  geometry: Geometry;
   fill: ShapeFill;
-  stroke: { color: string; width: number; opacity: number; headArrow: boolean; tailArrow: boolean } | null;
+  stroke: { color: string; width: number; opacity: number; dash?: number[]; head?: LineEnd; tail?: LineEnd } | null;
   rotation: number;
   flipH: boolean;
   flipV: boolean;
@@ -129,6 +130,8 @@ export interface ShapeBox {
     blocks: Block[];
     insets: { left: number; top: number; right: number; bottom: number };
     anchor: 'top' | 'center' | 'bottom';
+    /** The box is made to fit its text. */
+    grows: boolean;
   };
 }
 
@@ -1034,7 +1037,7 @@ class Parser {
   private shape(node: Element, context: Context, frame: { x: number; y: number; w: number; h: number }, out: Shape[]) {
     const spPr = child(node, 'spPr');
     const xfrm = this.xfrm(spPr);
-    const geometry = attr(child(spPr, 'prstGeom'), 'prst') ?? (child(spPr, 'custGeom') ? 'rect' : 'rect');
+    const geometry = readGeometry(spPr) ?? { preset: 'rect', adjust: {} };
     const style = child(node, 'style');
 
     let fill: ShapeFill | undefined = undefined;
@@ -1061,8 +1064,9 @@ class Parser {
         color: lineColor.color,
         opacity: lineColor.opacity,
         width,
-        headArrow: (attr(child(ln, 'headEnd'), 'type') ?? 'none') !== 'none',
-        tailArrow: (attr(child(ln, 'tailEnd'), 'type') ?? 'none') !== 'none',
+        dash: DASHES[attr(child(ln, 'prstDash'), 'val') ?? '']?.map((part) => part * width),
+        head: readLineEnd(child(ln, 'headEnd')),
+        tail: readLineEnd(child(ln, 'tailEnd')),
       };
     }
 
@@ -1086,6 +1090,7 @@ class Parser {
         blocks: this.story(this.blocks(textBox, { rels: context.rels })),
         insets: { left: inset('lIns', 7.2), top: inset('tIns', 3.6), right: inset('rIns', 7.2), bottom: inset('bIns', 3.6) },
         anchor: anchorValue === 'ctr' ? 'center' : anchorValue === 'b' ? 'bottom' : 'top',
+        grows: child(bodyPr, 'spAutoFit') !== undefined,
       };
     }
 

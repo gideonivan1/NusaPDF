@@ -11,6 +11,7 @@
 
 import { strFromU8, unzipSync } from 'fflate';
 import { attr, child, children, localName, num, parseXml, path } from '../docx-to-pdf/xml';
+import { DASHES, type Geometry, type LineEnd, readGeometry, readLineEnd } from '../geometry';
 
 /* ==========================================================================
    Model
@@ -32,19 +33,13 @@ export interface Crop {
 
 export type Fill = { kind: 'solid'; paint: Paint } | { kind: 'image'; image: string; crop?: Crop; alpha: number } | null;
 
-export interface ArrowEnd {
-  type: string;
-  w: string;
-  len: string;
-}
-
 export interface Stroke {
   paint: Paint;
   width: number;
   /** Dash and gap lengths as multiples of the line width. */
   dash?: number[];
-  head?: ArrowEnd;
-  tail?: ArrowEnd;
+  head?: LineEnd;
+  tail?: LineEnd;
   cap: 'flat' | 'round' | 'square';
 }
 
@@ -58,22 +53,6 @@ export interface Box {
   flipH: boolean;
   flipV: boolean;
 }
-
-export type PathCommand =
-  | { op: 'M' | 'L'; x: number; y: number }
-  | { op: 'C'; x1: number; y1: number; x2: number; y2: number; x: number; y: number }
-  | { op: 'A'; wR: number; hR: number; stAng: number; swAng: number }
-  | { op: 'Z' };
-
-export interface CustomPath {
-  w: number;
-  h: number;
-  fill: boolean;
-  stroke: boolean;
-  commands: PathCommand[];
-}
-
-export type Geometry = { preset: string; adjust: Record<string, number> } | { custom: CustomPath[] };
 
 export interface Run {
   text: string;
@@ -695,29 +674,13 @@ class Reader {
     if (!paint) return base === null ? null : undefined;
     const width = num(attr(node, 'w'));
     const dashName = attr(child(node, 'prstDash'), 'val');
-    const dashes: Record<string, number[]> = {
-      dash: [4, 3],
-      sysDash: [3, 1],
-      dot: [1, 1],
-      sysDot: [1, 1],
-      lgDash: [8, 3],
-      dashDot: [4, 3, 1, 3],
-      lgDashDot: [8, 3, 1, 3],
-      sysDashDot: [3, 1, 1, 1],
-    };
-    const end = (name: string): ArrowEnd | undefined => {
-      const element = child(node, name);
-      const type = attr(element, 'type');
-      if (!element || !type || type === 'none') return undefined;
-      return { type, w: attr(element, 'w') ?? 'med', len: attr(element, 'len') ?? 'med' };
-    };
     const capName = attr(node, 'cap');
     return {
       paint,
       width: width !== undefined ? width / 12700 : base?.width ?? 0.75,
-      dash: dashName ? dashes[dashName] : base?.dash,
-      head: end('headEnd') ?? (child(node, 'headEnd') ? undefined : base?.head),
-      tail: end('tailEnd') ?? (child(node, 'tailEnd') ? undefined : base?.tail),
+      dash: dashName ? DASHES[dashName] : base?.dash,
+      head: readLineEnd(child(node, 'headEnd')) ?? (child(node, 'headEnd') ? undefined : base?.head),
+      tail: readLineEnd(child(node, 'tailEnd')) ?? (child(node, 'tailEnd') ? undefined : base?.tail),
       cap: capName === 'rnd' ? 'round' : capName === 'sq' ? 'square' : (base?.cap ?? 'flat'),
     };
   }
@@ -747,67 +710,6 @@ class Reader {
       flipH: attr(xfrm, 'flipH') === '1',
       flipV: attr(xfrm, 'flipV') === '1',
     };
-  }
-
-  private geometry(spPr: Element | undefined): Geometry | undefined {
-    const preset = child(spPr, 'prstGeom');
-    if (preset) {
-      const adjust: Record<string, number> = {};
-      for (const guide of children(path(preset, 'avLst'), 'gd')) {
-        const formula = attr(guide, 'fmla') ?? '';
-        const match = /^val\s+(-?\d+)/.exec(formula);
-        const name = attr(guide, 'name');
-        if (match && name) adjust[name] = Number(match[1]);
-      }
-      return { preset: attr(preset, 'prst') ?? 'rect', adjust };
-    }
-    const custom = child(spPr, 'custGeom');
-    if (custom) {
-      const paths: CustomPath[] = [];
-      for (const node of children(path(custom, 'pathLst'), 'path')) {
-        const point = (element: Element | undefined) => ({ x: num(attr(element, 'x')) ?? 0, y: num(attr(element, 'y')) ?? 0 });
-        const commands: PathCommand[] = [];
-        for (const step of children(node)) {
-          const points = children(step, 'pt').map(point);
-          switch (localName(step)) {
-            case 'moveTo':
-              commands.push({ op: 'M', ...points[0] });
-              break;
-            case 'lnTo':
-              commands.push({ op: 'L', ...points[0] });
-              break;
-            case 'cubicBezTo':
-              if (points.length === 3) commands.push({ op: 'C', x1: points[0].x, y1: points[0].y, x2: points[1].x, y2: points[1].y, x: points[2].x, y: points[2].y });
-              break;
-            case 'quadBezTo':
-              // Kept as a cubic with both handles on the quadratic's control point.
-              if (points.length === 2) commands.push({ op: 'C', x1: points[0].x, y1: points[0].y, x2: points[0].x, y2: points[0].y, x: points[1].x, y: points[1].y });
-              break;
-            case 'arcTo':
-              commands.push({
-                op: 'A',
-                wR: num(attr(step, 'wR')) ?? 0,
-                hR: num(attr(step, 'hR')) ?? 0,
-                stAng: (num(attr(step, 'stAng')) ?? 0) / 60000,
-                swAng: (num(attr(step, 'swAng')) ?? 0) / 60000,
-              });
-              break;
-            case 'close':
-              commands.push({ op: 'Z' });
-              break;
-          }
-        }
-        paths.push({
-          w: num(attr(node, 'w')) ?? 0,
-          h: num(attr(node, 'h')) ?? 0,
-          fill: attr(node, 'fill') !== 'none',
-          stroke: attr(node, 'stroke') !== '0' && attr(node, 'stroke') !== 'false',
-          commands,
-        });
-      }
-      return { custom: paths };
-    }
-    return undefined;
   }
 
   /* -------------------------------------------------------------- text */
@@ -1017,7 +919,7 @@ class Reader {
 
     const box = chainPr.map((pr) => this.box(child(pr, 'xfrm'), pr === spPr ? context : { ...context, transform: { x: 0, y: 0, sx: 1, sy: 1 } })).find(Boolean);
     if (!box) return;
-    const geometry = chainPr.map((pr) => this.geometry(pr)).find(Boolean) ?? { preset: 'rect', adjust: {} };
+    const geometry = chainPr.map((pr) => readGeometry(pr)).find(Boolean) ?? { preset: 'rect', adjust: {} };
 
     let fill: Fill | undefined;
     for (const pr of chainPr) {
@@ -1081,7 +983,7 @@ class Reader {
       image,
       crop: this.crop(blipFill),
       alpha: (num(attr(child(blip, 'alphaModFix'), 'amt')) ?? 100000) / 100000,
-      geometry: this.geometry(spPr) ?? { preset: 'rect', adjust: {} },
+      geometry: readGeometry(spPr) ?? { preset: 'rect', adjust: {} },
       stroke,
     });
   }
