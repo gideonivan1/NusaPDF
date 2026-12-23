@@ -1173,6 +1173,35 @@ interface RowRule {
   border: BorderLine;
 }
 
+/** How many lines from `from` on fit in `room`, and their height; the last one stays with the border below it. */
+function linesWithin(lines: Line[], from: number, room: number, foot: number): { fit: number; used: number } {
+  let fit = 0;
+  let used = 0;
+  for (let k = from; k < lines.length; k++) {
+    const below = k === lines.length - 1 && foot > 0 ? foot : -lines[k].hang;
+    if (used + lines[k].height + below > room + 0.01) break;
+    used += lines[k].height;
+    fit++;
+    if (lines[k].pageBreak) break;
+  }
+  return { fit, used };
+}
+
+/** The fewest of a paragraph's lines that may stand at the foot of a page. */
+function leastLines({ keepLines, widowControl }: ParaProps, count: number): number {
+  if (keepLines) return count;
+  return widowControl === false ? 1 : count > 3 ? 2 : count;
+}
+
+/** Whether a paragraph may be set on two pages. */
+const parts = (props: ParaProps, count: number): boolean => leastLines(props, count) < count;
+
+/** Word lets a row break across pages unless told not to; rows in a vertical merge move as one. */
+function maySplit(table: Table, layout: RowLayout, index: number): boolean {
+  if (table.rows[index]?.cantSplit || layout.rows[index].header) return false;
+  return !layout.rows.some((row, at) => row.boxes.some((box) => box.rowSpan > 1 && at <= index && at + box.rowSpan > index));
+}
+
 /** The paragraph a row begins with, be it in a table inside its first cell. */
 function firstParagraph(row: Row | undefined): Paragraph | undefined {
   const block = row?.cells[0]?.blocks[0];
@@ -1287,6 +1316,8 @@ export class Typesetter {
   /** The previous paragraph in the flow, for the space between it and the next. */
   private previous: { after: number } | null = null;
   private pendingPageBreak = false;
+  /** Inside a run of blocks kept together that is taller than a page: it breaks where it must. */
+  private adrift = false;
 
   private readonly context: LayoutContext;
 
@@ -1391,7 +1422,7 @@ export class Typesetter {
       const block = blocks[index];
       if (this.pendingPageBreak) this.breakPage();
       if (block.kind === 'paragraph') this.flowParagraph(block, blocks, index, left, width);
-      else this.flowTable(block, left, width, blocks[index + 1]);
+      else this.flowTable(block, left, width, blocks, index);
     }
   }
 
@@ -1427,13 +1458,14 @@ export class Typesetter {
     const box = new ParagraphBox(paragraph, siblings[index - 1], next, after);
 
     /* ---------------------------------------------- keep with next */
-    if (props.keepNext && !this.atPageTop()) {
-      const total = box.open(0, before, false) + lines.reduce((sum, line) => sum + line.height, 0) + box.foot + after;
-      const nextHeight = this.firstLineHeight(next, width, paragraph, siblings[index + 2]);
-      if (this.y + total + nextHeight > this.page.bodyBottom + 0.01 && total + nextHeight < this.page.bodyBottom - this.page.bodyTop) {
+    if (!props.keepNext) this.adrift = false;
+    else if (!this.adrift) {
+      const holds = () => this.startsWithin(siblings, index, width, this.page.bodyBottom - this.y, this.atPageTop() ? Infinity : this.previous?.after);
+      if (!this.atPageTop() && !holds()) {
         this.breakPage();
         before = 0;
       }
+      this.adrift = this.atPageTop() && !holds();
     }
 
     // Around floating objects lines are set one at a time, each where it fits.
@@ -1462,19 +1494,16 @@ export class Typesetter {
     };
 
     while (lineIndex < lines.length) {
-      // How many of the remaining lines fit on this page?
-      let fit = 0;
-      let used = 0;
-      for (let k = lineIndex; k < lines.length; k++) {
-        // The last line stays with the border below it.
-        const below = k === lines.length - 1 && box.foot > 0 ? box.foot : -lines[k].hang;
-        if (this.y + used + lines[k].height + below > this.page.bodyBottom + 0.01) break;
-        used += lines[k].height;
-        fit++;
-        if (lines[k].pageBreak) break;
-      }
-
+      const room = this.page.bodyBottom - this.y;
+      let { fit } = linesWithin(lines, lineIndex, room, box.foot);
       const remaining = lines.length - lineIndex;
+      // Since Word 2013 a paragraph whose next one does not fit sends only its
+      // last lines over to it.
+      if (props.keepNext && !this.adrift && this.doc.settings.compatibility >= 15 && fit === remaining && parts(props, remaining)) {
+        const { used } = linesWithin(lines, lineIndex, room, box.foot);
+        const broken = lines.some((line) => line.pageBreak);
+        if (!broken && !this.startsWithin(siblings, index + 1, width, room - used - box.foot - after, after)) fit -= widow ? 2 : 1;
+      }
       if (fit < remaining && !lines[lineIndex + Math.max(0, fit - 1)]?.pageBreak) {
         if (props.keepLines && lineIndex === 0 && !opensPage) fit = 0;
         else if (widow) {
@@ -1673,22 +1702,60 @@ export class Typesetter {
     this.previous = { after };
   }
 
-  private firstLineHeight(block: Block | undefined, width: number, above?: Block, below?: Block): number {
-    if (!block) return 0;
-    // What starts a page of its own does not take the paragraph above along.
-    if (block.kind === 'table' ? this.startsPage(block, 0) : block.props.pageBreakBefore) return 0;
+  /**
+   * Whether Word would start a block with `room` left on the page: with as
+   * much of it as may stand alone at the foot of a page and, where it is kept
+   * with the next block, with the start of that one too, and so on. `after`
+   * is the space the block above leaves below itself.
+   */
+  private startsWithin(blocks: Block[], index: number, width: number, room: number, after = 0): boolean {
+    const block = blocks[index];
+    if (!block) return true;
+    // What starts a page of its own does not take the block above along.
     if (block.kind === 'table') {
+      if (this.startsPage(block, 0)) return true;
       const layout = this.layoutRows(block, 0, width, { ...this.context, pageNumber: this.page.number });
-      return this.openingHeight(block, layout);
+      return this.tableStartsWithin(block, layout, room, blocks, index, width);
     }
+    const { props } = block;
+    if (props.pageBreakBefore) return true;
     const lines = breakLines(block, itemsOf(block, { ...this.context, pageNumber: this.page.number }), width, this.context);
-    const first = lines[0]?.height ?? 0;
-    const box = new ParagraphBox(block, above, below, 0);
-    const before = box.open(0, block.props.before ?? 0, false);
-    if (block.props.keepNext) {
-      return before + lines.reduce((sum, line) => sum + line.height, 0) + box.foot + (block.props.after ?? 0);
+    const own = this.spaceAfter(block);
+    const box = new ParagraphBox(block, blocks[index - 1], blocks[index + 1], own);
+    const top = box.open(0, Math.max(0, (props.beforeAuto ? 14 : (props.before ?? 0)) - after), false);
+    const { fit, used } = linesWithin(lines, 0, room - top, box.foot);
+    if (fit > 0 && lines[fit - 1].pageBreak) return true;
+    if (fit < lines.length) return fit >= leastLines(props, lines.length);
+    if (!props.keepNext || this.startsWithin(blocks, index + 1, width, room - top - used - box.foot - own, own)) return true;
+    return this.doc.settings.compatibility >= 15 && parts(props, lines.length);
+  }
+
+  /** The same for a table. Since Word 2013 header rows take the first row after them along. */
+  private tableStartsWithin(table: Table, layout: RowLayout, room: number, blocks: Block[], index: number, width: number): boolean {
+    let first = 0;
+    if (this.doc.settings.compatibility >= 15) while (layout.rows[first]?.header) room -= layout.rows[first++].height;
+    return room > -0.01 && this.rowStartsWithin(table, layout, first, room, blocks, index, width);
+  }
+
+  /** The same for a row, and the rows it is kept with. */
+  private rowStartsWithin(table: Table, layout: RowLayout, from: number, room: number, blocks: Block[], index: number, width: number): boolean {
+    for (let at = from; at < layout.rows.length; at++) {
+      const row = layout.rows[at];
+      if (at > from && this.startsPage(table, at)) return true;
+      const whole = row.height <= room + 0.01;
+      if (!this.keepsNext(table, at)) return whole || (maySplit(table, layout, at) && this.splitRow(row, room, layout.margins) !== null);
+      if (!whole) return false;
+      room -= row.height;
     }
-    return before + first + (lines.length === 1 ? box.foot : 0);
+    return !this.keepsNext(table, layout.rows.length - 1) || this.startsWithin(blocks, index + 1, width, room);
+  }
+
+  /**
+   * Whether a row stays on the page of the one after it: the first paragraph
+   * of its first cell says so. Rows of a floating table never do.
+   */
+  private keepsNext(table: Table, index: number): boolean {
+    return !table.props.float && firstParagraph(table.rows[index])?.props.keepNext === true;
   }
 
   /* ------------------------------------------------------------ lines */
@@ -1852,6 +1919,7 @@ export class Typesetter {
    * cell grows to hold it.
    */
   frame(blocks: Block[], width: number, extra: Partial<LayoutContext> = {}, cell = false): FrameResult {
+    const guarded = !cell || this.doc.settings.compatibility >= 15;
     const ops: Layered[] = [];
     const bands: number[] = [];
     const anchors: AnchorRequest[] = [];
@@ -1910,7 +1978,8 @@ export class Typesetter {
         // Widow/orphan control holds inside a cell too: a row does not break
         // after a paragraph's first line or before its last. Measured: Word
         // moved a row whole rather than leave one line of a cell behind.
-        const widow = props.widowControl !== false && lines.length > 1;
+        // Before Word 2013 it did not.
+        const widow = guarded && props.widowControl !== false && lines.length > 1;
         for (const [lineIndex, line] of lines.entries()) {
           this.drawLine(line, block, 0, width, y, ops, anchors, paraTop, lineIndex === 0);
           tag(y);
@@ -1959,7 +2028,7 @@ export class Typesetter {
           y += tallest.height;
           bottoms.push({ at: y, fit: y - tallest.hang });
         }
-        const widow = props.widowControl !== false && bottoms.length > 1;
+        const widow = guarded && props.widowControl !== false && bottoms.length > 1;
         bottoms.forEach((bottom, index) => {
           const count = index + 1;
           if (!widow || count === bottoms.length || (count >= 2 && bottoms.length - count >= 2)) marks.push(bottom);
@@ -2325,7 +2394,7 @@ export class Typesetter {
     if (!firstParagraph(table.rows[index])?.props.pageBreakBefore) return false;
     if (index === 0 || this.doc.settings.compatibility < 15) return true;
     const above = table.rows[index - 1];
-    return !table.rows[index].header && (above.header || !firstParagraph(above)?.props.keepNext);
+    return !table.rows[index].header && (above.header || !this.keepsNext(table, index - 1));
   }
 
   /**
@@ -2544,29 +2613,9 @@ export class Typesetter {
     return { head, tail };
   }
 
-  /**
-   * The least of a table that must fit where it starts: its header rows and
-   * the smallest part of the first row after them that Word would leave on
-   * the page (all of it when the row may not split).
-   */
-  private openingHeight(table: Table, layout: RowLayout): number {
-    let height = 0;
-    let index = 0;
-    while (index < layout.rows.length && layout.rows[index].header) height += layout.rows[index++].height;
-    const row = layout.rows[index];
-    if (!row) return height;
-    if (table.rows[index]?.cantSplit || row.boxes.some((box) => box.rowSpan > 1)) return height + row.height;
-    const content = Math.max(
-      ...row.boxes.map((box) => {
-        const own = { ...layout.margins, ...box.cell.margins };
-        const first = box.frame.marks[0]?.fit ?? box.frame.height;
-        return first + (own.top ?? 0) + (own.bottom ?? 0);
-      }),
-    );
-    return height + Math.min(row.height, row.above + row.below + content);
-  }
-
-  private flowTable(table: Table, left: number, width: number, next?: Block) {
+  private flowTable(table: Table, left: number, width: number, siblings: Block[], place: number) {
+    const next = siblings[place + 1];
+    const modern = this.doc.settings.compatibility >= 15;
     const starts = table.rows.flatMap((_, index) => (this.startsPage(table, index) ? [index] : []));
     if (starts[0] === 0 && !this.atPageTop()) this.breakPage();
     const layout = this.splitMerged(table, this.layoutRows(table, left, width, { ...this.context, pageNumber: this.page.number }), starts.filter((index) => index > 0));
@@ -2578,20 +2627,17 @@ export class Typesetter {
     const offset = float?.vertAnchor === 'text' ? Math.max(0, float.y) : 0;
     const headers = layout.rows.filter((row) => row.header);
 
-    // A table does not start with its header rows alone at the foot of a
-    // page: they go over with the first row that follows them.
-    // Since Word 2013 they do even where that row starts a page of its own anyway.
-    const parted = this.doc.settings.compatibility >= 15 && headers.length > 0 && starts.includes(headers.length);
-    if (!this.atPageTop() && (parted || this.y + offset + this.openingHeight(table, layout) > this.page.bodyBottom + 0.01)) this.breakPage();
+    // Since Word 2013 a table does not start with its header rows alone at
+    // the foot of a page, not even where the row that follows them starts a
+    // page of its own anyway. Before, a run of kept paragraphs that already
+    // overflows its page takes the table's rows in as they come.
+    const parted = modern && headers.length > 0 && starts.includes(headers.length);
+    let adrift = !modern && this.adrift;
+    const holds = () => this.tableStartsWithin(table, layout, this.page.bodyBottom - this.y - offset, siblings, place, width);
+    if (!this.atPageTop() && (parted || (!adrift && !holds()))) this.breakPage();
     const start = this.y;
     const page = this.page;
     this.y += offset;
-
-    // Rows inside a vertical merge move as one; they are never split.
-    const merged = new Set<number>();
-    layout.rows.forEach((row, index) => {
-      for (const box of row.boxes) for (let k = 0; k < box.rowSpan; k++) if (box.rowSpan > 1) merged.add(index + k);
-    });
 
     /** The row last drawn, whose lower border waits for what comes below it. */
     let drawn: { row: RowBox; index: number } | null = null;
@@ -2633,17 +2679,27 @@ export class Typesetter {
 
     layout.rows.forEach((row, index) => {
       const isLast = index === layout.rows.length - 1;
-      // Word lets a row break across pages unless told not to.
-      const canSplit = !table.rows[index]?.cantSplit && !row.header && !merged.has(index);
       let current = row;
       let part = false;
       if (index > 0 && starts.includes(index) && !fresh && !this.atPageTop()) newPage(row.header, row);
+
+      const keeps = this.keepsNext(table, index);
+      // Whether the table starts here was settled above, header rows and all.
+      const settled = modern && index <= headers.length;
+      const top = () => fresh || settled || this.atPageTop();
+      if (!keeps) adrift = false;
+      else if (!adrift) {
+        const stays = () => this.rowStartsWithin(table, layout, index, this.page.bodyBottom - this.y, siblings, place, width);
+        if (!top() && !stays()) newPage(row.header, row);
+        adrift = top() && !stays();
+      }
 
       for (;;) {
         current = opening(current);
         const room = this.page.bodyBottom - this.y;
         if (current.height <= room + 0.01) break;
-        if (canSplit) {
+        // Since Word 2013 a row kept with the next only splits when a page is not enough for it.
+        if (maySplit(table, layout, index) && !(keeps && modern && !top())) {
           const split = this.splitRow(current, room, layout.margins);
           if (split) {
             closeRow(index);
@@ -2670,6 +2726,7 @@ export class Typesetter {
       fresh = false;
     });
     closeRow();
+    this.adrift = adrift;
 
     // On one page, the text goes on from where the table is anchored: above
     // it as long as lines fit there, then beside it, then below.

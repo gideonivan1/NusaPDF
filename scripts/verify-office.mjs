@@ -2662,6 +2662,55 @@ console.log('\nWord -> PDF — gaya tabel');
   const lead = Array.from({ length: 65 }, () => say('i')).join('');
   const after = async (body) => (await pagesOf(lead + say('ikut', KEEP) + body))[0].some((item) => item.text === 'ikut');
   check('paragraf yang menempel ke bawah tidak ikut pindah dengan yang memulai halaman baru', [await after(say('z', NEW)), await after(rowsOf(2, { a1: say('a1', NEW) })), await after(rowsOf(2))].join(' '), 'true true false');
+
+  console.log('\nWord -> PDF — tetap bersama yang berikutnya');
+  /** Rows of which those in `kept` stay with the next one. */
+  const keptRows = (count, kept, own = {}, more) => rowsOf(count, { ...Object.fromEntries(kept.map((row) => [`a${row}`, say(`a${row}`, KEEP)])), ...own }, more);
+  const lined = (name, count) => Array.from({ length: count }, (_, index) => `${name}${index + 1}`).join('</w:t><w:br/><w:t>');
+  /** What Word sets on each page when `room` points are left on the first. */
+  const checkKept = async (label, tests) => {
+    const found = await Promise.all(
+      tests.map(async ([room, body, , mode]) => {
+        const filler = `<w:p><w:pPr><w:spacing w:line="${Math.round((769.9 - room) * 20)}" w:lineRule="exact"/></w:pPr><w:r><w:t>i</w:t></w:r></w:p>`;
+        return (await pagesOf(filler + body + say('z'), mode)).map((page) => page.map((item) => item.text).join(' ')).join(' | ');
+      }),
+    );
+    check(label, found.join(' // '), tests.map(([, , expected]) => expected).join(' // '));
+  };
+  const HEAD = { rows: { 1: TITLE } };
+  await checkKept('baris tabel pindah bersama baris yang harus menemaninya', [
+    [38, keptRows(5, [3]), 'i a1 b1 a2 b2 | a3 b3 a4 b4 a5 b5 z'],
+    [38, keptRows(5, [2, 3]), 'i a1 b1 | a2 b2 a3 b3 a4 b4 a5 b5 z'],
+    [38, keptRows(5, [1, 2, 3, 4]), 'i | a1 b1 a2 b2 a3 b3 a4 b4 a5 b5 z'],
+    [38, rowsOf(5, { b3: say('b3', KEEP) }), 'i a1 b1 a2 b2 a3 b3 | a4 b4 a5 b5 z'],
+    [38, rowsOf(4, { a2: say('a2') + say('c', KEEP) }), 'i a1 b1 a2 b2 c | a3 b3 a4 b4 z'],
+  ]);
+  await checkKept('baris terakhir menemani teks di bawah tabel, dan teks di atasnya ikut', [
+    [38, keptRows(3, [3]), 'i a1 b1 a2 b2 | a3 b3 z'],
+    [50, say('k', KEEP) + keptRows(5, [1, 2, 3, 4]), 'i | k a1 b1 a2 b2 a3 b3 a4 b4 a5 b5 z'],
+  ]);
+  await checkKept('baris yang menempel tidak terbelah; baris berikutnya boleh', [
+    [52, rowsOf(3, { a2: say('c1', KEEP) + ['c2', 'c3', 'c4', 'c5', 'c6'].map((name) => say(name)).join('') }), 'i a1 b1 | c1 b2 c2 c3 c4 c5 c6 a3 b3 z'],
+    [52, keptRows(3, [2], { a3: say(lined('c', 6)) }), 'i a1 b1 a2 b2 c1 b3 c2 | c3 c4 c5 c6 z'],
+    [40, keptRows(3, [2], { a3: say(lined('c', 6)) }), 'i a1 b1 | a2 b2 c1 b3 c2 c3 c4 c5 c6 z'],
+    [40, keptRows(3, [2], { a3: say(lined('c', 6)) }), 'i a1 b1 a2 b2 c1 b3 | c2 c3 c4 c5 c6 z', 14],
+  ]);
+  await checkKept('baris judul ikut pindah, kecuali di Word 2010', [
+    [26, keptRows(3, [2], {}, HEAD), 'i | a1 b1 a2 b2 a3 b3 z'],
+    [26, keptRows(3, [2], {}, HEAD), 'i a1 b1 | a1 b1 a2 b2 a3 b3 z', 14],
+    [15, rowsOf(2, {}, HEAD), 'i a1 b1 | a1 b1 a2 b2 z', 14],
+  ]);
+  const tallKept = await pagesOf(say('i') + keptRows(80, Array.from({ length: 79 }, (_, index) => index + 1)) + say('z'));
+  check('rantai yang lebih tinggi dari satu halaman mulai di halaman baru, lalu terbelah', tallKept.map((page) => `${page[0].text}-${page.at(-1).text}`).join(' '), 'i-i a1-b64 a65-z');
+  await checkKept('subjudul berurutan pindah bersama paragraf di bawahnya', [
+    [40, say('k', KEEP) + say('l', KEEP) + say('m', KEEP) + say('n'), 'i | k l m n z'],
+    [25, say('k', KEEP) + say(lined('m', 4)), 'i | k m1 m2 m3 m4 z'],
+    [37, say('k', KEEP) + say(lined('m', 4)), 'i k m1 m2 | m3 m4 z'],
+  ]);
+  await checkKept('paragraf panjang hanya mengirim dua baris terakhirnya, di Word 2010 seluruhnya', [
+    [71, say(lined('k', 6), KEEP) + say('n'), 'i k1 k2 k3 k4 | k5 k6 n z'],
+    [71, say(lined('k', 6), KEEP) + say('n'), 'i | k1 k2 k3 k4 k5 k6 n z', 14],
+  ]);
 }
 
 /* ================================================== Word -> PDF: equations */
