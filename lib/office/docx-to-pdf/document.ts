@@ -20,6 +20,7 @@ import {
   parseTableBorders,
   parseTableProps,
   parseTheme,
+  parseWebBoxes,
   shadingColor,
   StyleSheet,
   type CellMargins,
@@ -29,6 +30,7 @@ import {
   type TableBorders,
   type TableProps,
   type Theme,
+  type WebBox,
 } from './styles';
 import { readMath, type MathAlign, type MathNode } from './math';
 import { attr, child, children, descendants, emu, localName, num, parseXml, path, toggle, val } from './xml';
@@ -75,6 +77,8 @@ export interface Paragraph {
   mark: RunProps;
   inlines: Inline[];
   label?: ListLabel;
+  /** Web page boxes it stands in, outermost first. */
+  boxes?: WebBox[];
 }
 
 export interface Cell {
@@ -102,6 +106,7 @@ export interface Table {
   /** Column widths, points. */
   grid: number[];
   rows: Row[];
+  boxes?: WebBox[];
 }
 
 export type Block = Paragraph | Table;
@@ -265,6 +270,7 @@ class Parser {
   readonly settings: Settings;
   readonly images = new Map<string, DocxImage>();
   private fields: FieldState[] = [];
+  private webBoxes?: Map<string, WebBox[]>;
 
   private readonly files: Files;
 
@@ -323,6 +329,7 @@ class Parser {
       else sections.push(this.section(undefined, current, context));
     }
     for (const section of sections) section.blocks = joinHiddenMarks(section.blocks);
+    spaceBoxes(sections.flatMap((section) => section.blocks));
     // A header or footer a section does not name is the previous section's,
     // each kind (default, first, even) on its own.
     for (let index = 1; index < sections.length; index++) {
@@ -415,10 +422,25 @@ class Parser {
       }
     };
     visit(container);
-    return joinHiddenMarks(out);
+    return spaceBoxes(joinHiddenMarks(out));
   }
 
   /* ------------------------------------------------------ paragraphs */
+
+  /** The web page boxes named by a `divId`. The list can be long, so it is read when first needed. */
+  private boxes(properties: Element | undefined): WebBox[] | undefined {
+    const id = val(child(properties, 'divId'));
+    if (id === null) return undefined;
+    if (!this.webBoxes) {
+      try {
+        this.webBoxes = parseWebBoxes(text(this.files, 'word/webSettings.xml'));
+      } catch {
+        // Only margins are lost with it: a damaged list is no reason to give up on the document.
+        this.webBoxes = new Map();
+      }
+    }
+    return this.webBoxes.get(id);
+  }
 
   private paragraph(node: Element, context: Context): Paragraph | null {
     const direct = parseParaProps(child(node, 'pPr'));
@@ -432,6 +454,11 @@ class Parser {
 
     const props = this.numbering.apply(mergePara(this.styles.defaultPara, context.tablePara, style.para), direct);
     props.styleId = styleId;
+    const boxes = this.boxes(child(node, 'pPr'));
+    for (const box of boxes ?? []) {
+      props.indLeft = (props.indLeft ?? 0) + box.left;
+      props.indRight = (props.indRight ?? 0) + box.right;
+    }
 
     const baseRun = mergeRun(this.styles.defaultRun, context.tableRun, style.run);
     const mark = mergeRun(baseRun, parseRunProps(path(node, 'pPr', 'rPr')));
@@ -454,7 +481,7 @@ class Parser {
       }
     }
 
-    return { kind: 'paragraph', props, mark, inlines, label };
+    return { kind: 'paragraph', props, mark, inlines, label, boxes };
   }
 
   private runsOf(element: Element, context: Context, base: RunProps, out: Inline[]): void {
@@ -715,7 +742,8 @@ class Parser {
       }
     }
 
-    return { kind: 'table', props, grid, rows };
+    // Boxes do not move a table: measured, it stays at the margin.
+    return { kind: 'table', props, grid, rows, boxes: this.boxes(path(node, 'tr', 'trPr')) };
   }
 
   /* -------------------------------------------------------- drawings */
@@ -1033,6 +1061,24 @@ class Parser {
 
     out.push(box);
   }
+}
+
+/**
+ * Room above and below web page boxes, given to the first and last paragraph
+ * in each. It does not add up with the paragraph's own space, nor with that of
+ * the boxes inside: the largest counts. Measured in Word.
+ */
+function spaceBoxes(blocks: Block[]): Block[] {
+  blocks.forEach((block, index) => {
+    if (block.kind !== 'paragraph' || !block.boxes) return;
+    const beyond = (neighbour: Block | undefined) => block.boxes!.filter((box) => !neighbour?.boxes?.includes(box));
+    const { props } = block;
+    const top = Math.max(0, ...beyond(blocks[index - 1]).map((box) => box.top));
+    const bottom = Math.max(0, ...beyond(blocks[index + 1]).map((box) => box.bottom));
+    if (top > (props.beforeAuto ? 14 : (props.before ?? 0))) Object.assign(props, { before: top, beforeAuto: false });
+    if (bottom > (props.afterAuto ? 14 : (props.after ?? 0))) Object.assign(props, { after: bottom, afterAuto: false });
+  });
+  return blocks;
 }
 
 /**

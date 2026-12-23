@@ -744,6 +744,35 @@ function roman(value: number): string {
    Settings
    ========================================================================== */
 
+/** A box of a web page (`w:div`) and the room it keeps around its text, points. */
+export interface WebBox {
+  left: number;
+  right: number;
+  top: number;
+  bottom: number;
+}
+
+/**
+ * The web page boxes a document lists, by id: each with the boxes around it,
+ * outermost first. Word keeps them for text that came from HTML, and lays them
+ * out in print as well: Mendeley's bibliography gets its left indent from one.
+ */
+export function parseWebBoxes(xml: string | null): Map<string, WebBox[]> {
+  const found = new Map<string, WebBox[]>();
+  if (!xml) return found;
+  const visit = (parent: Element | undefined, around: WebBox[]) => {
+    for (const node of parent ? children(parent, 'div') : []) {
+      const margin = (name: string) => (num(val(child(node, name))) ?? 0) / 20;
+      const boxes = [...around, { left: margin('marLeft'), right: margin('marRight'), top: margin('marTop'), bottom: margin('marBottom') }];
+      const id = attr(node, 'id');
+      if (id !== null) found.set(id, boxes);
+      for (const inner of children(node, 'divsChild')) visit(inner, boxes);
+    }
+  };
+  visit(child(parseXml(xml).documentElement, 'divs'), []);
+  return found;
+}
+
 export interface Settings {
   defaultTabStop: number;
   /** Even pages have headers and footers of their own. */

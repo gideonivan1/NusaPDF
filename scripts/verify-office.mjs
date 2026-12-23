@@ -1090,6 +1090,112 @@ console.log('\nWord -> PDF — nomor subjudul dan daftar');
   checkThat('judul yang disambung teks di baris yang sama tetap bernomor', joined.length === 1 && joined[0].startsWith('1)@600 Judul') && joined[0].includes('lanjutannya'), joined.join(' | '));
 }
 
+/* ============================ Word -> PDF: bibliographies and text from web pages */
+console.log('\nWord -> PDF — daftar pustaka dan teks dari halaman web');
+{
+  const { zipSync, strToU8 } = await import('fflate');
+  const pdfjs = await import('pdfjs-dist/legacy/build/pdf.mjs');
+  const { convertDocxToPdf } = await import('../lib/office/docx-to-pdf/index.ts');
+
+  const W = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"';
+  const REL = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
+  const MIME = 'application/vnd.openxmlformats-officedocument.wordprocessingml';
+  const PACK = 'http://schemas.openxmlformats.org/package/2006';
+  const JUSTIFIED = '<w:jc w:val="both"/>';
+  const RIGHT = '<w:jc w:val="right"/>';
+  /** A web page box: its id, its margins, and the boxes inside it. */
+  const div = (id, left, right, inner = '', top = 0, bottom = 0) =>
+    `<w:div w:id="${id}"><w:marLeft w:val="${left}"/><w:marRight w:val="${right}"/><w:marTop w:val="${top}"/><w:marBottom w:val="${bottom}"/>${inner && `<w:divsChild>${inner}</w:divsChild>`}</w:div>`;
+  const p = (text, id, properties = '') =>
+    `<w:p><w:pPr>${properties}<w:divId w:val="${id}"/></w:pPr><w:r><w:t xml:space="preserve">${text}</w:t></w:r></w:p>`;
+
+  /** Lines of the first page: text, and both ends in twips from the left margin. The right margin is at 9000. */
+  const typeset = async (body, divs = '') => {
+    const files = {
+      '[Content_Types].xml': `<Types xmlns="${PACK}/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="${MIME}.document.main+xml"/><Override PartName="/word/styles.xml" ContentType="${MIME}.styles+xml"/>${divs && `<Override PartName="/word/webSettings.xml" ContentType="${MIME}.webSettings+xml"/>`}</Types>`,
+      '_rels/.rels': `<Relationships xmlns="${PACK}/relationships"><Relationship Id="doc" Type="${REL}/officeDocument" Target="word/document.xml"/></Relationships>`,
+      'word/_rels/document.xml.rels': `<Relationships xmlns="${PACK}/relationships"><Relationship Id="s" Type="${REL}/styles" Target="styles.xml"/>${divs && `<Relationship Id="w" Type="${REL}/webSettings" Target="webSettings.xml"/>`}</Relationships>`,
+      'word/styles.xml': `<w:styles ${W}><w:docDefaults><w:rPrDefault><w:rPr><w:rFonts w:ascii="Times New Roman" w:hAnsi="Times New Roman"/><w:sz w:val="20"/></w:rPr></w:rPrDefault><w:pPrDefault/></w:docDefaults><w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/></w:style></w:styles>`,
+      'word/document.xml': `<w:document ${W}><w:body>${body}<w:sectPr><w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="1000" w:right="1466" w:bottom="1000" w:left="1440" w:header="500" w:footer="500" w:gutter="0"/></w:sectPr></w:body></w:document>`,
+    };
+    if (divs) files['word/webSettings.xml'] = `<w:webSettings ${W}><w:divs>${divs}</w:divs></w:webSettings>`;
+    const docx = zipSync(Object.fromEntries(Object.entries(files).map(([name, xml]) => [name, strToU8(xml)])));
+    const bytes = await convertDocxToPdf(docx.buffer.slice(docx.byteOffset, docx.byteOffset + docx.byteLength), {
+      loadFont: async (file) => new Uint8Array(readFileSync(new URL(`../public/fonts/${file}`, import.meta.url))),
+    });
+    const page = await (await pdfjs.getDocument({ data: bytes, verbosity: 0 }).promise).getPage(1);
+    const lines = new Map();
+    for (const item of (await page.getTextContent()).items) {
+      if (!item.str?.trim()) continue;
+      const y = Math.round(item.transform[5]);
+      const line = lines.get(y) ?? { text: '', y, left: Infinity, right: -Infinity };
+      const start = item.transform[4] - 72;
+      line.text += item.str;
+      line.left = Math.min(line.left, Math.round(start) * 20);
+      line.right = Math.max(line.right, Math.round(start + item.width) * 20);
+      lines.set(y, line);
+    }
+    return [...lines].sort(([a], [b]) => b - a).map(([, line]) => line);
+  };
+  const starts = (lines) => lines.map((line) => `${line.text.trim()}@${line.left}`);
+  const LONG =
+    'Nugroho, A., Wibowo, S., dan Lestari, D. (2021). Pengelolaan air minum berbasis masyarakat di kawasan perdesaan: ' +
+    'pelajaran dari lima kabupaten di Pulau Jawa. Jurnal Teknik Lingkungan dan Permukiman, 14(2), 101–118. ' +
+    'Diterbitkan oleh Himpunan Ahli Teknik Penyehatan dan Lingkungan bersama Pusat Penelitian Permukiman, Bandung.';
+
+  // What is expected below is what Word makes of the same documents.
+  // Mendeley puts the whole list in a box with a left margin, and each entry in a box of its own.
+  const [first, ...entry] = await typeset(
+    p('Entri pendek', 11) + p(LONG, 12, JUSTIFIED),
+    div(10, 480, 0, div(11, 0, 0) + div(12, 0, 0)),
+  );
+  check(
+    'daftar pustaka Mendeley: semua baris menjorok sebesar margin kotaknya, tepi kanannya tetap',
+    [first.left, entry.length > 2, entry.map((line) => line.left), entry.slice(0, -1).map((line) => line.right)],
+    [480, true, entry.map(() => 480), entry.slice(1).map(() => 9000)],
+  );
+
+  const boxes = div(20, 300, 400, div(21, 500, 600)) + div(22, 200, 0);
+  check(
+    'margin kotak yang bersarang dijumlahkan, kotak di sebelahnya tidak ikut',
+    starts(await typeset(p('a', 20) + p('b', 21) + p('c', 22), boxes)),
+    ['a@300', 'b@800', 'c@200'],
+  );
+
+  const [outer, inner, ...narrow] = await typeset(p('a', 20, RIGHT) + p('b', 21, RIGHT) + p(LONG, 21, JUSTIFIED), boxes);
+  check(
+    'margin kanan kotak menyempitkan baris',
+    [outer.right, inner.right, narrow.length > 2, narrow.slice(0, -1).map((line) => [line.left, line.right])],
+    [8600, 8000, true, narrow.slice(1).map(() => [800, 8000])],
+  );
+
+  const [own, end, ...hanging] = await typeset(
+    p('a', 30, '<w:ind w:left="600"/>') + p('b', 30, `<w:ind w:right="200"/>${RIGHT}`) + p(LONG, 30, '<w:ind w:hanging="480"/>'),
+    div(30, 480, 400),
+  );
+  check(
+    'margin kotak ditambahkan pada jorokan paragrafnya sendiri, juga yang menggantung',
+    [own.left, end.right, hanging.length > 2, hanging.map((line) => line.left)],
+    [1080, 8400, true, hanging.map((_, index) => (index ? 480 : 0))],
+  );
+
+  const exact = '<w:spacing w:before="0" w:after="0" w:line="300" w:lineRule="exact"/>';
+  const own400 = '<w:spacing w:before="400" w:after="400" w:line="300" w:lineRule="exact"/>';
+  const stack = await typeset(
+    p('a', 99, exact) + p('b', 50, exact) + p('c', 50, exact) + p('d', 99, exact) + p('e', 50, own400) + p('f', 99, exact) + p('g', 61, exact) + p('h', 62, exact) + p('i', 60, exact) + p('j', 99, exact),
+    div(50, 480, 0, '', 200, 300) + div(60, 480, 0, div(61, 0, 0, '', 100, 160) + div(62, 0, 0, '', 100, 160), 200, 300),
+  );
+  check(
+    'jarak atas dan bawah kotak: hanya di tepinya, dan yang terbesar yang berlaku',
+    stack.slice(1).map((line, index) => stack[index].y - line.y - 15),
+    [10, 0, 15, 20, 20, 10, 8, 8, 15],
+  );
+
+  const stray = p('a', 99) + p('b', 99, '<w:ind w:left="600"/>');
+  check('kotak yang tidak terdaftar diabaikan', starts(await typeset(stray + p('c', 40), div(40, 480, 0))), ['a@0', 'b@600', 'c@480']);
+  check('dokumen tanpa webSettings.xml tetap terbaca, teksnya di tepi kiri', starts(await typeset(stray)), ['a@0', 'b@600']);
+}
+
 /* ================================================== Word -> PDF: equations */
 console.log('\nWord -> PDF — persamaan');
 {
