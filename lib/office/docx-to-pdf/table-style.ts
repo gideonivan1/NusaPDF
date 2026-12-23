@@ -46,14 +46,19 @@ function partsOf(place: CellPlace, look: TableLook, style: TableStyle): Map<Tabl
   if (firstCol) out.set('firstCol', { ...whole, right: true });
   if (lastCol) out.set('lastCol', { ...whole, left: true });
 
+  // Measured: for the bands, a first or last row or column only counts apart
+  // when the style has something to say about it.
+  const apart = (on: boolean, name: TablePartName) => on && style.parts[name] !== undefined;
+  const [headRow, footRow] = [apart(look.firstRow, 'firstRow'), apart(look.lastRow, 'lastRow')];
+  const [headCol, footCol] = [apart(look.firstCol, 'firstCol'), apart(look.lastCol, 'lastCol')];
   const band = (at: number, size: number) => ({ odd: Math.floor(at / size) % 2 === 0, first: at % size === 0, last: at % size === size - 1 });
-  if (look.rowBands && style.rowBand > 0 && !firstRow && !lastRow) {
-    const { odd, first, last } = band(row - (look.firstRow ? headers : 0), style.rowBand);
-    out.set(odd ? 'band1Horz' : 'band2Horz', { ...whole, top: first, bottom: last || row === rows - (look.lastRow ? 2 : 1) });
+  if (look.rowBands && style.rowBand > 0 && !(firstRow && headRow) && !(lastRow && footRow)) {
+    const { odd, first, last } = band(row - (headRow ? headers : 0), style.rowBand);
+    out.set(odd ? 'band1Horz' : 'band2Horz', { ...whole, top: first, bottom: last || row === rows - (footRow ? 2 : 1) });
   }
-  if (look.colBands && style.colBand > 0 && !firstCol && !lastCol) {
-    const { odd, first, last } = band(cell - (look.firstCol ? 1 : 0), style.colBand);
-    out.set(odd ? 'band1Vert' : 'band2Vert', { ...whole, left: first, right: last || cell === cells - (look.lastCol ? 2 : 1) });
+  if (look.colBands && style.colBand > 0 && !(firstCol && headCol) && !(lastCol && footCol)) {
+    const { odd, first, last } = band(cell - (headCol ? 1 : 0), style.colBand);
+    out.set(odd ? 'band1Vert' : 'band2Vert', { ...whole, left: first, right: last || cell === cells - (footCol ? 2 : 1) });
   }
 
   const corner: Rim = { top: true, bottom: true, left: true, right: true };
@@ -88,5 +93,6 @@ export function styleCell(style: TableStyle, look: TableLook, place: CellPlace):
     run = mergeRun(run, part.run);
     height = part.height ?? height;
   }
-  return { cell, para, run, height };
+  // Measured: where a style sets all cells upright, its parts do not change that.
+  return { cell: { ...cell, vAlign: style.cell.vAlign ?? cell.vAlign }, para, run, height };
 }

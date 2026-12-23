@@ -61,6 +61,8 @@ export interface BorderLine {
   /** Distance from text, points. */
   space: number;
   color: string;
+  /** The colour is Word's to choose. */
+  auto?: boolean;
 }
 
 export interface ParaProps {
@@ -351,6 +353,7 @@ function parseBorder(element: Element | undefined): BorderLine | null | undefine
     width: Math.max(0.25, (num(attr(element, 'sz')) ?? 4) / 8),
     space: num(attr(element, 'space')) ?? 0,
     color: color(attr(element, 'color')) ?? '#000000',
+    auto: !color(attr(element, 'color')),
   };
 }
 

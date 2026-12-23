@@ -774,8 +774,9 @@ class Parser {
         const styled = styleCell(style, props.look ?? parseLook(undefined), place);
         const cellContext: Context = {
           rels: context.rels,
-          tablePara: mergePara(context.tablePara, styled.para),
-          tableRun: mergeRun(context.tableRun, styled.run),
+          // Of a table around this one, Word passes nothing on.
+          tablePara: styled.para,
+          tableRun: styled.run,
         };
         const tcPr = child(cellNode, 'tcPr');
         const vMerge = child(tcPr, 'vMerge');

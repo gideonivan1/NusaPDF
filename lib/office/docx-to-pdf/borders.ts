@@ -76,16 +76,28 @@ function strands(border: BorderLine, outerFirst: boolean): { at: number; width: 
   return out;
 }
 
+/** Border styles in the order of the specification, which numbers them from 1. */
+const STYLES = [
+  'single', 'thick', 'double', 'dotted', 'dashed', 'dotDash', 'dotDotDash', 'triple',
+  'thinThickSmallGap', 'thickThinSmallGap', 'thinThickThinSmallGap', 'thinThickMediumGap', 'thickThinMediumGap', 'thinThickThinMediumGap',
+  'thinThickLargeGap', 'thickThinLargeGap', 'thinThickThinLargeGap', 'wave', 'doubleWave', 'dashSmallGap', 'dashDotStroked',
+  'threeDEmboss', 'threeDEngrave', 'outset', 'inset',
+];
+const BROKEN = ['dotted', 'dashed', 'dotDash', 'dotDotDash'];
+
 /**
- * The border seen where two cells meet and each has its own: the thicker one,
- * and of two as thick the darker. Measured in Word: it does not matter
- * whether a cell, its table, or a style gives it.
+ * The border seen where two cells meet and each has its own: the one with
+ * the greater width times the number of its style, then the higher number,
+ * then the darker. Dots and dashes give way to any other line, however thin.
+ * Measured in Word: it does not matter whether a cell, its table, or a style
+ * gives the border.
  */
 export function stronger(a: BorderLine | null, b: BorderLine | null): BorderLine | null {
   if (!a || !b) return a ?? b;
   const [first, second] = [a, b].map((border) => {
     const [red, green, blue] = [1, 3, 5].map((at) => parseInt(border.color.slice(at, at + 2), 16));
-    return [-thickness(border), red + blue + 2 * green, blue + 2 * green, green];
+    const number = Math.max(1, STYLES.indexOf(border.style) + 1);
+    return [BROKEN.includes(border.style) ? 0 : -number * border.width, -number, red + blue + 2 * green, blue + 2 * green, green];
   });
   const index = first.findIndex((value, at) => Math.abs(value - second[at]) > 0.01);
   return index >= 0 && second[index] < first[index] ? b : a;
@@ -101,6 +113,19 @@ export function drawBorder(border: BorderLine, across: boolean, from: number, st
     const [x1, y1, x2, y2] = across ? [middle, start, middle, end] : [start, middle, end, middle];
     ops.push({ layer: 1, order: 1, op: { kind: 'line', x1, y1, x2, y2, color: border.color, width, dash: DASHES[border.style]?.map((part) => part * width) } });
   }
+}
+
+/**
+ * The colour of one side of an "outset" or "inset" border where every box
+ * stands apart: light and dark sides. Cells are shaded the other way round
+ * from the table around them.
+ */
+export function raised(border: BorderLine, side: 'top' | 'bottom' | 'left' | 'right', ofCell: boolean): BorderLine {
+  if (border.style !== 'outset' && border.style !== 'inset') return border;
+  const light = (border.style === 'outset') === (side === 'top' || side === 'left') !== ofCell;
+  if (border.auto) return { ...border, color: light ? '#F0F0F0' : '#A0A0A0' };
+  const half = (at: number) => (parseInt(border.color.slice(at, at + 2), 16) >> 1).toString(16).padStart(2, '0');
+  return light ? border : { ...border, color: `#${half(1)}${half(3)}${half(5)}`.toUpperCase() };
 }
 
 /** The paragraph's own edges: a first line hanging out to the left belongs in the box. */

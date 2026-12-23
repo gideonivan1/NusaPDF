@@ -12,7 +12,7 @@
 import type { LineCapStyle } from 'pdf-lib';
 import { lineEnds, outline, place, placeText, textRect, toSvg, type Turn, turnTo, uprightOnSide, withinTurn } from '../geometry';
 import type { Anchor, Block, Cell, DocxDocument, Inline, Paragraph, Section, Shape, Sides, Table } from './document';
-import { drawBorder, ParagraphBox, stronger, thickness } from './borders';
+import { drawBorder, ParagraphBox, raised, stronger, thickness } from './borders';
 import { Face, fileFor, halfPoint, mapSymbols, symbolMetrics, widthTable } from './fonts';
 import { setMath, type MathAlign, type MathPiece } from './math';
 import { drawGrounds, drawRules, type Span } from './underline';
@@ -1104,9 +1104,10 @@ interface RowBox {
   /** Border widths the row makes room for above and below its content. */
   above: number;
   below: number;
-  /** Its borders from column to column, top ones as the first row on a page shows them. */
+  /** Its top border where it opens a page, from column to column. */
   top: RowRule[];
-  bottom: RowRule[];
+  /** The width of its own top border where another row is above. */
+  inner: number;
   /** Its upright borders, by the column edge they stand on. */
   upright: { at: number; border: BorderLine }[];
 }
@@ -1117,10 +1118,14 @@ interface RowRule {
   border: BorderLine;
 }
 
+const thicknessOf = (border: BorderLine | null) => (border ? thickness(border) : 0);
+
 interface RowLayout {
   rows: RowBox[];
   edges: number[];
   margins: CellMargins;
+  /** The border below one row of the table and above another; below the last on a page without that. */
+  between: (upper: number, lower?: number) => RowRule[];
 }
 
 /**
@@ -1917,6 +1922,14 @@ export class Typesetter {
     let x0 = left + (indent ?? 0) + rim;
     if (align === 'center') x0 = left + (width - total) / 2 + rim;
     else if (align === 'right') x0 = left + width - total + rim;
+    if (this.doc.settings.compatibility >= 15 && cellSpacing === 0) {
+      // The borders' outer edges are what is aligned, and half of a border
+      // lies outside its cell. Measured: the first row's borders count.
+      const cells = table.rows[0]?.cells ?? [];
+      const half = (cell: Cell | undefined, side: 'left' | 'right') => (cell ? thicknessOf(this.edge(table, cell, side, true)) / 2 : 0);
+      const [before, after] = [half(cells[0], 'left'), half(cells[cells.length - 1], 'right')];
+      x0 += align === 'center' ? (before - after) / 2 : align === 'right' ? -after : before;
+    }
     if (this.doc.settings.compatibility < 15) {
       // Before Word 2013 the text of the first cell, not the table's edge, stood at the margin.
       const first = table.rows[0]?.cells[0];
@@ -1975,11 +1988,12 @@ export class Typesetter {
   }
 
   /**
-   * The borders every row shows. Where two cells meet, the stronger of
-   * their borders does; inside a vertically merged cell there is none, and
-   * each row's part of it brings its own.
+   * The borders a table shows. Where two cells meet, the stronger of their
+   * borders does; inside a vertically merged cell there is none, and each
+   * row's part of it brings its own. At the end of a page the table closes
+   * with its outer border, as it opens with it on the next.
    */
-  private tableRules(table: Table, columns: number): Pick<RowBox, 'top' | 'bottom' | 'upright'>[] {
+  private tableRules(table: Table, columns: number): { rows: Pick<RowBox, 'top' | 'inner' | 'upright'>[]; between: RowLayout['between'] } {
     type Place = { cell: Cell; from: number; to: number; merged: boolean };
     const merges = new Set<number>();
     const grid = table.rows.map((row) => {
@@ -2008,8 +2022,16 @@ export class Typesetter {
       }
       return out;
     };
-    return grid.map((places, index) => {
-      const next = grid[index + 1];
+    const between = (upper: number, lower?: number) =>
+      across((at) => {
+        const [above, below] = [grid[upper][at], lower === undefined ? undefined : grid[lower]?.[at]];
+        if (below?.merged) return null;
+        return stronger(
+          above ? this.edge(table, above.cell, 'bottom', lower === undefined) : null,
+          below ? this.edge(table, below.cell, 'top', false) : null,
+        );
+      });
+    const rows = grid.map((places) => {
       const upright: RowBox['upright'] = [];
       for (let at = 0; at <= columns; at++) {
         const [before, after] = [at > 0 ? places[at - 1] : undefined, places[at]];
@@ -2023,13 +2045,10 @@ export class Typesetter {
       return {
         upright,
         top: across((at) => (places[at] ? this.edge(table, places[at].cell, 'top', true) : null)),
-        bottom: across((at) => {
-          const [upper, lower] = [places[at], next?.[at]];
-          if (lower?.merged) return null;
-          return stronger(upper ? this.edge(table, upper.cell, 'bottom', !next) : null, lower ? this.edge(table, lower.cell, 'top', false) : null);
-        }),
+        inner: Math.max(0, ...Array.from(places, (place) => thicknessOf(place ? this.edge(table, place.cell, 'top', false) : null))),
       };
     });
+    return { rows, between };
   }
 
   private layoutRows(table: Table, left: number, width: number, context: LayoutContext): RowLayout {
@@ -2044,7 +2063,7 @@ export class Typesetter {
      */
     const rows: RowBox[] = [];
     const openMerges = new Map<number, CellBox>();
-    const rules = this.tableRules(table, edges.length - 1);
+    const { rows: rules, between } = this.tableRules(table, edges.length - 1);
 
     table.rows.forEach((row, rowIndex) => {
       let column = row.gridBefore;
@@ -2094,8 +2113,8 @@ export class Typesetter {
         height = row.heightRule === 'exact' ? row.height : Math.max(height, row.height + pad);
       }
       const isLastRow = rowIndex === table.rows.length - 1;
-      const { top, bottom, upright } = rules[rowIndex];
-      let below = Math.max(0, ...bottom.map((rule) => thickness(rule.border)));
+      const { top, inner, upright } = rules[rowIndex];
+      let below = Math.max(0, ...between(rowIndex, isLastRow ? undefined : rowIndex + 1).map((rule) => thickness(rule.border)));
       let above = rowIndex === 0 ? Math.max(0, ...top.map((rule) => thickness(rule.border))) : 0;
       if (spacing > 0) {
         // With cell spacing every cell is its own bordered box, set apart
@@ -2108,7 +2127,7 @@ export class Typesetter {
         if (rowIndex === 0) above += spacing + (outer.top?.width ?? 0);
         if (isLastRow) below += spacing + (outer.bottom?.width ?? 0);
       }
-      rows.push({ boxes, height: height + above + below, header: row.header, above, below, top, bottom, upright });
+      rows.push({ boxes, height: height + above + below, header: row.header, above, below, top, inner, upright });
     });
 
     // A vertically merged cell may need more room than the rows it spans.
@@ -2122,13 +2141,14 @@ export class Typesetter {
       }
     });
 
-    return { rows, edges, margins };
+    return { rows, edges, margins, between };
   }
 
   /**
    * Draws row `rowIndex` of `layout`. A row split across pages is drawn from
    * a one-row layout holding just that part; `source` is then the row's
-   * index in the table, which decides its borders.
+   * index in the table, which decides its borders. The border below it is
+   * for drawFoot, once it is known what follows on the page.
    */
   private drawRow(
     table: Table,
@@ -2176,7 +2196,6 @@ export class Typesetter {
     if (first || isFirstOnPage) {
       for (const { from, to, border } of row.top) drawBorder(border, false, row.above ? top : top - thickness(border), edges[from], edges[to], true, ops);
     }
-    for (const { from, to, border } of row.bottom) drawBorder(border, false, bottom - thickness(border), edges[from], edges[to], !isLast, ops);
     for (const { at, border } of row.upright) drawBorder(border, true, edges[at] - thickness(border) / 2, top, bottom, at < edges.length - 1, ops);
   }
 
@@ -2198,8 +2217,9 @@ export class Typesetter {
   ) {
     const { rows, edges, margins } = layout;
     const row = rows[rowIndex];
-    const line = (border: BorderLine | null | undefined, x1: number, y1: number, x2: number, y2: number) => {
-      if (!border) return;
+    const line = (side: 'top' | 'bottom' | 'left' | 'right', own: BorderLine | null | undefined, ofCell: boolean, x1: number, y1: number, x2: number, y2: number) => {
+      if (!own) return;
+      const border = raised(own, side, ofCell);
       ops.push({ layer: 1, order: 1, op: { kind: 'line', x1, y1, x2, y2, color: border.color, width: border.width } });
     };
     const half = (border: BorderLine | null | undefined) => (border?.width ?? 0) / 2;
@@ -2228,20 +2248,26 @@ export class Typesetter {
       for (const layered of box.frame.ops) ops.push(moved(layered, dx, contentTop + dy));
       for (const request of box.frame.anchors) anchors.push(shiftRequest(request, dx, contentTop + dy));
 
-      line(sides.top, x0, y0 + half(sides.top), x1, y0 + half(sides.top));
-      line(sides.bottom, x0, y1 - half(sides.bottom), x1, y1 - half(sides.bottom));
-      line(sides.left, x0 + half(sides.left), y0, x0 + half(sides.left), y1);
-      line(sides.right, x1 - half(sides.right), y0, x1 - half(sides.right), y1);
+      line('top', sides.top, true, x0, y0 + half(sides.top), x1, y0 + half(sides.top));
+      line('bottom', sides.bottom, true, x0, y1 - half(sides.bottom), x1, y1 - half(sides.bottom));
+      line('left', sides.left, true, x0 + half(sides.left), y0, x0 + half(sides.left), y1);
+      line('right', sides.right, true, x1 - half(sides.right), y0, x1 - half(sides.right), y1);
     }
 
     const borders = table.props.borders ?? {};
     const left = edges[0];
     const right = edges[edges.length - 1];
     const bottom = top + row.height;
-    line(borders.left, left, top, left, bottom);
-    line(borders.right, right, top, right, bottom);
-    if (opensPage) line(borders.top, left, top + half(borders.top), right, top + half(borders.top));
-    if (isLast) line(borders.bottom, left, bottom - half(borders.bottom), right, bottom - half(borders.bottom));
+    line('left', borders.left, false, left, top, left, bottom);
+    line('right', borders.right, false, right, top, right, bottom);
+    if (opensPage) line('top', borders.top, false, left, top + half(borders.top), right, top + half(borders.top));
+    if (isLast) line('bottom', borders.bottom, false, left, bottom - half(borders.bottom), right, bottom - half(borders.bottom));
+  }
+
+  /** Draws the border below a row, whose bottom edge is at `bottom`. */
+  private drawFoot(table: Table, layout: RowLayout, row: RowBox, bottom: number, rules: RowRule[], isLast: boolean, ops: Layered[]) {
+    if (table.props.cellSpacing) return;
+    for (const { from, to, border } of rules) drawBorder(border, false, bottom - row.below, layout.edges[from], layout.edges[to], !isLast, ops);
   }
 
   private tableFrame(table: Table, left: number, width: number, context: LayoutContext): FrameResult {
@@ -2254,7 +2280,9 @@ export class Typesetter {
     let y = 0;
     layout.rows.forEach((row, index) => {
       starts.push(y);
-      this.drawRow(table, layout, index, y, ops, anchors, index === 0, index === layout.rows.length - 1);
+      const isLast = index === layout.rows.length - 1;
+      this.drawRow(table, layout, index, y, ops, anchors, index === 0, isLast);
+      this.drawFoot(table, layout, row, y + row.height, layout.between(index, isLast ? undefined : index + 1), isLast, ops);
       while (bands.length < ops.length) bands.push(y);
       y += row.height;
       marks.push({ at: y, fit: y });
@@ -2342,19 +2370,41 @@ export class Typesetter {
       for (const box of row.boxes) for (let k = 0; k < box.rowSpan; k++) if (box.rowSpan > 1) merged.add(index + k);
     });
 
+    /** The row last drawn, whose lower border waits for what comes below it. */
+    let drawn: { row: RowBox; index: number } | null = null;
+    const closeRow = (next?: number) => {
+      if (drawn) this.drawFoot(table, layout, drawn.row, this.y, layout.between(drawn.index, next), next === undefined, this.page.ops);
+      drawn = null;
+    };
     let firstOnPage = true;
     /** On a page this table just broke to: nothing better to wait for. */
     let fresh = false;
-    const newPage = (header: boolean) => {
+    /** A row that opens a page makes room for the table's top border there. */
+    const opening = (row: RowBox): RowBox => {
+      if (!firstOnPage || row.above > 0 || table.props.cellSpacing) return row;
+      const above = Math.max(0, ...row.top.map((rule) => thickness(rule.border)));
+      return { ...row, above, height: row.height + above };
+    };
+    const newPage = (header: boolean, next: RowBox) => {
+      closeRow();
       this.breakPage();
       firstOnPage = true;
       fresh = true;
       // Header rows repeat at the top of each continuation page.
       if (header) return;
       for (const row of headers) {
-        this.drawRow(table, layout, layout.rows.indexOf(row), this.y, this.page.ops, this.page.anchors, true, false);
+        const index = layout.rows.indexOf(row);
+        closeRow(index);
+        this.drawRow(table, layout, index, this.y, this.page.ops, this.page.anchors, firstOnPage, false);
         this.y += row.height;
+        drawn = { row, index };
         firstOnPage = false;
+      }
+      // Measured: below repeated rows, only the next row's own border takes room.
+      const last = headers[headers.length - 1];
+      if (last && !table.props.cellSpacing) {
+        this.y += next.inner - last.below;
+        drawn = { row: { ...last, below: next.inner }, index: layout.rows.indexOf(last) };
       }
     };
 
@@ -2366,14 +2416,17 @@ export class Typesetter {
       let part = false;
 
       for (;;) {
+        current = opening(current);
         const room = this.page.bodyBottom - this.y;
         if (current.height <= room + 0.01) break;
         if (canSplit) {
           const split = this.splitRow(current, room, layout.margins);
           if (split) {
+            closeRow(index);
             this.drawRow(table, { ...layout, rows: [split.head] }, 0, this.y, this.page.ops, this.page.anchors, firstOnPage, false, index);
             this.y += split.head.height;
-            newPage(row.header);
+            drawn = { row: split.head, index };
+            newPage(row.header, row);
             current = split.tail;
             part = true;
             continue;
@@ -2381,15 +2434,18 @@ export class Typesetter {
         }
         // Taller than a page and unsplittable: it goes where it is.
         if (fresh || this.atPageTop()) break;
-        newPage(row.header);
+        newPage(row.header, row);
       }
 
+      closeRow(index);
       if (part) this.drawRow(table, { ...layout, rows: [current] }, 0, this.y, this.page.ops, this.page.anchors, firstOnPage, isLast, index);
-      else this.drawRow(table, layout, index, this.y, this.page.ops, this.page.anchors, firstOnPage, isLast);
+      else this.drawRow(table, current === row ? layout : { ...layout, rows: layout.rows.map((other) => (other === row ? current : other)) }, index, this.y, this.page.ops, this.page.anchors, firstOnPage, isLast);
       this.y += current.height;
+      drawn = { row: current, index };
       firstOnPage = false;
       fresh = false;
     });
+    closeRow();
 
     // On one page, the text goes on from where the table is anchored: above
     // it as long as lines fit there, then beside it, then below.

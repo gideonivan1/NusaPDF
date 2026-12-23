@@ -2408,6 +2408,60 @@ console.log('\nWord -> PDF — gaya tabel');
   const roomy = await read(style('R', { parts: part('firstRow', '<w:tcMar><w:top w:w="200" w:type="dxa"/><w:left w:w="400" w:type="dxa"/></w:tcMar>', '', '<w:spacing w:before="120"/>') }), table('R', 'F', 2, 1));
   const [upper, lower] = roomy.cells;
   checkThat('jarak tepi sel dan jarak paragraf dari bagian gaya', Math.abs(upper.x - lower.x - 14.6) < 0.1 && Math.abs(upper.y - 61.8) < 0.8, JSON.stringify(roomy.cells));
+
+  const bare = style('Z', { parts: part('band1Horz', shade('00FF00')) }) + style('Y', { parts: part('band1Vert', shade('FFFF00')) });
+  check('baris atau kolom tepi yang tidak diatur gayanya ikut berbelang', [await map(bare, table('Z', 'FLh', 5, 1)), await map(bare, table('Y', 'flv', 1, 5))].join(' | '), 'h . h . h | v.v.v');
+
+  const loud = style('K', { run: '<w:sz w:val="28"/>', parts: part('firstRow', '', '<w:b/><w:color w:val="0000FF"/>', '<w:jc w:val="right"/>') });
+  const nested = await read(loud, table('K', 'F', 1, 2).replace('<w:p>', `${table('Dasar', 'F', 1, 1).replace('>11<', '>dalam<').replaceAll('"1200"', '"900"')}<w:p>`));
+  const inside = nested.cells.find((cell) => cell.text === 'dalam');
+  checkThat('tabel di dalam tabel tidak mewarisi gaya tabel luarnya', inside && inside.ink === '000000' && !inside.bold && Math.abs(inside.size - 10) < 0.1 && Math.abs(inside.x - 46.8) < 0.3, JSON.stringify(nested.cells));
+
+  const tall = '<w:trHeight w:val="700"/>';
+  const set = async (cell) => (await read(style('T', { cell, parts: part('firstRow', '<w:vAlign w:val="bottom"/>') }), table('T', 'F', 1, 1, { rows: { 1: tall } }))).cells[0].y;
+  const [low, middle] = [await set(''), await set('<w:vAlign w:val="center"/>')];
+  checkThat('perataan tegak di tingkat gaya mengalahkan bagiannya', Math.abs(low - middle - 11.75) < 0.2, `${low} ${middle}`);
+
+  const plain = style('N');
+  /** What shows between two cells that ask for these borders, [style, eighths of a point]: red for the upper, blue for the lower. */
+  const contest = async (pairs) => {
+    const cells = Object.fromEntries(pairs.flatMap(([[one, a], [other, b]], index) => [[`1${index + 1}`, cellBorders({ bottom: ['FF0000', a, one] })], [`2${index + 1}`, cellBorders({ top: ['0000FF', b, other] })]]));
+    const { lines } = await read(style('K', { table: '' }), table('K', '-', 2, pairs.length, { cells }));
+    return pairs.map((_, index) => lines.find((line) => line.x1 < 66 + 60 * index && line.x2 > 66 + 60 * index)?.color[0] === 'F' ? 'atas' : 'bawah').join(' ');
+  };
+  check('garis utuh mengalahkan garis putus-putus setebal apa pun', await contest([[['single', 4], ['dashed', 48]], [['dashed', 8], ['single', 8]], [['dotted', 12], ['dashed', 4]], [['dotDash', 8], ['dashed', 12]]]), 'atas bawah bawah atas');
+  check('selebihnya tebal garis dikali nomor jenisnya', await contest([[['thick', 4], ['single', 12]], [['single', 8], ['thick', 4]], [['single', 12], ['double', 4]], [['single', 16], ['double', 4]], [['triple', 4], ['single', 24]], [['double', 8], ['thinThickSmallGap', 8]]]), 'bawah bawah bawah atas atas bawah');
+
+  const framed = (width) => borders('tblBorders', { ...Object.fromEntries(['top', 'left', 'bottom', 'right'].map((side) => [side, ['000000', width]])), insideH: ['000000', 4], insideV: ['000000', 4] });
+  const edge = async (props, cells = {}) => (await read(style('S', { table: framed(48) }) + plain, table(cells[11] ? 'N' : 'S', '-', 1, 3, { cells }).replace('<w:tblW', `${props}<w:tblW`))).cells[0].x;
+  const places = [await edge(''), await edge('<w:jc w:val="center"/>'), await edge('<w:jc w:val="right"/>'), await edge('<w:jc w:val="center"/>', { 11: cellBorders({ left: ['FF0000', 48] }) })];
+  // Word, in columns of 90 pt: 44.4, centred 168.05, right 291.77, and centred with one thick side 169.46.
+  const wide = [44.4, 168.05 + 45, 291.77 + 90, 169.46 + 45];
+  checkThat('tabel diratakan menurut tepi luar garisnya', places.every((x, index) => Math.abs(x - wide[index]) < 0.15), places.map((x) => x.toFixed(2)).join(' '));
+
+  // Tables that run over a page: red above, blue below, green between the rows.
+  const outer = borders('tblBorders', { top: ['FF0000', 12], left: ['000000', 4], bottom: ['0000FF', 12], right: ['000000', 4], insideH: ['00AA00', 4], insideV: ['000000', 4] });
+  const flowing = style('J', { table: outer, bands: [3, 1], parts: part('firstRow', cellBorders({ top: ['FF00FF', 12], bottom: ['884400', 12] })) + part('band1Horz', cellBorders({ top: ['00AAAA', 16] })) });
+  const lowest = ({ lines }) => across({ lines }, Math.max(...lines.filter((line) => line.x2 - line.x1 > 20).map((line) => (line.y1 + line.y2) / 2)));
+  const long = table('J', '-', 70, 1);
+  const [start, rest] = [await read(flowing, long), await read(flowing, long, 2)];
+  check('tabel yang terpotong halaman ditutup dan dibuka dengan garis luarnya', `${lowest(start)} | ${across(rest, 36.75)}`, '0000FF/1.5 | FF0000/1.5');
+  checkThat('garis pembuka itu meminta tempat di atas teksnya', Math.abs(rest.cells[0].y - 46.8) < 0.2, String(rest.cells[0].y));
+  const again = await read(flowing, table('J', 'Fh', 70, 1, { rows: { 1: '<w:tblHeader/>' } }), 2);
+  checkThat('di bawah baris judul yang diulang, jaraknya menurut baris berikutnya', again.cells[0].text === '11' && Math.abs(again.cells[1].y - again.cells[0].y - 12) < 0.15 && under(again, '11') === '884400/1.5', `${again.cells[1].y - again.cells[0].y} ${under(again, '11')}`);
+  const inset = Object.fromEntries(Array.from({ length: 70 }, (_, index) => [index + 2, '<w:gridBefore w:val="1"/>']));
+  const shifted = await read(flowing, table('J', 'F', 70, 2, { rows: { ...inset, 1: '<w:tblHeader/>' }, spans: Object.fromEntries(Array.from({ length: 69 }, (_, index) => [index + 2, [1]])) }), 2);
+  checkThat('begitu pula bila baris itu dimulai dari kolom kedua', Math.abs(shifted.cells[2]?.y - shifted.cells[0]?.y - 12) < 0.15, JSON.stringify(shifted.cells.slice(0, 3)));
+  const page = await read(flowing, table('J', '-', 2, 1).replace('<w:t>11</w:t>', Array.from({ length: 80 }, () => '<w:t>x</w:t>').join('<w:br/>')));
+  check('baris yang terbelah halaman ditutup dengan garis bawah tabel', lowest(page), '0000FF/1.5');
+
+  const relief = async (kind, color, spacing) => {
+    const all = borders('tblBorders', Object.fromEntries(SIDES.map((side) => [side, [color, 24, kind]])));
+    const { lines } = await read(plain, table('N', '-', 1, 1).replace('<w:tblW', `${spacing ? '<w:tblCellSpacing w:w="60" w:type="dxa"/>' : ''}${all}<w:tblW`));
+    const flat = lines.filter((line) => line.x2 - line.x1 > line.y2 - line.y1).sort((a, b) => a.y1 - b.y1);
+    return flat.map((line) => line.color).join(' ');
+  };
+  check('garis timbul: dua warna hanya bila selnya berjarak, terbalik antara tabel dan sel', [await relief('outset', 'auto', true), await relief('inset', '4472C4', true), await relief('outset', 'auto', false)].join(' | '), 'F0F0F0 A0A0A0 F0F0F0 A0A0A0 | 223962 4472C4 223962 4472C4 | 000000 000000');
 }
 
 /* ================================================== Word -> PDF: equations */
