@@ -2753,6 +2753,26 @@ console.log('\nWord -> PDF — gaya tabel');
   const lone = (await pagesOf(rowsOf(3, { b2: several('c', 3) }, { merge: { b2: '<w:vMerge w:val="restart"/>' } })))[0];
   const [c1, c3, a3] = ['c1', 'c3', 'a3'].map((name) => lone.find((item) => item.text === name)?.y);
   checkThat('sel yang memulai gabungan tanpa lanjutan tetap diberi ruang', Math.abs(a3 - c1 - 35) < 0.6 && a3 > c3, `${c1} ${c3} ${a3}`);
+
+  console.log('\nWord -> PDF — paragraf yang dijaga utuh di dalam sel');
+  const WHOLE = '<w:keepLines/>';
+  await checkKept('paragraf yang barisnya dijaga utuh tidak terbelah di dalam sel', [
+    [52, rowsOf(3, { a2: say(lined('c', 6), WHOLE) }), 'i a1 b1 | c1 b2 c2 c3 c4 c5 c6 a3 b3 z'],
+    [52, rowsOf(3, { b2: say(lined('c', 6), WHOLE) }), 'i a1 b1 | a2 c1 c2 c3 c4 c5 c6 a3 b3 z'],
+    [52, rowsOf(3, { a2: say('a2') + say(lined('c', 5), WHOLE) }), 'i a1 b1 a2 b2 | c1 c2 c3 c4 c5 a3 b3 z'],
+    [52, rowsOf(3, { a2: say(lined('c', 3), WHOLE) + say(lined('d', 3), WHOLE) }), 'i a1 b1 c1 b2 c2 c3 | d1 d2 d3 a3 b3 z'],
+    [64, mergedRows(5, 3, 4, say(lined('c', 6), WHOLE)), 'i a1 b1 a2 b2 a3 | a4 c1 c2 c3 c4 c5 c6 a5 b5 z'],
+  ]);
+  await checkKept('di Word 2010 ia terbelah seperti biasa', [
+    [52, rowsOf(3, { a2: say(lined('c', 6), WHOLE) }), 'i a1 b1 c1 b2 c2 c3 | c4 c5 c6 a3 b3 z', 14],
+    [64, mergedRows(5, 3, 4, say(lined('c', 6), WHOLE)), 'i a1 b1 a2 b2 a3 c1 c2 a4 c3 | c4 c5 c6 a5 b5 z', 14],
+  ]);
+  const lengthy = await Promise.all(
+    [rowsOf(3, { a2: say(lined('c', 100), WHOLE) }), rowsOf(3, { a2: several('c', 100) }, { rows: { 2: '<w:cantSplit/>' } })].map(async (body) =>
+      (await pagesOf(body)).map((page) => page.filter((item) => item.text.startsWith('c')).length).join(' '),
+    ),
+  );
+  check('yang lebih tinggi dari satu halaman mulai di halaman baru, lalu terbelah tanpa kehilangan teks', lengthy.join(' // '), '0 66 34 // 0 66 34');
 }
 
 /* ================================================== Word -> PDF: equations */

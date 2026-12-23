@@ -1027,8 +1027,12 @@ interface FrameResult {
    * (line bottoms), what may not be cut through (floating pictures), and for
    * each op the top of the line it belongs to.
    */
-  /** `at` is the cut; `fit` what must be above the page's end (line spacing may hang below). */
-  marks: { at: number; fit: number }[];
+  /**
+   * `at` is the cut; `fit` what must be above the page's end (line spacing may
+   * hang below). `inside` a paragraph kept in one piece, only a page too low
+   * for all of it is a reason to cut.
+   */
+  marks: { at: number; fit: number; inside?: boolean }[];
   /** Floating pictures, with the top of the paragraph each is anchored in. */
   spans: { top: number; bottom: number; owner: number }[];
   bands: number[];
@@ -1264,10 +1268,11 @@ interface RowLayout {
  * after that paragraph must leave room for the whole picture above the
  * page's end. Returns where to cut and how tall the part above it is.
  */
-function cutFrame(frame: FrameResult, limit: number): { cut: number; height: number } {
+function cutFrame(frame: FrameResult, limit: number, anywhere = false): { cut: number; height: number } {
   if (frame.height <= limit + 0.01) return { cut: frame.height, height: frame.height };
   let best = { cut: 0, height: 0 };
-  for (const { at, fit } of frame.marks) {
+  for (const { at, fit, inside } of frame.marks) {
+    if (inside && !anywhere) continue;
     if (fit > limit + 0.01 || at <= best.cut) continue;
     const pictures = frame.spans.filter((span) => span.owner < at - 0.01).map((span) => span.bottom);
     if (Math.max(fit, ...pictures) > limit + 0.01) continue;
@@ -1310,7 +1315,7 @@ function frameTail(frame: FrameResult, cut: { cut: number }): FrameResult {
     ops: frame.ops.filter((_, index) => keep[index]).map((layered) => moved(layered, 0, -shift)),
     bands: frame.bands.filter((_, index) => keep[index]).map((band) => band - shift),
     anchors: anchors.map((request) => shiftRequest(request, 0, -shift)),
-    marks: frame.marks.filter((mark) => mark.at > cut.cut + 0.01).map((mark) => ({ at: mark.at - shift, fit: mark.fit - shift })),
+    marks: frame.marks.filter((mark) => mark.at > cut.cut + 0.01).map((mark) => ({ ...mark, at: mark.at - shift, fit: mark.fit - shift })),
     spans: frame.spans
       .filter((span) => span.owner >= cut.cut - 0.01)
       .map((span) => ({ top: span.top - shift, bottom: span.bottom - shift, owner: span.owner - shift })),
@@ -2014,6 +2019,8 @@ export class Typesetter {
       const top = y;
       const head = y - paraTop;
       const items = itemsOf(block, context);
+      // Since Word 2013 a paragraph whose lines are kept together is so in a cell too.
+      const joined = cell && guarded && props.keepLines === true;
       const wrapped = cell && (exclusions.some((e) => e.y1 > y) || items.some((item) => item.t === 'anchor' && wraps(item.anchor)));
 
       if (!wrapped) {
@@ -2028,7 +2035,9 @@ export class Typesetter {
           tag(y);
           y += line.height;
           const count = lineIndex + 1;
-          if (!widow || count === lines.length || (count >= 2 && lines.length - count >= 2)) marks.push({ at: y, fit: count === lines.length && box.foot > 0 ? y + box.foot : y - line.hang });
+          if (!widow || count === lines.length || (count >= 2 && lines.length - count >= 2)) {
+            marks.push({ at: y, fit: count === lines.length && box.foot > 0 ? y + box.foot : y - line.hang, inside: joined && count < lines.length });
+          }
         }
       } else {
         // As on the page: each line where it fits beside the objects.
@@ -2074,7 +2083,7 @@ export class Typesetter {
         const widow = guarded && props.widowControl !== false && bottoms.length > 1;
         bottoms.forEach((bottom, index) => {
           const count = index + 1;
-          if (!widow || count === bottoms.length || (count >= 2 && bottoms.length - count >= 2)) marks.push(bottom);
+          if (!widow || count === bottoms.length || (count >= 2 && bottoms.length - count >= 2)) marks.push({ ...bottom, inside: joined && count < bottoms.length });
         });
       }
 
@@ -2630,8 +2639,9 @@ export class Typesetter {
    * `room`, cut only between lines and never through a picture, and the
    * rest continues on the next page. The merged cells that pass it (`held`,
    * with the row at `y`) are cut there too. Null when nothing of it fits.
+   * On a page of its own, `anywhere`, even paragraphs kept in one piece split.
    */
-  private splitRow(row: RowBox, room: number, margins: CellMargins, index = 0, held: HeldCell[] = [], y = 0, apart = 0): { head: RowBox; tail: RowBox; passing: HeldCell[] } | null {
+  private splitRow(row: RowBox, room: number, margins: CellMargins, index = 0, held: HeldCell[] = [], y = 0, apart = 0, anywhere = false): { head: RowBox; tail: RowBox; passing: HeldCell[] } | null {
     // Higher than a page, the height asked for cannot be had.
     const floor = row.floor <= this.page.bodyBottom - this.page.bodyTop ? row.floor : 0;
     if (floor > room + 0.01) return null;
@@ -2641,11 +2651,11 @@ export class Typesetter {
       ...held.map((cell) => ({ box: cell.box, held: cell, offset: y - cell.y, above: cell.above, last: cell.end === index })),
     ].map((part) => {
       const frame = part.above + padding(part.box, margins) + row.below - part.offset;
-      return { ...part, cut: cutFrame(part.box.frame, room - frame), frame };
+      return { ...part, cut: cutFrame(part.box.frame, room - frame, anywhere), frame };
     });
     // One that goes on below this row has no say in how high its part here is.
     const reach = Math.max(whole ? row.height : floor, ...measured.filter((part) => part.last && !part.held).map(({ frame, cut }) => frame + cut.height));
-    const cuts = measured.map((part) => (part.last ? part : { ...part, cut: cutFrame(part.box.frame, reach - part.frame) }));
+    const cuts = measured.map((part) => (part.last ? part : { ...part, cut: cutFrame(part.box.frame, reach - part.frame, anywhere) }));
     // Word splits a row only when every cell with text keeps some of it on
     // this page; otherwise the whole row moves on. A merged cell only counts
     // in its last row.
@@ -2782,7 +2792,9 @@ export class Typesetter {
         const heads: HeldCell[] = [];
         for (const cell of passing) {
           const { box, y, above, end } = cell;
-          const cut = cutFrame(box.frame, this.y - y - above - below - padding(box, margins));
+          const room = this.y - y - above - below - padding(box, margins);
+          const kept = cutFrame(box.frame, room);
+          const cut = kept.cut > 0 || y > this.page.bodyTop + 0.01 ? kept : cutFrame(box.frame, room, true);
           heads.push({ ...cell, box: { ...box, frame: frameHead(box.frame, cut) } });
           const tail = continued(box, cut, end - index + 1);
           const height = tail.rowSpan > 1 ? 0 : current.above + padding(box, margins) + tail.frame.height + current.below;
@@ -2812,9 +2824,13 @@ export class Typesetter {
           current = { ...current, height };
           break;
         }
+        // At the top of a page there is no better place: what is still too
+        // high for it splits, whatever keeps it in one piece.
+        const alone = fresh || this.atPageTop();
         // Since Word 2013 a row kept with the next only splits when a page is not enough for it.
-        if (maySplit(table, index) && !(keeps && modern && !top())) {
-          const split = this.splitRow(current, room, margins, index, held, this.y, table.props.cellSpacing ? row.above : 0);
+        if (alone ? !row.header : maySplit(table, index) && !(keeps && modern && !top())) {
+          const cutAt = (anywhere: boolean) => this.splitRow(current, room, margins, index, held, this.y, table.props.cellSpacing ? row.above : 0, anywhere);
+          const split = cutAt(false) ?? (alone ? cutAt(true) : null);
           if (split) {
             closeRow(index);
             held = [];
@@ -2826,7 +2842,7 @@ export class Typesetter {
           }
         }
         // Taller than a page and unsplittable: it goes where it is.
-        if (fresh || this.atPageTop()) {
+        if (alone) {
           current = { ...current, height };
           break;
         }
