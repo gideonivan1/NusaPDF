@@ -13,7 +13,7 @@ import type { LineCapStyle } from 'pdf-lib';
 import { lineEnds, outline, place, placeText, textRect, toSvg, type Turn, turnTo, uprightOnSide, withinTurn } from '../geometry';
 import type { Anchor, Block, Cell, DocxDocument, Inline, Paragraph, Section, Shape, Sides, Table } from './document';
 import { ParagraphBox } from './borders';
-import { Face, fileFor, mapSymbols, symbolMetrics, widthTable } from './fonts';
+import { Face, fileFor, halfPoint, mapSymbols, symbolMetrics, widthTable } from './fonts';
 import { setMath, type MathAlign, type MathPiece } from './math';
 import { formatNumber, type BorderLine, type CellMargins, type ParaProps, type RunProps, type TabStop } from './styles';
 
@@ -123,6 +123,8 @@ interface TextItem {
   text: string;
   face: Face;
   size: number;
+  /** The size the run asks for, which its line is made for: superscripts, subscripts and small capitals are drawn smaller. */
+  full: number;
   color: string;
   props: RunProps;
   width: number;
@@ -248,6 +250,12 @@ export function faceKey(props: RunProps, doc: DocxDocument): string {
 
 const SIZE_DEFAULT = 11;
 
+/** Small capitals, against the size of the run's capitals. */
+const SMALL_CAPITALS = 0.8;
+
+/** In capitals, as Word sets them: a letter with no capital of its own (ß) stays. */
+const capitals = (text: string) => text.replace(/\p{Ll}/gu, (letter) => (letter.toUpperCase().length === letter.length ? letter.toUpperCase() : letter));
+
 /** One line of Cambria Math, per point of its size. */
 const MATH_LINE = 2401 / 2048;
 
@@ -267,12 +275,21 @@ function itemsOf(paragraph: Paragraph, context: LayoutContext): Item[] {
 
   const pushText = (raw: string, props: RunProps, label = false) => {
     const face = context.face(props);
-    let text = mapSymbols(raw, fontName(props, doc));
-    if (props.caps || props.smallCaps) text = text.toUpperCase();
-    const baseSize = sizeOf(props);
+    const text = mapSymbols(raw, fontName(props, doc));
+    const full = sizeOf(props);
     const scripted = props.vertAlign === 'superscript' || props.vertAlign === 'subscript';
-    const size = scripted ? baseSize * 0.65 : props.smallCaps ? baseSize * 0.8 : baseSize;
-    const rise = props.vertAlign === 'superscript' ? baseSize * 0.33 : props.vertAlign === 'subscript' ? -baseSize * 0.14 : 0;
+    const { size, rise } = scripted ? face.script(full, props.vertAlign === 'subscript') : { size: full, rise: 0 };
+    if (props.caps || !props.smallCaps) return pushSized(props.caps ? capitals(text) : text, props, face, size, rise, label);
+    // Small capitals: what was typed small, and the spaces, shrink; capitals,
+    // figures and signs keep their size.
+    for (const part of text.match(/[\p{Ll}\s]+|[^\p{Ll}\s]+/gu) ?? []) {
+      pushSized(capitals(part), props, face, /^[\p{Ll}\s]/u.test(part) ? halfPoint(size * SMALL_CAPITALS) : size, rise, label);
+    }
+  };
+
+  const pushSized = (text: string, props: RunProps, face: Face, size: number, scriptRise: number, label: boolean) => {
+    const full = sizeOf(props);
+    const rise = scriptRise + (props.position ?? 0);
     const color = props.color ?? '#000000';
     // Words and spaces become separate items; a word may also break after a
     // hyphen or dash, as Word allows.
@@ -297,6 +314,7 @@ function itemsOf(paragraph: Paragraph, context: LayoutContext): Item[] {
           text: piece,
           face,
           size,
+          full,
           color,
           props,
           width: runWidth(piece, face, size, props),
@@ -743,12 +761,15 @@ class LineBreaker {
     for (const entry of placed) {
       const item = entry.item;
       if (item.t === 'text') {
-        if (!item.label) base = Math.max(base, item.face.lineHeight(item.size));
+        if (!item.label) base = Math.max(base, item.face.lineHeight(item.full));
         if (!item.space) end = Math.max(end, entry.x + entry.width);
         // A font's external leading sits above its ascent, so the line's top
         // part is the tallest ascent-plus-leading, not the two maxima added.
-        ascent = Math.max(ascent, (item.face.ascent + item.face.leading) * item.size + item.rise);
-        descent = Math.max(descent, item.face.descent * item.size);
+        // Superscripts and small capitals take the room of full-sized text;
+        // only text raised or lowered by hand reaches further.
+        const raised = item.props.position ?? 0;
+        ascent = Math.max(ascent, (item.face.ascent + item.face.leading) * item.full + raised);
+        descent = Math.max(descent, item.face.descent * item.full - raised);
         hasText = true;
         if (!item.space) visible = true;
       } else if (item.t === 'drawing') {
@@ -787,7 +808,7 @@ class LineBreaker {
     }
 
     if (this.vertical) {
-      const size = Math.max(0, ...placed.map(({ item }) => (item.t === 'text' ? item.size : 0))) || markSize;
+      const size = Math.max(0, ...placed.map(({ item }) => (item.t === 'text' ? item.full : 0))) || markSize;
       ascent += VERTICAL_LINE.above * size;
       descent += VERTICAL_LINE.below * size;
     }
@@ -1576,7 +1597,7 @@ export class Typesetter {
       if (isSpace(entry)) {
         if (index > after + 1 && (placed[index - 1].item.t === 'math' || next.item.t === 'math')) edges.set(index, 0);
       } else if (!isSpace(next) && (entry.item.t === 'math') !== (next.item.t === 'math')) edges.set(index + 1, 0);
-      if (entry.item.t === 'text') size = Math.max(size, entry.item.size);
+      if (entry.item.t === 'text') size = Math.max(size, entry.item.full);
     }
     return size;
   }
@@ -1711,13 +1732,18 @@ export class Typesetter {
     if (!item.props.underline || item.props.underline === 'none') {
       if (!item.props.strike) return;
     }
-    const thickness = Math.max(0.5, item.face.underlineThickness * item.size);
+    // The lines rise with a superscript, and suit its size; under small
+    // capitals they are those of the full-sized text.
+    const scripted = item.props.vertAlign === 'superscript' || item.props.vertAlign === 'subscript';
+    const size = scripted ? item.face.script(item.full, false).size : item.full;
+    const foot = baseline - item.rise;
+    const thickness = Math.max(0.5, item.face.underlineThickness * size);
     if (item.props.underline && item.props.underline !== 'none') {
-      const y = baseline + item.face.underlinePosition * item.size;
+      const y = foot + item.face.underlinePosition * size;
       ops.push({ layer: 1, order: 0, op: { kind: 'line', x1: x, y1: y, x2: x + w, y2: y, color: item.color, width: thickness } });
     }
     if (item.props.strike && !item.space) {
-      const y = baseline - item.size * 0.28;
+      const y = foot - size * 0.28;
       ops.push({ layer: 1, order: 0, op: { kind: 'line', x1: x, y1: y, x2: x + w, y2: y, color: item.color, width: thickness } });
     }
   }

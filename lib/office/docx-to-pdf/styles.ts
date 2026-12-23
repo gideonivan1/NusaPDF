@@ -31,6 +31,8 @@ export interface RunProps {
   caps?: boolean;
   smallCaps?: boolean;
   vertAlign?: 'superscript' | 'subscript' | 'baseline';
+  /** Points the text is raised (negative: lowered), at its full size. */
+  position?: number;
   highlight?: string;
   shading?: string;
   /** Extra space after each character, points. */
@@ -234,6 +236,9 @@ export function parseRunProps(rPr: Element | undefined): RunProps | undefined {
 
   const vertAlign = val(child(rPr, 'vertAlign'));
   if (vertAlign === 'superscript' || vertAlign === 'subscript' || vertAlign === 'baseline') props.vertAlign = vertAlign;
+
+  const position = num(val(child(rPr, 'position')));
+  if (position !== undefined) props.position = position / 2;
 
   const highlight = val(child(rPr, 'highlight'));
   if (highlight && highlight !== 'none') props.highlight = HIGHLIGHT[highlight];

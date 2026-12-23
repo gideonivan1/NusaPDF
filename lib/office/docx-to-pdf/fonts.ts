@@ -25,7 +25,7 @@
  */
 
 import { StandardFonts, type PDFDocument, type PDFFont } from 'pdf-lib';
-import { APTOS, APTOS_DISPLAY, APTOS_NARROW, CAMBRIA, GILL_SANS, type WidthTable } from './metrics';
+import { APTOS, APTOS_DISPLAY, APTOS_NARROW, CAMBRIA, GILL_SANS, type ScriptMetrics, type WidthTable } from './metrics';
 
 export type FontLoader = (file: string) => Promise<Uint8Array>;
 
@@ -177,7 +177,7 @@ interface FontkitFont {
   lineGap: number;
   underlinePosition: number;
   underlineThickness: number;
-  'OS/2'?: { winAscent?: number; winDescent?: number };
+  'OS/2'?: { winAscent?: number; winDescent?: number; ySuperscriptYSize?: number; ySuperscriptYOffset?: number; ySubscriptYOffset?: number };
   hasGlyphForCodePoint(code: number): boolean;
   glyphForCodePoint(code: number): FontkitGlyph;
   layout(text: string, features?: string[]): { positions: { xAdvance: number }[]; glyphs: FontkitGlyph[] };
@@ -187,11 +187,15 @@ interface Fontkit {
   create(data: Uint8Array): FontkitFont;
 }
 
+/** Word sizes and moves scripts and small capitals in half points. */
+export const halfPoint = (value: number) => Math.round(value * 2) / 2;
+
 export class Face {
   readonly ascent: number;
   readonly descent: number;
   /** External leading Word adds to single spacing. */
   readonly leading: number;
+  private readonly scripts: ScriptMetrics;
   readonly underlinePosition: number;
   readonly underlineThickness: number;
   private readonly widths = new Map<number, number>();
@@ -235,6 +239,15 @@ export class Face {
     this.descent = metrics?.descent ?? (winDescent ?? -font.descent) / unit;
     const typographic = (font.ascent - font.descent) / unit;
     this.leading = metrics ? 0 : Math.max(0, font.lineGap / unit - (this.ascent + this.descent - typographic));
+    const os2 = font['OS/2'];
+    // Word moves a script as far as the font asks, but never out of the line:
+    // its top stays under the line's, its bottom above the line's.
+    const script = (os2?.ySuperscriptYSize || 0.65 * unit) / unit;
+    this.scripts = table?.scripts ?? {
+      size: script,
+      up: Math.min((os2?.ySuperscriptYOffset || 0.35 * unit) / unit, this.ascent * (1 - script) + this.leading),
+      down: Math.min((os2?.ySubscriptYOffset || 0.14 * unit) / unit, this.descent * (1 - script)),
+    };
     this.underlinePosition = -font.underlinePosition / unit;
     this.underlineThickness = font.underlineThickness / unit;
   }
@@ -242,6 +255,14 @@ export class Face {
   /** Single line height at a size: what Word calls one line. */
   lineHeight(size: number): number {
     return (this.ascent + this.descent + this.leading) * size;
+  }
+
+  /**
+   * Size and rise of a superscript (or, `below`, a subscript) in text of a
+   * size. Measured in eight fonts at 14 sizes: within half a point of Word.
+   */
+  script(full: number, below: boolean): { size: number; rise: number } {
+    return { size: halfPoint(full * this.scripts.size), rise: below ? -halfPoint(full * this.scripts.down) : halfPoint(full * this.scripts.up) };
   }
 
   has(code: number): boolean {

@@ -1936,6 +1936,94 @@ console.log('\nWord -> PDF — garis dan arsiran paragraf');
   check('garis kop surat mendorong isi surat', 'kop');
 }
 
+/* ====================================== Word -> PDF: superscripts, subscripts, small capitals */
+console.log('\nWord -> PDF — pangkat, indeks, dan kapital kecil');
+{
+  const { zipSync, strToU8 } = await import('fflate');
+  const pdfjs = await import('pdfjs-dist/legacy/build/pdf.mjs');
+  const { convertDocxToPdf } = await import('../lib/office/docx-to-pdf/index.ts');
+
+  const W = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"';
+  const REL = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
+  const MIME = 'application/vnd.openxmlformats-officedocument.wordprocessingml';
+  const PACK = 'http://schemas.openxmlformats.org/package/2006';
+  const TIMES = 'Times New Roman';
+  const r = (text, size, extra = '', font = TIMES) =>
+    `<w:r><w:rPr><w:rFonts w:ascii="${font}" w:hAnsi="${font}"/>${extra}<w:sz w:val="${size * 2}"/></w:rPr><w:t xml:space="preserve">${text}</w:t></w:r>`;
+  const p = (runs, spacing = '') => `<w:p><w:pPr>${spacing}</w:pPr>${runs}</w:p>`;
+  const [UP, DOWN] = ['superscript', 'subscript'].map((value) => `<w:vertAlign w:val="${value}"/>`);
+  const SMALL = '<w:smallCaps/>';
+  const move = (value) => `<w:position w:val="${value}"/>`;
+  const convert = async (body) => {
+    const bytes = await convertDocxToPdf(
+      zipSync({
+        '[Content_Types].xml': strToU8(`<Types xmlns="${PACK}/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="${MIME}.document.main+xml"/><Override PartName="/word/styles.xml" ContentType="${MIME}.styles+xml"/><Override PartName="/word/settings.xml" ContentType="${MIME}.settings+xml"/></Types>`),
+        '_rels/.rels': strToU8(`<Relationships xmlns="${PACK}/relationships"><Relationship Id="doc" Type="${REL}/officeDocument" Target="word/document.xml"/></Relationships>`),
+        'word/_rels/document.xml.rels': strToU8(`<Relationships xmlns="${PACK}/relationships"><Relationship Id="s" Type="${REL}/styles" Target="styles.xml"/><Relationship Id="t" Type="${REL}/settings" Target="settings.xml"/></Relationships>`),
+        'word/styles.xml': strToU8(`<w:styles ${W}><w:docDefaults><w:rPrDefault><w:rPr><w:rFonts w:ascii="${TIMES}" w:hAnsi="${TIMES}"/><w:sz w:val="24"/></w:rPr></w:rPrDefault><w:pPrDefault/></w:docDefaults><w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/></w:style></w:styles>`),
+        'word/settings.xml': strToU8(`<w:settings ${W}><w:compat><w:compatSetting w:name="compatibilityMode" w:uri="http://schemas.microsoft.com/office/word" w:val="15"/></w:compat></w:settings>`),
+        'word/document.xml': strToU8(`<w:document ${W}><w:body>${body}<w:sectPr><w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440" w:header="708" w:footer="708" w:gutter="0"/></w:sectPr></w:body></w:document>`),
+      }),
+      { loadFont: async (file) => new Uint8Array(readFileSync(new URL(`../public/fonts/${file}`, import.meta.url))) },
+    );
+    const page = await (await pdfjs.getDocument({ data: (bytes.bytes ?? bytes).slice(), verbosity: 0 }).promise).getPage(1);
+    const texts = (await page.getTextContent()).items.filter((item) => item.str.trim()).map((item) => ({ text: item.str.trim(), x: item.transform[4], y: page.view[3] - item.transform[5], size: Math.hypot(item.transform[2], item.transform[3]) }));
+    // Underlines and strikes: thin strokes, by the middle of their box.
+    const { fnArray, argsArray } = await page.getOperatorList();
+    const strokes = fnArray.flatMap((fn, index) => (fn === pdfjs.OPS.constructPath && argsArray[index][2] ? [argsArray[index][2]] : [])).map(([x1, y1, x2, y2]) => ({ x: Math.min(x1, x2), y: page.view[3] - (y1 + y2) / 2 }));
+    return { texts, strokes };
+  };
+  const near = (value, expected, tolerance) => Math.abs(value - expected) <= tolerance;
+
+  // Font, size; then from Word's PDF: the script's size, how far it is raised, how far lowered.
+  const scripts = [
+    [TIMES, 11, 7, 4, 1],
+    [TIMES, 24, 15.5, 8.5, 2],
+    ['Arial', 14, 9, 5, 1],
+    ['Arial', 36, 23.5, 13, 2.5],
+    ['Calibri', 11, 7, 4, 1],
+    ['Calibri', 28, 18, 9.5, 2.5],
+    ['Cambria', 18, 11.5, 4.5, 1.5],
+    ['Cambria', 36, 23.5, 9, 2.5],
+    ['Aptos', 12, 7, 4, 1],
+    ['Aptos', 28, 17, 10, 2],
+    ['Arial Narrow', 24, 15.5, 6, 1.5],
+    ['Courier New', 24, 15.5, 6.5, 2.5],
+    ['Gill Sans MT', 24, 14.5, 9.5, 3.5],
+  ];
+  const drawn = await convert(scripts.map(([font, size]) => p(r('Hx', size, '', font) + r('28', size, UP, font) + r('Hx', size, '', font) + r('28', size, DOWN, font))).join(''));
+  const wrong = [];
+  scripts.forEach(([font, size, small, up, down], index) => {
+    const [base, high, , low] = drawn.texts.slice(index * 4, index * 4 + 4);
+    const got = [high.size, base.y - high.y, low.size, low.y - base.y];
+    if (![small, up, small, down].every((value, at) => near(got[at], value, at % 2 ? 0.51 : 0.05))) wrong.push(`${font} ${size}: ${got.map((value) => value.toFixed(2)).join(' ')}`);
+  });
+  checkThat('pangkat dan indeks sebesar dan setinggi di Word, di delapan huruf', drawn.texts.length === scripts.length * 4 && wrong.length === 0, wrong.join('; ') || String(drawn.texts.length));
+
+  const tall = await convert(p(r('Hx', 12)) + p(r('2828', 24, UP)) + p(r('Hx', 12)) + p(r('2828', 24, DOWN)) + p(r('Hx', 12)) + p(r('kapital', 24, SMALL)) + p(r('Hx', 12)));
+  const steps = tall.texts.filter(({ text }) => text === 'Hx').map(({ y }) => y);
+  // Word: 41.4 pt from one 12 pt line to the next over a 24 pt line, whatever is drawn small on it.
+  checkThat('baris berisi pangkat, indeks, atau kapital kecil saja setinggi ukuran penuhnya', steps.length === 4 && steps.slice(1).every((y, index) => near(y - steps[index], 41.4, 0.3)), steps.map((y) => y.toFixed(1)).join(' '));
+
+  const small = await convert(p(r('Kapital Kecil 12', 12, SMALL)) + p(r('A-b, c. ß', 20, SMALL)) + p(r('Kapital', 12, SMALL + UP)) + p(r('straße', 14, '<w:caps/>')));
+  const shown = small.texts.map(({ text, x, size }) => [text, x, size]);
+  // Word's pieces: capitals, figures and signs in full, the rest at 0.8, all to the half point.
+  const word = [['K', 72, 12], ['APITAL', 80.7, 9.5], ['K', 116.8, 12], ['ECIL', 125.4, 9.5], ['12', 148.9, 12], ['A-', 72, 20], ['B', 93.3, 16], [',', 103.8, 20], ['C', 112.8, 16], ['.', 123.5, 20], ['ß', 132.5, 16], ['K', 72, 8], ['APITAL', 77.9, 6.5], ['STRAßE', 72, 14]];
+  checkThat('kapital kecil hanya mengecilkan huruf kecil; angka, tanda baca, dan ß tetap', shown.length === word.length && word.every(([text, x, size], index) => shown[index][0] === text && near(shown[index][1], x, 0.3) && near(shown[index][2], size, 0.05)), shown.map(([text, x, size]) => `${text}@${x.toFixed(1)}/${size}`).join(' '));
+
+  const moved = await convert(p(r('Hx', 12)) + p(r('Hx', 12) + r('naik', 12, move(12)) + r('Hx', 12) + r('turun', 12, move(-12)) + r('Hx', 12)) + p(r('Hx', 12)) + p(r('Hx', 12) + r('kecil', 12, move(6) + UP) + r('Hx', 12)));
+  const at = (text, index = 0) => moved.texts.filter((item) => item.text === text)[index]?.y ?? NaN;
+  const places = [at('naik'), at('Hx', 1), at('turun'), at('Hx', 4), at('Hx', 5) - at('kecil')];
+  checkThat('teks yang dinaikkan atau diturunkan manual, dan barisnya yang ikut melebar', [97, 103, 109, 122.8, 7.5].every((value, index) => near(places[index], value, 0.51)), places.map((y) => y.toFixed(1)).join(' '));
+
+  const ruled = await convert(p(r('Hx', 12) + r('garis', 12, '<w:strike/>' + UP) + r('Hx', 12) + r('bawah', 12, UP + '<w:u w:val="single"/>')) + p(r('Kecil', 12, SMALL + '<w:u w:val="single"/>')));
+  const foot = ruled.texts.find(({ text }) => text === 'Hx').y;
+  const under = ruled.texts.find(({ text }) => text === 'K')?.y ?? NaN;
+  const heights = ruled.strokes.map(({ y }, index) => (index < 2 ? foot - y : y - under));
+  // Word: the strike 6.4 above the baseline, the underline 3.6 above it; one line 1.6 under small capitals (ours, like every underline, sits up to 1 pt higher).
+  checkThat('garis bawah dan coretan ikut naik bersama pangkat, dan lurus di bawah kapital kecil', heights.length === 4 && near(heights[0], 6.4, 0.6) && near(heights[1], 3.6, 0.6) && near(heights[2], 1.6, 1) && heights[2] === heights[3], heights.map((y) => y.toFixed(2)).join(' '));
+}
+
 /* ================================================== Word -> PDF: equations */
 console.log('\nWord -> PDF — persamaan');
 {
