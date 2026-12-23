@@ -2810,6 +2810,67 @@ console.log('\nWord -> PDF — gaya tabel');
   const lowerInner = await beyond(64, holding(innerTable(6)), ['n5', 'a2', 'a3']);
   // Word: the inner table's top border comes back below the outer one.
   checkThat('garis atas tabel di dalam sel mendapat tempat di halaman berikutnya', near(lowerInner, [46.3, 70.3, 82.3]), lowerInner.join(' '));
+
+  console.log('\nWord -> PDF — tabel berjarak antarsel yang melewati kaki halaman');
+  /** The rows of `body` 3 pt apart, the table's own borders red and those between cells blue, in eighths of a point. */
+  const setApart = (body, outerSize = 4, innerSize = 4, kind = 'single') => {
+    const sides = { top: ['FF0000', outerSize, kind], left: ['FF0000', outerSize, kind], bottom: ['FF0000', outerSize, kind], right: ['FF0000', outerSize, kind], insideH: ['0000FF', innerSize, kind], insideV: ['0000FF', innerSize, kind] };
+    return body.replace(black, `<w:tblCellSpacing w:w="60" w:type="dxa"/>${borders('tblBorders', sides)}`);
+  };
+  /** The lines of one colour across a page, with `room` points left on the first: where they are, from the body's end on that one. */
+  const levels = async (room, body, color, number, mode) => {
+    const filler = `<w:p><w:pPr><w:spacing w:line="${Math.round((769.9 - room) * 20)}" w:lineRule="exact"/></w:pPr><w:r><w:t>i</w:t></w:r></w:p>`;
+    const { lines } = await read('', filler + body + say('z'), number, mode);
+    return lines.filter((line) => line.color === color && line.x2 - line.x1 > 20).sort((a, b) => a.y1 - b.y1 || a.x1 - b.x1).map((line) => ({ ...line, y: (line.y1 + line.y2) / 2 - (number === 1 ? 805.9 : 0) }));
+  };
+  const checkLevels = async (label, tests) => {
+    const wrong = [];
+    for (const [room, body, color, number, expected, mode] of tests) {
+      const found = (await levels(room, body, color, number, mode)).map((line) => line.y);
+      if (found.length !== expected.length || !near(found, expected)) wrong.push(`${found.map((y) => y.toFixed(1)).join(' ')} (Word ${expected.join(' ')})`);
+    }
+    checkThat(label, wrong.length === 0, wrong.join(' // '));
+  };
+  const tallRow = (row) => ({ [`a${row}`]: several('c', 8), [`b${row}`]: several('d', 5) });
+  const [RED, BLUE] = ['FF0000', '0000FF'];
+  await checkLevels('ditutup garis luarnya di kaki halaman, sejauh satu jarak dari selnya', [
+    [60, setApart(rowsOf(4)), RED, 1, [-59.7, -0.6]],
+    [60, setApart(rowsOf(4)), RED, 2, [36.2, 58.2]],
+    [60, setApart(rowsOf(4), 24, 12), RED, 1, [-58.4, -10.0]],
+    [60, setApart(rowsOf(4)), RED, 1, [-59.7, -0.6], 14],
+    [90, rowsOf(3, { a2: setApart(innerTable(6), 24, 12) + say('a2') }), RED, 1, [-76, -7]],
+  ]);
+  await checkLevels('begitu pula di bawah baris yang terbelah', [
+    [70, setApart(rowsOf(3, tallRow(1)), 24, 12), RED, 1, [-68.4, -5.9]],
+    [70, setApart(rowsOf(1, tallRow(1)), 24, 12), RED, 1, [-68.4, -1.4]],
+    [90, setApart(rowsOf(3, tallRow(3)), 24, 12), RED, 1, [-88.5, -3.4]],
+  ]);
+  await checkKept('garis penutup itu meminta tempat', [
+    [70, setApart(rowsOf(4), 24, 12), 'i a1 b1 a2 b2 | a3 b3 a4 b4 z'],
+    [50, setApart(rowsOf(4), 24, 12), 'i a1 b1 | a2 b2 a3 b3 a4 b4 z'],
+    [70, setApart(rowsOf(4), 12, 6, 'double'), 'i a1 b1 a2 b2 | a3 b3 a4 b4 z'],
+  ]);
+  await checkLevels('semua sel memakai garis dalam tabelnya, juga yang terluar', [
+    [70, setApart(rowsOf(1), 24, 12), RED, 1, [-68.4, -36.3]],
+    [70, setApart(rowsOf(1), 24, 12), BLUE, 1, [-58.6, -58.6, -45.8, -45.8]],
+  ]);
+  await checkLevels('garis ganda digambar dua', [[70, setApart(rowsOf(4), 12, 6, 'double'), RED, 1, [-69.2, -66.3, -15.3, -12.4]]]);
+  const joinedCell = setApart(mergedRows(5, 2, 4, several('c', 6)), 24, 12);
+  const reopened = (await levels(75, joinedCell, BLUE, 2)).filter((line) => line.y < 45);
+  checkThat('sisa sel gabungan terbuka di atas', reopened.length === 1 && near([reopened[0].y], [42.9]) && reopened[0].x1 < 60, JSON.stringify(reopened));
+  const unsided = setApart(rowsOf(4)).replace('<w:insideV w:val="single"', '<w:insideV w:val="nil"');
+  const run = (await levels(64, unsided, BLUE, 2)).map((line) => [line.x1, line.x2]);
+  checkThat('tanpa garis tegak, garis datarnya menerus antarsel', run.length === 4 && near(run.flat(), [36.2, 236.2, 236.2, 436.3, 36.2, 236.2, 236.2, 436.3]), JSON.stringify(run));
+  const exactly = Object.fromEntries([1, 2, 3, 4].map((row) => [row, '<w:trHeight w:val="400" w:hRule="exact"/>']));
+  await checkKept('tinggi "Exactly" mencakup jarak di atas teksnya', [[90, setApart(rowsOf(4, {}, { rows: exactly }), 24, 12), 'i a1 b1 a2 b2 a3 b3 | a4 b4 z']]);
+  const resumed = async (mode) => (await beyondIn(mode)).toFixed(1);
+  const beyondIn = async (mode) => {
+    const filler = `<w:p><w:pPr><w:spacing w:line="${Math.round((769.9 - 75) * 20)}" w:lineRule="exact"/></w:pPr><w:r><w:t>i</w:t></w:r></w:p>`;
+    const [, next] = await pagesOf(filler + setApart(rowsOf(3, tallRow(2), HEAD), 24, 12) + say('z'), mode);
+    return next.find((item) => /^c\d/.test(item.text)).y;
+  };
+  const [resumedNew, resumedOld] = [await resumed(15), await resumed(14)];
+  checkThat('di bawah judul yang diulang, sisa baris turun selebar garis atas, kecuali di Word 2010', near([Number(resumedNew), Number(resumedOld)], [80.9, 77.9]), `${resumedNew} ${resumedOld}`);
 }
 
 /* ================================================== Word -> PDF: equations */

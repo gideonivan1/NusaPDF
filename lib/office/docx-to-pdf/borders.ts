@@ -120,12 +120,38 @@ export function drawBorder(border: BorderLine, across: boolean, from: number, st
  * stands apart: light and dark sides. Cells are shaded the other way round
  * from the table around them.
  */
-export function raised(border: BorderLine, side: 'top' | 'bottom' | 'left' | 'right', ofCell: boolean): BorderLine {
+function raised(border: BorderLine, side: 'top' | 'bottom' | 'left' | 'right', ofCell: boolean): BorderLine {
   if (border.style !== 'outset' && border.style !== 'inset') return border;
   const light = (border.style === 'outset') === (side === 'top' || side === 'left') !== ofCell;
   if (border.auto) return { ...border, color: light ? '#F0F0F0' : '#A0A0A0' };
   const half = (at: number) => (parseInt(border.color.slice(at, at + 2), 16) >> 1).toString(16).padStart(2, '0');
   return light ? border : { ...border, color: `#${half(1)}${half(3)}${half(5)}`.toUpperCase() };
+}
+
+/**
+ * Draws one side of a box standing apart: a cell of a table with cell
+ * spacing, or that table itself. Its lines come in the same order on every
+ * side. At a corner with another side, the inner ones stop short of it.
+ */
+export function drawSide(
+  border: BorderLine | null | undefined,
+  side: 'top' | 'bottom' | 'left' | 'right',
+  ofCell: boolean,
+  from: number,
+  [start, end]: [number, number],
+  corners: [boolean, boolean],
+  ops: Layered[],
+) {
+  if (!border) return;
+  const upright = side === 'left' || side === 'right';
+  const { color } = raised(border, side, ofCell);
+  for (const { at, width } of strands(border, true)) {
+    const depth = side === 'top' || side === 'left' ? at : thickness(border) - at - width;
+    const middle = from + at + width / 2;
+    const [first, last] = [start + (corners[0] ? depth : 0), end - (corners[1] ? depth : 0)];
+    const [x1, y1, x2, y2] = upright ? [middle, first, middle, last] : [first, middle, last, middle];
+    ops.push({ layer: 1, order: 1, op: { kind: 'line', x1, y1, x2, y2, color, width, dash: DASHES[border.style]?.map((part) => part * width) } });
+  }
 }
 
 /** The paragraph's own edges: a first line hanging out to the left belongs in the box. */
