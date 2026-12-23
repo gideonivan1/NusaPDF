@@ -1710,6 +1710,81 @@ console.log('\nWord dan PowerPoint -> PDF — huruf Cambria dan kerning');
   checkThat('PowerPoint: Cambria dengan kerning, baris berakhir di tempat yang sama', ends.length === 3 && [632.6, 628, 667.7].every((end, index) => Math.abs(end - ends[index]) <= 0.6), show([ends]));
 }
 
+/* ====================================== Word and PowerPoint -> PDF: Aptos kerning */
+console.log('\nWord dan PowerPoint -> PDF — kerning Aptos');
+{
+  const { zipSync, strToU8 } = await import('fflate');
+  const pdfjs = await import('pdfjs-dist/legacy/build/pdf.mjs');
+  const PptxGenJS = (await import('pptxgenjs')).default;
+  const { convertDocxToPdf } = await import('../lib/office/docx-to-pdf/index.ts');
+  const { convertPptxToPdf } = await import('../lib/office/pptx-to-pdf/index.ts');
+
+  const W = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"';
+  const REL = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
+  const MIME = 'application/vnd.openxmlformats-officedocument.wordprocessingml';
+  const PACK = 'http://schemas.openxmlformats.org/package/2006';
+  const LONG = 'Kenaikan itu tidak merata: Kecamatan Kertek, Watumalang, dan Kejajar tumbuh lebih cepat. Yang terjadi di Tieng, Tambi, dan Parikesit perlu ditinjau ulang oleh Tim Verifikasi.';
+  const p = (text, run = '') => `<w:p><w:r><w:rPr>${run}</w:rPr><w:t>${text}</w:t></w:r></w:p>`;
+  const font = (name) => `<w:rFonts w:ascii="${name}" w:hAnsi="${name}"/>`;
+  const body = [
+    p('Laporan Tahunan: Tata Kelola Wilayah Wonosobo', `${font('Aptos Display')}<w:spacing w:val="-10"/><w:kern w:val="28"/><w:sz w:val="56"/>`),
+    ...['', '<w:b/>', '<w:i/>', '<w:b/><w:i/>'].map((style) => p(LONG, style)),
+    p(LONG, font('Aptos Narrow')),
+    p('Tanpa kerning: AVATAR To. Ya, VAKSIN', '<w:kern w:val="0"/>'),
+  ].join('');
+  // What a new document in today's Word starts from.
+  const docx = zipSync({
+    '[Content_Types].xml': strToU8(`<Types xmlns="${PACK}/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="${MIME}.document.main+xml"/><Override PartName="/word/styles.xml" ContentType="${MIME}.styles+xml"/><Override PartName="/word/settings.xml" ContentType="${MIME}.settings+xml"/></Types>`),
+    '_rels/.rels': strToU8(`<Relationships xmlns="${PACK}/relationships"><Relationship Id="doc" Type="${REL}/officeDocument" Target="word/document.xml"/></Relationships>`),
+    'word/_rels/document.xml.rels': strToU8(`<Relationships xmlns="${PACK}/relationships"><Relationship Id="s" Type="${REL}/styles" Target="styles.xml"/><Relationship Id="t" Type="${REL}/settings" Target="settings.xml"/></Relationships>`),
+    'word/styles.xml': strToU8(`<w:styles ${W}><w:docDefaults><w:rPrDefault><w:rPr>${font('Aptos')}<w:kern w:val="2"/><w:sz w:val="24"/></w:rPr></w:rPrDefault><w:pPrDefault><w:pPr><w:spacing w:after="160" w:line="278" w:lineRule="auto"/></w:pPr></w:pPrDefault></w:docDefaults><w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/></w:style></w:styles>`),
+    'word/settings.xml': strToU8(`<w:settings ${W}><w:compat><w:compatSetting w:name="compatibilityMode" w:uri="http://schemas.microsoft.com/office/word" w:val="15"/></w:compat></w:settings>`),
+    'word/document.xml': strToU8(`<w:document ${W}><w:body>${body}<w:sectPr><w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440" w:header="708" w:footer="708" w:gutter="0"/></w:sectPr></w:body></w:document>`),
+  });
+
+  const loadFont = async (file) => new Uint8Array(readFileSync(new URL(`../public/fonts/${file}`, import.meta.url)));
+  /** Each page's lines, top to bottom: [baseline from the top, where the text ends]. */
+  const linesOf = async (bytes) => {
+    const pdf = await pdfjs.getDocument({ data: new Uint8Array(bytes), verbosity: 0 }).promise;
+    const pages = [];
+    for (let number = 1; number <= pdf.numPages; number++) {
+      const page = await pdf.getPage(number);
+      const lines = [];
+      for (const { str, transform, width } of (await page.getTextContent()).items) {
+        if (!str.trim()) continue;
+        const y = page.view[3] - transform[5];
+        const line = lines.find((other) => Math.abs(other[0] - y) < 0.6);
+        if (line) line[1] = Math.max(line[1], transform[4] + width);
+        else lines.push([y, transform[4] + width]);
+      }
+      pages.push(lines.sort((a, b) => a[0] - b[0]));
+    }
+    return pages;
+  };
+  const show = (lines) => lines.map((line) => line.map((value) => value.toFixed(1)).join(' ')).join(' | ');
+  const same = (lines, expected, slack) => lines.length === expected.length && lines.every((line, at) => line.every((value, index) => Math.abs(value - expected[at][index]) <= slack));
+
+  // The numbers are Office's own, from its PDF of the same files.
+  const [lines] = await linesOf(await convertDocxToPdf(docx.buffer.slice(docx.byteOffset, docx.byteOffset + docx.byteLength), { loadFont }));
+  const word = (label, from, expected) => checkThat(label, same(lines.slice(from, from + expected.length), expected, 0.5), show(lines.slice(from, from + expected.length)));
+  checkThat('dokumen Word baru: jumlah barisnya', lines.length === 15, String(lines.length));
+  word('Aptos Display: judul dengan kerning dan jarak huruf', 0, [[98.3, 479.3], [137.9, 191.2]]);
+  word('Aptos biasa, tebal, miring, tebal miring', 2, [[170.5, 508.8], [187.5, 519], [212.4, 504.1], [229.3, 518.7], [246.4, 126.3], [271.4, 507], [288.3, 517.1], [313.3, 503.8], [330.3, 518.8], [347.2, 126.2]]);
+  word('Aptos Narrow', 12, [[372.2, 506.3], [389.2, 450.9]]);
+  word('kerning yang dimatikan tetap mati', 14, [[414.2, 270.1]]);
+
+  const deck = new PptxGenJS();
+  deck.defineLayout({ name: 'uji', width: 10, height: 7.5 });
+  deck.layout = 'uji';
+  const FACES = { Aptos: [640.5, 626.3, 663.6], 'Aptos Display': [655.7, 629, 532.3], 'Aptos Narrow': [648.7, 620.1, 517.7] };
+  for (const fontFace of Object.keys(FACES)) {
+    deck.addSlide().addText('Jumlah penduduk Kabupaten Wonosobo, menurut hasil registrasi tahun 2025, bertambah 1.234 jiwa (0,8%) – AVATAR To. Ya, VAKSIN di setiap kecamatan.', { x: 0.5, y: 0.5, w: 9, h: 3, fontFace, fontSize: 28, valign: 'top', margin: 0 });
+  }
+  const pptx = await deck.write({ outputType: 'nodebuffer' });
+  const ends = (await linesOf(await convertPptxToPdf(pptx.buffer.slice(pptx.byteOffset, pptx.byteOffset + pptx.byteLength), { loadFont }))).map((page) => page.map(([, end]) => [end]));
+  checkThat('PowerPoint: ketiga huruf Aptos berakhir di tempat yang sama', Object.values(FACES).every((expected, index) => same(ends[index], expected.map((end) => [end]), 0.8)), ends.map(show).join(' / '));
+}
+
 /* ================================================== Word -> PDF: equations */
 console.log('\nWord -> PDF — persamaan');
 {

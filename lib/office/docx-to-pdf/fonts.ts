@@ -219,8 +219,9 @@ export class Face {
         this.table.set(parseInt(code, 36), parseInt(width, 36) / table.unitsPerEm);
       }
       for (const entry of table.kerning ? table.kerning.split(' ') : []) {
-        const [left, right, value] = entry.split(':');
-        this.kerns.set(String.fromCodePoint(parseInt(left, 36)) + String.fromCodePoint(parseInt(right, 36)), parseInt(value, 36) / table.unitsPerEm);
+        const [lefts, rights, value] = entry.split(':');
+        const characters = (codes: string) => codes.split(',').map((code) => String.fromCodePoint(parseInt(code, 36)));
+        for (const left of characters(lefts)) for (const right of characters(rights)) this.kerns.set(left + right, parseInt(value, 36) / table.unitsPerEm);
       }
       metrics = { ascent: table.ascent, descent: table.descent };
     }
