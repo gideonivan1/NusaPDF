@@ -21,10 +21,11 @@
  *
  *   Gill Sans MT     → Carlito, at Gill Sans widths
  *   Aptos            → Carlito, at Aptos widths (its small letters are as tall)
+ *   Cambria          → Liberation Serif, at Cambria widths
  */
 
 import { StandardFonts, type PDFDocument, type PDFFont } from 'pdf-lib';
-import { APTOS, APTOS_DISPLAY, APTOS_NARROW, GILL_SANS, type WidthTable } from './metrics';
+import { APTOS, APTOS_DISPLAY, APTOS_NARROW, CAMBRIA, GILL_SANS, type WidthTable } from './metrics';
 
 export type FontLoader = (file: string) => Promise<Uint8Array>;
 
@@ -58,6 +59,8 @@ const FAMILIES: Record<string, Family> = {
   'times new roman': SERIF,
   times: SERIF,
   'liberation serif': SERIF,
+  cambria: SERIF,
+  'cambria math': SERIF,
   'courier new': MONO,
   courier: MONO,
   consolas: MONO,
@@ -79,6 +82,10 @@ const PROXIED: Record<string, Record<'regular' | 'bold' | 'italic' | 'boldItalic
   aptos: APTOS,
   'aptos display': APTOS_DISPLAY,
   'aptos narrow': APTOS_NARROW,
+  cambria: CAMBRIA,
+  // Ordinary text; equations measure their own characters. It comes in one
+  // style only, so bold and italic are as wide.
+  'cambria math': { regular: CAMBRIA.regular, bold: CAMBRIA.regular, italic: CAMBRIA.regular, boldItalic: CAMBRIA.regular },
 };
 
 export function widthTable(name: string | undefined, bold: boolean, italic: boolean): WidthTable | undefined {

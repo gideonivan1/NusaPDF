@@ -15,6 +15,7 @@ import {
   pushGraphicsState,
   rectangle,
   rgb,
+  setCharacterSpacing,
   setCharacterSqueeze,
   type PDFDocument,
   type PDFImage,
@@ -148,12 +149,15 @@ async function draw(
       if (!op.text) return;
       // A look-alike font is stretched to the widths the text was set with.
       // So is kerned text, to the width it was set at.
-      const target = op.width ?? (op.face.proxied ? op.face.width(op.text, op.size) : undefined);
+      const spacing = op.spacing ?? 0;
+      const target = op.width !== undefined ? op.width - spacing * [...op.text].length : op.face.proxied ? op.face.width(op.text, op.size) : undefined;
       const drawn = target !== undefined ? op.face.drawnWidth(op.text, op.size) : 0;
       const squeeze = drawn > 0 && target !== undefined ? (target / drawn) * 100 : 100;
-      if (Math.abs(squeeze - 100) > 0.01) page.pushOperators(pushGraphicsState(), setCharacterSqueeze(squeeze));
+      const adjusted = Math.abs(squeeze - 100) > 0.01 || spacing !== 0;
+      // The squeeze also takes in the spacing, which was measured without it.
+      if (adjusted) page.pushOperators(pushGraphicsState(), setCharacterSqueeze(squeeze), setCharacterSpacing((spacing * 100) / squeeze));
       page.drawText(op.text, { x: op.x, y: height - op.y, size: op.size, font: op.face.pdf, color: colour(op.color), opacity: op.opacity });
-      if (Math.abs(squeeze - 100) > 0.01) page.pushOperators(popGraphicsState());
+      if (adjusted) page.pushOperators(popGraphicsState());
       return;
     }
 

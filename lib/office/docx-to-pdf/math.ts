@@ -229,8 +229,9 @@ export function mathFonts(nodes: MathNode[]): RunProps[] {
   return out;
 }
 
+/** What an equation's characters are drawn with; their widths are in math-metrics.ts. */
 const faceProps = (letters: Letters): RunProps => ({
-  font: 'Cambria Math',
+  font: 'Liberation Serif',
   bold: letters === 'bold' || letters === 'boldItalic',
   italic: letters === 'italic' || letters === 'boldItalic',
 });

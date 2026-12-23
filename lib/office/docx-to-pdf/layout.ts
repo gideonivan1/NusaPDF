@@ -32,6 +32,8 @@ export type DrawOp =
       opacity?: number;
       /** Width the text must span (kerned text); the glyphs are stretched to it. */
       width?: number;
+      /** Extra space after each character, part of the width. */
+      spacing?: number;
     }
   | {
       kind: 'rect';
@@ -123,6 +125,8 @@ interface TextItem {
   color: string;
   props: RunProps;
   width: number;
+  /** Kerning against the text before it on the line, points (negative: closer). */
+  closer: number;
   space: boolean;
   /** No break opportunity before this item (it continues a word). */
   glue: boolean;
@@ -250,6 +254,12 @@ function sizeOf(props: RunProps): number {
   return props.size ?? SIZE_DEFAULT;
 }
 
+/** Whether a run is set with its font's kerning: `w:kern` names the size it starts at. */
+const kerned = (props: RunProps) => Boolean(props.kern) && sizeOf(props) >= props.kern!;
+
+/** Width of a run's text, with the spacing and kerning the run asks for. */
+const runWidth = (text: string, face: Face, size: number, props: RunProps) => face.width(text, size, kerned(props)) + (props.spacing ?? 0) * [...text].length;
+
 function itemsOf(paragraph: Paragraph, context: LayoutContext): Item[] {
   const items: Item[] = [];
   const doc = context.doc;
@@ -263,11 +273,10 @@ function itemsOf(paragraph: Paragraph, context: LayoutContext): Item[] {
     const size = scripted ? baseSize * 0.65 : props.smallCaps ? baseSize * 0.8 : baseSize;
     const rise = props.vertAlign === 'superscript' ? baseSize * 0.33 : props.vertAlign === 'subscript' ? -baseSize * 0.14 : 0;
     const color = props.color ?? '#000000';
-    const spacing = props.spacing ?? 0;
-
     // Words and spaces become separate items; a word may also break after a
     // hyphen or dash, as Word allows.
     const parts = text.match(/[  　]+|[^  　]+/g) ?? [];
+    const kerning = kerned(props);
     for (const part of parts) {
       const isSpace = /^[ 　]+$/.test(part);
       const pieces = isSpace ? [part] : part.split(/(?<=[-‐–—](?=\S))/);
@@ -278,6 +287,10 @@ function itemsOf(paragraph: Paragraph, context: LayoutContext): Item[] {
           index === 0 &&
           previous !== undefined &&
           ((previous.t === 'text' && !previous.space && !/[-‐–—]$/.test(previous.text)) || previous.t === 'drawing' || previous.t === 'math');
+        // Kerned against what stands before it, in another run too; a new font
+        // or size starts afresh.
+        const follows = kerning && previous?.t === 'text' && previous.face === face && previous.size === size && kerned(previous.props);
+        const closer = follows ? face.kern(previous.text[previous.text.length - 1], piece[0]) * size : 0;
         items.push({
           t: 'text',
           text: piece,
@@ -285,7 +298,8 @@ function itemsOf(paragraph: Paragraph, context: LayoutContext): Item[] {
           size,
           color,
           props,
-          width: face.width(piece, size) + spacing * [...piece].length,
+          width: runWidth(piece, face, size, props),
+          closer,
           space: isSpace,
           glue: glue || (!isSpace && index > 0 ? false : glue),
           rise,
@@ -512,6 +526,7 @@ class LineBreaker {
       const item = this.items[j];
       if (item.t === 'tab' || item.t === 'break') break;
       if (item.t === 'text' || item.t === 'drawing' || item.t === 'math') total += item.width;
+      if (item.t === 'text' && j > from) total += item.closer;
     }
     return total;
   }
@@ -611,6 +626,7 @@ class LineBreaker {
 
       const itemWidth = item.width;
       const typedSpace = item.t === 'text' && item.space;
+      if (item.t === 'text' && hasContent) x += item.closer;
 
       if (typedSpace) {
         placed.push({ item, x, width: itemWidth });
@@ -655,14 +671,14 @@ class LineBreaker {
           // A single word wider than the whole line is split by character.
           let piece = '';
           for (const character of item.text) {
-            if (x + item.face.width(piece + character, item.size) > limit && piece) break;
+            if (x + runWidth(piece + character, item.face, item.size, item.props) > limit && piece) break;
             piece += character;
           }
           const remainder = item.text.slice(piece.length);
-          const head: TextItem = { ...item, text: piece, width: item.face.width(piece, item.size) };
+          const head: TextItem = { ...item, text: piece, width: runWidth(piece, item.face, item.size, item.props) };
           placed.push({ item: head, x, width: head.width });
           x += head.width;
-          if (remainder) rest = { at: j + 1, item: { ...item, text: remainder, width: item.face.width(remainder, item.size), glue: false } };
+          if (remainder) rest = { at: j + 1, item: { ...item, text: remainder, width: runWidth(remainder, item.face, item.size, item.props), glue: false } };
           hasContent = true;
           j++;
           break;
@@ -1620,7 +1636,7 @@ export class Typesetter {
             },
           });
         }
-        ops.push({ layer: 1, order: 0, op: { kind: 'text', x, y: baseline - item.rise, text: item.text, face: item.face, size: item.size, color: item.color } });
+        ops.push({ layer: 1, order: 0, op: { kind: 'text', x, y: baseline - item.rise, text: item.text, face: item.face, size: item.size, color: item.color, width: kerned(item.props) ? item.width : undefined, spacing: item.props.spacing } });
         this.drawUnderline(item, x, entry.width, baseline, ops);
       } else if (item.t === 'tab') {
         if (entry.leader) {

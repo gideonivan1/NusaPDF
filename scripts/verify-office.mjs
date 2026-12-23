@@ -1631,6 +1631,85 @@ console.log('\nWord dan PowerPoint -> PDF — bentuk yang diputar');
   slide('PowerPoint: anggota grup ikut diputar dan diregang', { 'grup 90': { Satu: [323.4, 180.1, 90], Dua: [310, 303.4, 180] }, 'grup diregang': { Satu: [225, 226.7, 0], D: [423.4, 230.1, 90] } });
 }
 
+/* ====================================== Word and PowerPoint -> PDF: Cambria and kerning */
+console.log('\nWord dan PowerPoint -> PDF — huruf Cambria dan kerning');
+{
+  const { zipSync, strToU8 } = await import('fflate');
+  const pdfjs = await import('pdfjs-dist/legacy/build/pdf.mjs');
+  const PptxGenJS = (await import('pptxgenjs')).default;
+  const { convertDocxToPdf } = await import('../lib/office/docx-to-pdf/index.ts');
+  const { convertPptxToPdf } = await import('../lib/office/pptx-to-pdf/index.ts');
+
+  const W = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"';
+  const REL = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
+  const MIME = 'application/vnd.openxmlformats-officedocument.wordprocessingml';
+  const PACK = 'http://schemas.openxmlformats.org/package/2006';
+  const type = (font, size, more = '') => `<w:rPr><w:rFonts w:ascii="${font}" w:hAnsi="${font}" w:cs="${font}"/>${more}<w:sz w:val="${size * 2}"/></w:rPr>`;
+  /** A paragraph in one font; `runs` are its pieces of text, set alike. */
+  const p = (runs, font, size, more = '') =>
+    `<w:p><w:pPr>${type(font, size)}</w:pPr>${[runs].flat().map((text) => `<w:r>${type(font, size, more)}<w:t xml:space="preserve">${text}</w:t></w:r>`).join('')}</w:p>`;
+  const LONG = 'Jumlah penduduk Kabupaten Wonosobo menurut hasil registrasi tahun 2025 bertambah 1.234 jiwa (0,8%) dibandingkan tahun sebelumnya.';
+  const TIGHT = 'AVATAR To. Ya, VAKSIN Tabel-Ya';
+  const KERN = '<w:kern w:val="28"/>';
+  const body = [
+    ...['', '<w:b/>', '<w:i/>', '<w:b/><w:i/>'].map((style) => p(LONG, 'Cambria', 12, style)),
+    p(['Laporan Tahunan T', 'abel A', 'vatar'], 'Cambria', 26, `<w:spacing w:val="5"/>${KERN}`),
+    p(TIGHT, 'Cambria', 12, KERN),
+    p(TIGHT, 'Cambria', 12, '<w:kern w:val="2"/>'),
+    p(TIGHT, 'Times New Roman', 12, '<w:kern w:val="2"/>'),
+    p(TIGHT, 'Calibri', 12, '<w:kern w:val="2"/>'),
+    p('renggang', 'Cambria', 12, '<w:spacing w:val="60"/>'),
+    p('Teks Cambria Math tebal', 'Cambria Math', 12, '<w:b/>'),
+    p('αβγ ΣΩ Кириллица ₁₂', 'Cambria', 12),
+    p('akhir', 'Cambria', 12),
+  ].join('');
+  const docx = zipSync({
+    '[Content_Types].xml': strToU8(`<Types xmlns="${PACK}/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="${MIME}.document.main+xml"/><Override PartName="/word/styles.xml" ContentType="${MIME}.styles+xml"/><Override PartName="/word/settings.xml" ContentType="${MIME}.settings+xml"/></Types>`),
+    '_rels/.rels': strToU8(`<Relationships xmlns="${PACK}/relationships"><Relationship Id="doc" Type="${REL}/officeDocument" Target="word/document.xml"/></Relationships>`),
+    'word/_rels/document.xml.rels': strToU8(`<Relationships xmlns="${PACK}/relationships"><Relationship Id="s" Type="${REL}/styles" Target="styles.xml"/><Relationship Id="t" Type="${REL}/settings" Target="settings.xml"/></Relationships>`),
+    'word/styles.xml': strToU8(`<w:styles ${W}><w:docDefaults><w:rPrDefault><w:rPr><w:rFonts w:ascii="Times New Roman" w:hAnsi="Times New Roman"/><w:sz w:val="24"/></w:rPr></w:rPrDefault><w:pPrDefault/></w:docDefaults><w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/></w:style></w:styles>`),
+    'word/settings.xml': strToU8(`<w:settings ${W}><w:compat><w:compatSetting w:name="compatibilityMode" w:uri="http://schemas.microsoft.com/office/word" w:val="15"/></w:compat></w:settings>`),
+    'word/document.xml': strToU8(`<w:document ${W}><w:body>${body}<w:sectPr><w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440" w:header="708" w:footer="708" w:gutter="0"/></w:sectPr></w:body></w:document>`),
+  });
+
+  const loadFont = async (file) => new Uint8Array(readFileSync(new URL(`../public/fonts/${file}`, import.meta.url)));
+  /** The first page's lines: [baseline from the top, where the text ends]. */
+  const linesOf = async (bytes) => {
+    const page = await (await pdfjs.getDocument({ data: new Uint8Array(bytes), verbosity: 0 }).promise).getPage(1);
+    const lines = [];
+    for (const { str, transform, width } of (await page.getTextContent()).items) {
+      if (!str.trim()) continue;
+      const y = page.view[3] - transform[5];
+      const line = lines.find((other) => Math.abs(other[0] - y) < 0.6);
+      if (line) line[1] = Math.max(line[1], transform[4] + width);
+      else lines.push([y, transform[4] + width]);
+    }
+    return lines.sort((a, b) => a[0] - b[0]);
+  };
+  const show = (lines) => lines.map((line) => line.map((value) => value.toFixed(1)).join(' ')).join(' | ');
+  const same = (lines, expected, slack) => lines.length === expected.length && lines.every((line, at) => line.every((value, index) => Math.abs(value - expected[at][index]) <= slack));
+
+  // Baselines and line ends are Word's own, from its PDF of this very file.
+  const lines = await linesOf(await convertDocxToPdf(docx.buffer.slice(docx.byteOffset, docx.byteOffset + docx.byteLength), { loadFont }));
+  const word = (label, from, expected) => checkThat(label, same(lines.slice(from, from + expected.length), expected, 0.5), show(lines.slice(from, from + expected.length)));
+  word('Cambria biasa, tebal, miring: lebar huruf, pemenggalan, dan tinggi baris', 0, [[83.4, 465.9], [97.5, 395.1], [111.5, 496.8], [125.7, 421.1], [139.7, 513.4], [153.7, 329.5], [167.8, 487.5], [181.9, 415]]);
+  word('judul gaya Title: kerning, juga antarpotongan teks, dan jarak huruf', 8, [[209.3, 417.1]]);
+  word('kerning baru dipakai sejak ukuran yang diminta', 9, [[226.5, 243.6], [240.5, 234.3]]);
+  word('kerning Times New Roman dan Calibri', 11, [[254.3, 245.9], [268.4, 223.2]]);
+  word('jarak antarhuruf ikut digambar', 13, [[283, 140.7]]);
+  word('Cambria Math sebagai teks biasa: tebalnya selebar yang biasa', 14, [[297.2, 199.6]]);
+  word('Cambria: huruf Yunani, Kiril, dan indeks', 15, [[311.2, 185.9], [325.3, 99]]);
+
+  const deck = new PptxGenJS();
+  deck.defineLayout({ name: 'uji', width: 10, height: 7.5 });
+  deck.layout = 'uji';
+  deck.addSlide().addText('Jumlah penduduk Kabupaten Wonosobo, menurut hasil registrasi tahun 2025, bertambah 1.234 jiwa (0,8%) – AVATAR To. Ya, VAKSIN di setiap kecamatan.', { x: 0.5, y: 0.5, w: 9, h: 3, fontFace: 'Cambria', fontSize: 28, valign: 'top', margin: 0 });
+  const pptx = await deck.write({ outputType: 'nodebuffer' });
+  const ends = (await linesOf(await convertPptxToPdf(pptx.buffer.slice(pptx.byteOffset, pptx.byteOffset + pptx.byteLength), { loadFont }))).map(([, end]) => end);
+  // PowerPoint's own line ends.
+  checkThat('PowerPoint: Cambria dengan kerning, baris berakhir di tempat yang sama', ends.length === 3 && [632.6, 628, 667.7].every((end, index) => Math.abs(end - ends[index]) <= 0.6), show([ends]));
+}
+
 /* ================================================== Word -> PDF: equations */
 console.log('\nWord -> PDF — persamaan');
 {

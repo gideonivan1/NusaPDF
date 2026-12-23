@@ -35,6 +35,8 @@ export interface RunProps {
   shading?: string;
   /** Extra space after each character, points. */
   spacing?: number;
+  /** The size, in points, from which the font's kerning is used; 0 never. */
+  kern?: number;
   vanish?: boolean;
   styleId?: string;
 }
@@ -240,6 +242,9 @@ export function parseRunProps(rPr: Element | undefined): RunProps | undefined {
 
   const spacing = num(val(child(rPr, 'spacing')));
   if (spacing !== undefined) props.spacing = spacing / 20;
+
+  const kern = num(val(child(rPr, 'kern')));
+  if (kern !== undefined) props.kern = kern / 2;
 
   const style = val(child(rPr, 'rStyle'));
   if (style) props.styleId = style;
