@@ -28,6 +28,43 @@ export interface ScriptMetrics {
   down: number;
 }
 
+/** Where a font asks for its underline and strike, per em: how far their tops are from the baseline, and their thickness. */
+export interface RuleMetrics {
+  underline: number;
+  underlineWidth: number;
+  strike: number;
+  strikeWidth: number;
+}
+
+const rules = (underline: number, underlineWidth: number, strike = 530, strikeWidth = 102): RuleMetrics => ({
+  underline: underline / 2048,
+  underlineWidth: underlineWidth / 2048,
+  strike: strike / 2048,
+  strikeWidth: strikeWidth / 2048,
+});
+
+/**
+ * The Windows fonts' own values, in regular, bold, italic and bold italic, by
+ * the file drawn in their place or, where several share it, by their name.
+ * The open fonts agree on widths but not on these.
+ */
+const RULES: Record<string, RuleMetrics[]> = {
+  LiberationSerif: [rules(223, 100), rules(223, 195), rules(223, 100), rules(223, 195)],
+  LiberationSans: [rules(217, 150), rules(217, 215), rules(217, 150), rules(217, 215)],
+  LiberationSansNarrow: [rules(217, 150), rules(217, 150), rules(217, 150), rules(217, 215)],
+  LiberationMono: [rules(477, 84), rules(477, 205), rules(477, 84), rules(477, 205)],
+  Carlito: [rules(232, 134, 512, 134), rules(232, 134, 512, 186), rules(232, 134, 512, 134), rules(232, 134, 512, 186)],
+  cambria: [rules(125, 116, 510), rules(105, 156, 510), rules(125, 116, 510), rules(105, 156, 510)],
+  gill: [rules(154, 102)],
+  aptos: [rules(100, 50, 731)],
+};
+
+export function ruleMetrics(name: string | undefined, file: string, bold: boolean, italic: boolean): RuleMetrics | undefined {
+  const own = /^(cambria|gill|aptos)\b/i.exec((name ?? '').trim())?.[1].toLowerCase();
+  const styles = RULES[own ?? file.split('-')[0]];
+  return styles?.[(bold ? 1 : 0) + (italic ? 2 : 0)] ?? styles?.[0];
+}
+
 /** Gill Sans MT, as Word sets it: not what the font itself asks for. */
 const GILL_SCRIPTS: ScriptMetrics = { size: 0.6, up: 0.395, down: 0.14 };
 

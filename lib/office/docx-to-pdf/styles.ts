@@ -27,7 +27,10 @@ export interface RunProps {
   size?: number;
   color?: string;
   underline?: string;
+  /** Where it differs from the text's. */
+  underlineColor?: string;
   strike?: boolean;
+  doubleStrike?: boolean;
   caps?: boolean;
   smallCaps?: boolean;
   vertAlign?: 'superscript' | 'subscript' | 'baseline';
@@ -228,8 +231,12 @@ export function parseRunProps(rPr: Element | undefined): RunProps | undefined {
   if (colorElement) props.color = color(val(colorElement)) ?? (val(colorElement) === 'auto' ? '#000000' : undefined);
 
   const underline = child(rPr, 'u');
-  if (underline) props.underline = val(underline) ?? 'single';
-  props.strike = toggle(child(rPr, 'strike')) ?? toggle(child(rPr, 'dstrike'));
+  if (underline) {
+    props.underline = val(underline) ?? 'single';
+    props.underlineColor = color(attr(underline, 'color'));
+  }
+  props.strike = toggle(child(rPr, 'strike'));
+  props.doubleStrike = toggle(child(rPr, 'dstrike'));
   props.caps = toggle(child(rPr, 'caps'));
   props.smallCaps = toggle(child(rPr, 'smallCaps'));
   props.vanish = toggle(child(rPr, 'vanish'));
@@ -804,10 +811,12 @@ export interface Settings {
   evenAndOdd: boolean;
   /** The Word version whose layout the document keeps: 15 is Word 2013 and later. */
   compatibility: number;
+  /** Spaces at the end of a line are underlined too. */
+  underlineTrailing: boolean;
 }
 
 export function parseSettings(xml: string | null): Settings {
-  const settings: Settings = { defaultTabStop: 36, evenAndOdd: false, compatibility: 12 };
+  const settings: Settings = { defaultTabStop: 36, evenAndOdd: false, compatibility: 12, underlineTrailing: false };
   if (!xml) return settings;
   const root = parseXml(xml).documentElement;
   const tab = num(val(child(root, 'defaultTabStop')));
@@ -815,6 +824,7 @@ export function parseSettings(xml: string | null): Settings {
   for (const node of children(child(root, 'compat') ?? root, 'compatSetting')) {
     if (attr(node, 'name') === 'compatibilityMode') settings.compatibility = num(val(node)) ?? settings.compatibility;
   }
+  settings.underlineTrailing = toggle(child(child(root, 'compat'), 'ulTrailSpace')) ?? false;
   settings.evenAndOdd = toggle(child(root, 'evenAndOddHeaders')) ?? false;
   return settings;
 }

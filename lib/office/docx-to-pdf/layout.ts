@@ -15,6 +15,7 @@ import type { Anchor, Block, Cell, DocxDocument, Inline, Paragraph, Section, Sha
 import { ParagraphBox } from './borders';
 import { Face, fileFor, halfPoint, mapSymbols, symbolMetrics, widthTable } from './fonts';
 import { setMath, type MathAlign, type MathPiece } from './math';
+import { drawRules, type Span } from './underline';
 import { formatNumber, type BorderLine, type CellMargins, type ParaProps, type RunProps, type TabStop } from './styles';
 
 /* ==========================================================================
@@ -144,6 +145,8 @@ interface TabItem {
   size: number;
   props: RunProps;
   ptab?: { align: 'left' | 'center' | 'right'; relativeTo: 'margin' | 'indent' };
+  /** The tab after a list label. */
+  label?: boolean;
 }
 
 interface BreakItem {
@@ -332,7 +335,7 @@ function itemsOf(paragraph: Paragraph, context: LayoutContext): Item[] {
     pushText(paragraph.label.text, paragraph.label.props, true);
     const labelFace = context.face(paragraph.label.props);
     if (paragraph.label.suffix === 'tab') {
-      items.push({ t: 'tab', face: labelFace, size: sizeOf(paragraph.label.props), props: paragraph.label.props });
+      items.push({ t: 'tab', face: labelFace, size: sizeOf(paragraph.label.props), props: paragraph.label.props, label: true });
     } else if (paragraph.label.suffix === 'space') {
       pushText(' ', paragraph.label.props, true);
     }
@@ -1665,6 +1668,15 @@ export class Typesetter {
 
     const baseline = top + line.baseline;
     let offset = shift;
+    /** What underlines and strikes are drawn along, gathered as the line is set. */
+    const spans: (Span | null)[] = [];
+    const ruled = (item: TextItem | TabItem, x: number, w: number) => {
+      const { face, props: run } = item;
+      const scripted = run.vertAlign === 'superscript' || run.vertAlign === 'subscript';
+      const full = item.t === 'text' ? item.full : item.size;
+      const rise = item.t === 'text' ? item.rise : (run.position ?? 0);
+      spans.push({ props: run, face, size: scripted ? face.script(full, false).size : full, rise, x, w, blank: item.t === 'tab' || item.space });
+    };
 
     for (const [index, entry] of line.placed.entries()) {
       const item = entry.item;
@@ -1677,7 +1689,9 @@ export class Typesetter {
           const own = edge === undefined ? entry.width : entry.width - oneSpace(entry);
           const extra = (edge ?? 0) + (index > lastTab && index < trailing ? extraPerSpace * own : 0);
           offset += extra;
-          this.drawUnderline(item, x, entry.width + extra, baseline, ops);
+          // Not at the end of a line, nor between a list's number and its text.
+          if (item.label || (index > trailing && !this.doc.settings.underlineTrailing)) spans.push(null);
+          else ruled(item, x, entry.width + extra);
           continue;
         }
         if (item.props.highlight || item.props.shading) {
@@ -1695,8 +1709,10 @@ export class Typesetter {
           });
         }
         ops.push({ layer: 1, order: 0, op: { kind: 'text', x, y: baseline - item.rise, text: item.text, face: item.face, size: item.size, color: item.color, width: kerned(item.props) ? item.width : undefined, spacing: item.props.spacing } });
-        this.drawUnderline(item, x, entry.width, baseline, ops);
+        ruled(item, x, entry.width);
       } else if (item.t === 'tab') {
+        if (item.label) spans.push(null);
+        else ruled(item, x, entry.width);
         if (entry.leader) {
           const dot = item.face.width(entry.leader.char, item.size);
           const from = left + entry.leader.from + offset;
@@ -1714,9 +1730,11 @@ export class Typesetter {
           }
         }
       } else if (item.t === 'drawing') {
+        spans.push(null);
         const from = { x: x + item.around.left, y: baseline - item.height + item.around.top };
         for (const shape of item.shapes) this.drawShape(shape, from.x, from.y, 1, 0, ops, this.page?.number);
       } else if (item.t === 'math') {
+        spans.push(null);
         const drawn: DrawOp[] = [];
         item.draw(x, baseline, drawn);
         if (entry.tag !== undefined) item.display?.tag?.draw(x + entry.tag, baseline, drawn);
@@ -1725,27 +1743,8 @@ export class Typesetter {
         anchors.push({ anchor: item.anchor, paraTop, lineTop: first ? paraTop : top, columnLeft: left });
       }
     }
+    drawRules(spans, baseline, ops);
     void width;
-  }
-
-  private drawUnderline(item: TextItem, x: number, w: number, baseline: number, ops: Layered[]) {
-    if (!item.props.underline || item.props.underline === 'none') {
-      if (!item.props.strike) return;
-    }
-    // The lines rise with a superscript, and suit its size; under small
-    // capitals they are those of the full-sized text.
-    const scripted = item.props.vertAlign === 'superscript' || item.props.vertAlign === 'subscript';
-    const size = scripted ? item.face.script(item.full, false).size : item.full;
-    const foot = baseline - item.rise;
-    const thickness = Math.max(0.5, item.face.underlineThickness * size);
-    if (item.props.underline && item.props.underline !== 'none') {
-      const y = foot + item.face.underlinePosition * size;
-      ops.push({ layer: 1, order: 0, op: { kind: 'line', x1: x, y1: y, x2: x + w, y2: y, color: item.color, width: thickness } });
-    }
-    if (item.props.strike && !item.space) {
-      const y = foot - size * 0.28;
-      ops.push({ layer: 1, order: 0, op: { kind: 'line', x1: x, y1: y, x2: x + w, y2: y, color: item.color, width: thickness } });
-    }
   }
 
   /* ---------------------------------------------------------- frames */

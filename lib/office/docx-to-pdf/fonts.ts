@@ -25,7 +25,7 @@
  */
 
 import { StandardFonts, type PDFDocument, type PDFFont } from 'pdf-lib';
-import { APTOS, APTOS_DISPLAY, APTOS_NARROW, CAMBRIA, GILL_SANS, type ScriptMetrics, type WidthTable } from './metrics';
+import { APTOS, APTOS_DISPLAY, APTOS_NARROW, CAMBRIA, GILL_SANS, ruleMetrics, type RuleMetrics, type ScriptMetrics, type WidthTable } from './metrics';
 
 export type FontLoader = (file: string) => Promise<Uint8Array>;
 
@@ -198,6 +198,8 @@ export class Face {
   private readonly scripts: ScriptMetrics;
   readonly underlinePosition: number;
   readonly underlineThickness: number;
+  /** Where Word draws underlines and strikes: the original font's values. */
+  readonly rules: RuleMetrics;
   private readonly widths = new Map<number, number>();
   /** The original font's advance widths, per em, when a look-alike draws it. */
   private readonly table?: Map<number, number>;
@@ -211,7 +213,7 @@ export class Face {
   readonly pdf: PDFFont;
   private readonly font: FontkitFont;
 
-  constructor(file: string, pdf: PDFFont, font: FontkitFont, metrics?: { ascent: number; descent: number }, table?: WidthTable) {
+  constructor(file: string, pdf: PDFFont, font: FontkitFont, metrics?: { ascent: number; descent: number }, table?: WidthTable, rules?: RuleMetrics) {
     this.file = file;
     this.pdf = pdf;
     this.font = font;
@@ -250,6 +252,7 @@ export class Face {
     };
     this.underlinePosition = -font.underlinePosition / unit;
     this.underlineThickness = font.underlineThickness / unit;
+    this.rules = rules ?? { underline: this.underlinePosition, underlineWidth: this.underlineThickness, strike: 0.2588, strikeWidth: 0.0498 };
   }
 
   /** Single line height at a size: what Word calls one line. */
@@ -399,7 +402,7 @@ export class FontSet {
           this.files.set(file, loaded);
         }
         const { font, pdf } = await loaded;
-        return new Face(file, pdf, font, metrics, table);
+        return new Face(file, pdf, font, metrics, table, ruleMetrics(name, file, bold, italic));
       })();
       this.faces.set(key, face);
     }

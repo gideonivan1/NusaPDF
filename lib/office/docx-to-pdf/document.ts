@@ -524,8 +524,9 @@ class Parser {
       if (labelText !== undefined && (labelText !== '' || level.format === 'bullet')) {
         label = {
           text: labelText,
-          // The label takes the paragraph mark's formatting, then the level's own.
-          props: mergeRun(mark, level.run, { underline: undefined }),
+          // The label takes the paragraph mark's formatting, but not its
+          // underline, then the level's own.
+          props: mergeRun({ ...mark, underline: undefined }, level.run),
           suffix: level.suffix,
           align: level.align,
         };

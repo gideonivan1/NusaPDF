@@ -2020,8 +2020,137 @@ console.log('\nWord -> PDF — pangkat, indeks, dan kapital kecil');
   const foot = ruled.texts.find(({ text }) => text === 'Hx').y;
   const under = ruled.texts.find(({ text }) => text === 'K')?.y ?? NaN;
   const heights = ruled.strokes.map(({ y }, index) => (index < 2 ? foot - y : y - under));
-  // Word: the strike 6.4 above the baseline, the underline 3.6 above it; one line 1.6 under small capitals (ours, like every underline, sits up to 1 pt higher).
-  checkThat('garis bawah dan coretan ikut naik bersama pangkat, dan lurus di bawah kapital kecil', heights.length === 4 && near(heights[0], 6.4, 0.6) && near(heights[1], 3.6, 0.6) && near(heights[2], 1.6, 1) && heights[2] === heights[3], heights.map((y) => y.toFixed(2)).join(' '));
+  // Word: the underline 3.6 above the baseline, the strike 6.4 above it; one line 1.6 under small capitals.
+  checkThat('garis bawah dan coretan ikut naik bersama pangkat, dan lurus di bawah kapital kecil', heights.length === 3 && near(heights[0], 3.6, 0.6) && near(heights[1], 6.4, 0.6) && near(heights[2], 1.6, 0.2), heights.map((y) => y.toFixed(2)).join(' '));
+}
+
+/* ====================================== Word -> PDF: underlines and strikes */
+console.log('\nWord -> PDF — garis bawah dan coretan');
+{
+  const { zipSync, strToU8 } = await import('fflate');
+  const pdfjs = await import('pdfjs-dist/legacy/build/pdf.mjs');
+  const { convertDocxToPdf } = await import('../lib/office/docx-to-pdf/index.ts');
+
+  const W = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"';
+  const REL = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
+  const MIME = 'application/vnd.openxmlformats-officedocument.wordprocessingml';
+  const PACK = 'http://schemas.openxmlformats.org/package/2006';
+  const TIMES = 'Times New Roman';
+  const r = (text, size, extra = '', font = TIMES) =>
+    `<w:r><w:rPr><w:rFonts w:ascii="${font}" w:hAnsi="${font}"/>${extra}<w:sz w:val="${size * 2}"/></w:rPr>${text === '\t' ? '<w:tab/>' : `<w:t xml:space="preserve">${text}</w:t>`}</w:r>`;
+  const p = (runs, props = '') => `<w:p><w:pPr>${props}</w:pPr>${runs}</w:p>`;
+  const u = (kind = 'single', color = '') => `<w:u w:val="${kind}"${color && ` w:color="${color}"`}/>`;
+  const [STRIKE, DOUBLE, BOLD] = ['<w:strike/>', '<w:dstrike/>', '<w:b/>'];
+  const [UP, DOWN] = ['superscript', 'subscript'].map((value) => `<w:vertAlign w:val="${value}"/>`);
+  const build = (body, compat = '') =>
+    zipSync({
+      '[Content_Types].xml': strToU8(`<Types xmlns="${PACK}/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="${MIME}.document.main+xml"/><Override PartName="/word/styles.xml" ContentType="${MIME}.styles+xml"/><Override PartName="/word/settings.xml" ContentType="${MIME}.settings+xml"/><Override PartName="/word/numbering.xml" ContentType="${MIME}.numbering+xml"/></Types>`),
+      '_rels/.rels': strToU8(`<Relationships xmlns="${PACK}/relationships"><Relationship Id="doc" Type="${REL}/officeDocument" Target="word/document.xml"/></Relationships>`),
+      'word/_rels/document.xml.rels': strToU8(`<Relationships xmlns="${PACK}/relationships"><Relationship Id="s" Type="${REL}/styles" Target="styles.xml"/><Relationship Id="t" Type="${REL}/settings" Target="settings.xml"/><Relationship Id="n" Type="${REL}/numbering" Target="numbering.xml"/></Relationships>`),
+      'word/styles.xml': strToU8(`<w:styles ${W}><w:docDefaults><w:rPrDefault><w:rPr><w:rFonts w:ascii="${TIMES}" w:hAnsi="${TIMES}"/><w:sz w:val="24"/></w:rPr></w:rPrDefault><w:pPrDefault/></w:docDefaults><w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/></w:style></w:styles>`),
+      'word/settings.xml': strToU8(`<w:settings ${W}><w:compat>${compat}<w:compatSetting w:name="compatibilityMode" w:uri="http://schemas.microsoft.com/office/word" w:val="15"/></w:compat></w:settings>`),
+      'word/numbering.xml': strToU8(`<w:numbering ${W}>${[u(), ''].map((mark, id) => `<w:abstractNum w:abstractNumId="${id}"><w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="decimal"/><w:lvlText w:val="%1."/><w:lvlJc w:val="left"/><w:pPr><w:ind w:left="720" w:hanging="360"/></w:pPr><w:rPr>${mark}</w:rPr></w:lvl></w:abstractNum>`).join('')}<w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num><w:num w:numId="2"><w:abstractNumId w:val="1"/></w:num></w:numbering>`),
+      'word/document.xml': strToU8(`<w:document ${W}><w:body>${body}<w:sectPr><w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440" w:header="708" w:footer="708" w:gutter="0"/></w:sectPr></w:body></w:document>`),
+    });
+  const loadFont = async (file) => new Uint8Array(readFileSync(new URL(`../public/fonts/${file}`, import.meta.url)));
+
+  /** The strokes of each page: ends, middle below the baseline of the page's first text, thickness, dashes, colour, points. */
+  const strokes = async (pages, compat) => {
+    const bytes = await convertDocxToPdf(build(pages.map((page, index) => (index ? page.replace('<w:pPr>', '<w:pPr><w:pageBreakBefore/>') : page)).join(''), compat), { loadFont });
+    const pdf = await pdfjs.getDocument({ data: (bytes.bytes ?? bytes).slice(), verbosity: 0 }).promise;
+    const out = [];
+    for (let number = 1; number <= pdf.numPages; number++) {
+      const page = await pdf.getPage(number);
+      const base = (await page.getTextContent()).items.find((item) => item.str.trim())?.transform[5] ?? 0;
+      const { fnArray, argsArray } = await page.getOperatorList();
+      let state = { width: 1, dash: [], color: '#000000' };
+      const saved = [];
+      const found = [];
+      fnArray.forEach((fn, index) => {
+        const args = argsArray[index];
+        if (fn === pdfjs.OPS.save) saved.push({ ...state });
+        else if (fn === pdfjs.OPS.restore) state = saved.pop() ?? state;
+        else if (fn === pdfjs.OPS.setLineWidth) state.width = args[0];
+        else if (fn === pdfjs.OPS.setDash) state.dash = [...args[0]];
+        else if (fn === pdfjs.OPS.setStrokeRGBColor) state.color = args[0];
+        else if (fn === pdfjs.OPS.constructPath && args[2]) {
+          const [x1, y1, x2, y2] = args[2];
+          const wavy = Math.abs(y2 - y1) > 0.01;
+          // A wave is drawn from the top of the page: its place is told by its height alone.
+          found.push({ x1, x2, y: wavy ? NaN : base - (y1 + y2) / 2, h: state.width + Math.abs(y2 - y1), dash: state.dash, color: state.color, wavy });
+        }
+      });
+      out.push(found);
+    }
+    return out;
+  };
+  const show = (list) => list.map(({ x1, x2, y, h, color }) => `${x1.toFixed(1)}–${x2.toFixed(1)} y${y.toFixed(2)} t${h.toFixed(2)}${color === '#000000' ? '' : color}`).join(' | ');
+  /** Against [from, to, y, thickness, colour] read off Word's PDF. */
+  const matches = (got, word) =>
+    got.length === word.length &&
+    word.every(([x1, x2, y, h, color = '#000000'], index) => Math.abs(got[index].x1 - x1) < 0.4 && Math.abs(got[index].x2 - x2) < 0.4 && Math.abs(got[index].y - y) < 0.25 && Math.abs(got[index].h - h) < 0.2 && got[index].color === color);
+  const check = async (label, cases, compat) => {
+    const got = await strokes(cases.map(([page]) => page), compat);
+    const wrong = cases.flatMap(([, word], index) => (matches(got[index] ?? [], word) ? [] : [`${index + 1}: ${show(got[index] ?? [])}`]));
+    checkThat(label, got.length === cases.length && wrong.length === 0, wrong.join('; ') || `${got.length} halaman`);
+  };
+
+  // Font, size, style; then the underline's and the strike's middle and thickness.
+  const fonts = [
+    [TIMES, 12, '', 1.6, 0.6, -2.84, 0.6],
+    [TIMES, 36, '', 4.89, 1.8, -8.43, 1.8],
+    ['Arial', 12, '', 1.74, 0.84, -2.82, 0.6],
+    ['Calibri', 28, '', 4.07, 1.8, -6.01, 1.8],
+    ['Cambria', 36, '', 3.23, 2.04, -8.05, 1.8],
+    ['Aptos', 36, '', 2.27, 0.84, -11.89, 1.8],
+    ['Arial Narrow', 24, '', 3.44, 1.8, -5.62, 1.2],
+    ['Courier New', 24, '', 6.08, 0.96, -5.68, 1.2],
+    ['Gill Sans MT', 24, '', 2.38, 1.2, -5.66, 1.2],
+    ['Calibri', 24, BOLD, 3.54, 1.56, -4.92, 2.16],
+  ];
+  const drawn = await strokes(fonts.map(([font, size, style]) => p(r('Hxg abc', size, style + u() + STRIKE, font))));
+  const off = fonts.flatMap(([font, size, , y, h, strike, strikeH], index) => {
+    const [under, across] = drawn[index];
+    const good = drawn[index].length === 2 && Math.abs(under.y - y) < 0.2 && Math.abs(under.h - h) < 0.1 && Math.abs(across.y - strike) < 0.2 && Math.abs(across.h - strikeH) < 0.1;
+    return good ? [] : [`${font} ${size}: ${show(drawn[index])}`];
+  });
+  checkThat('garis bawah dan coretan setinggi dan setebal di Word, di delapan huruf', off.length === 0, off.join('; '));
+
+  await check('teks campuran digarisbawahi satu garis, rata-rata menurut lebarnya', [
+    [p(r('kecil ', 10, u()) + r('besar ', 20, u()) + r('kecil', 10, u()) + r(' Hx', 12)), [[72, 160.7, 2.04, 0.72]]],
+    [p(r('aaaa', 10, u() + '<w:color w:val="FF0000"/>') + r('bbbb', 36, u())), [[72, 89.8, 4.14, 1.56, '#ff0000'], [89.8, 161.8, 4.14, 1.56]]],
+    [p(r('satu ', 12, u()) + r('dua ', 12, u(), 'Arial') + r('tiga', 12, BOLD + u())), [[72, 137.2, 1.74, 0.84]]],
+    [p(r('hitam ', 12, u()) + r('garis biru', 12, u('single', '0000FF'))), [[72, 102.4, 1.62, 0.6], [102.4, 148, 1.62, 0.6, '#0000ff']]],
+  ]);
+  await check('coretan mengikuti ukuran tiap teks dan menyambung di spasi', [
+    [p(r('kecil ', 10, STRIKE) + r('besar ', 20, STRIKE) + r('kecil', 10, STRIKE)), [[72, 94, -2.28, 0.48], [94, 141.3, -4.68, 0.96], [141.3, 160.7, -2.28, 0.48]]],
+    [p(r('Coret dobel dua', 12, DOUBLE)), [[72, 148.6, -3.42, 0.6], [72, 148.6, -2.22, 0.6]]],
+  ]);
+  await check('pangkat menumpang di garis teksnya, indeks bergaris sendiri', [
+    [p(r('bbbb', 24, u()) + r('2828', 24, UP + u())), [[72, 151, 3.24, 1.2]]],
+    [p(r('Hx', 12, u()) + r('2', 12, UP + u()) + r('Hx', 12, u()) + r('2', 12, DOWN + u()) + r('Hx', 12, u())), [[72, 105.4, 1.66, 0.6], [105.4, 109.5, 2.02, 0.36], [109.5, 124, 1.66, 0.6]]],
+  ]);
+  const TABS = '<w:tabs><w:tab w:val="left" w:pos="5000"/></w:tabs>';
+  await check('tab bergaris bawah tergambar, spasi di ujung baris tidak', [
+    [p(r('Nama', 12) + r('\t', 12, u()), TABS), [[100.7, 322, 1.62, 0.6]]],
+    [p(r('Nama     ', 12, u())), [[72, 100.6, 1.62, 0.6]]],
+  ]);
+  await check('spasi di ujung baris ikut bila dokumennya meminta', [[p(r('Nama     ', 12, u())), [[72, 115.7, 1.62, 0.6]]]], '<w:ulTrailSpace/>');
+  const item = (id) => `<w:numPr><w:ilvl w:val="0"/><w:numId w:val="${id}"/></w:numPr>`;
+  await check('nomor daftar hanya bergaris bila tingkat daftarnya meminta', [
+    [p(r('Hx satu', 12, u()), item(1)), [[90, 99, 1.62, 0.6], [108, 145, 1.62, 0.6]]],
+    [p(r('Hx tiga', 12, u()), `${item(2)}<w:rPr>${u()}</w:rPr>`), [[108, 143.7, 1.62, 0.6]]],
+  ]);
+  await check('garis ganda, tebal, dan per kata', [
+    [p(r('Kata dua kata', 12, u('double'))), [[72, 137.9, 0.9, 0.36], [72, 137.9, 2.22, 0.36]]],
+    [p(r('Kata dua', 28, u('double'))), [[72, 172.2, 1.92, 0.72], [72, 172.2, 3.96, 0.72]]],
+    [p(r('Kata dua', 28, u('thick'))), [[72, 172.2, 2.58, 2.04]]],
+    [p(r('Kata dua kata', 12, u('words'))), [[72, 94.6, 1.62, 0.6], [97.6, 114.9, 1.62, 0.6], [117.9, 137.9, 1.62, 0.6]]],
+  ]);
+  const dashes = { dotted: [1.44, 1.44], dash: [3.96, 1.92], dashLongHeavy: [7.92, 3.96], dotDash: [3, 0.96, 0.96, 0.96], dotDotDash: [2.16, 0.72, 0.72, 0.72, 0.72, 0.72] };
+  const patterns = await strokes([...Object.keys(dashes), 'wave'].map((kind) => p(r('Kata dua kata', 12, u(kind)))));
+  const wave = patterns.pop()?.[0];
+  checkThat('garis putus-putus berpola sama, gelombang bergelombang', Object.values(dashes).every((dash, index) => String(patterns[index][0]?.dash) === String(dash)) && wave?.wavy && Math.abs(wave.h - 0.96) < 0.2, `${patterns.map(([line]) => line?.dash.join(' ')).join(' | ')} ; ${wave?.h}`);
 }
 
 /* ================================================== Word -> PDF: equations */
