@@ -116,8 +116,69 @@ export interface TableProps {
   shading?: string;
   /** Space around every cell (tblCellSpacing), points: each cell gets its own border box. */
   cellSpacing?: number;
+  /** Which of its style's parts (tblLook) the table shows. */
+  look?: TableLook;
   /** A floating table's offset from where it is anchored in the text, points. */
   float?: { x: number; y: number; xAlign?: string; horzAnchor: string; vertAnchor: string; distance: { top: number; right: number; bottom: number; left: number } };
+}
+
+export interface TableLook {
+  firstRow: boolean;
+  lastRow: boolean;
+  firstCol: boolean;
+  lastCol: boolean;
+  rowBands: boolean;
+  colBands: boolean;
+}
+
+/** What a table style says about cells: all of them, or those of one part of the table. */
+export interface CellFormat {
+  borders?: TableBorders;
+  /** Null where a weaker format's shading is taken away. */
+  shading?: string | null;
+  margins?: CellMargins;
+  vAlign?: 'top' | 'center' | 'bottom';
+}
+
+export interface TablePart {
+  para?: ParaProps;
+  run?: RunProps;
+  cell?: CellFormat;
+  /** Least height of its rows, points. */
+  height?: number;
+}
+
+/**
+ * The parts of a table a style can format apart, the weakest first. Measured
+ * in Word, which departs from the specification: banded columns win over
+ * banded rows, and rows over columns.
+ */
+export const TABLE_PARTS = [
+  'band2Horz',
+  'band1Horz',
+  'band2Vert',
+  'band1Vert',
+  'lastCol',
+  'firstCol',
+  'lastRow',
+  'firstRow',
+  'seCell',
+  'swCell',
+  'neCell',
+  'nwCell',
+] as const;
+
+export type TablePartName = (typeof TABLE_PARTS)[number];
+
+export interface TableStyle {
+  table: TableProps;
+  para: ParaProps;
+  run: RunProps;
+  cell: CellFormat;
+  parts: Partial<Record<TablePartName, TablePart>>;
+  /** Rows and columns in a band; none where the style does not say. */
+  rowBand: number;
+  colBand: number;
 }
 
 /* ==========================================================================
@@ -179,6 +240,19 @@ export function mergeTable(...layers: (TableProps | undefined)[]): TableProps {
     if (layer.shading !== undefined) out.shading = layer.shading;
     if (layer.float !== undefined) out.float = layer.float;
     if (layer.cellSpacing !== undefined) out.cellSpacing = layer.cellSpacing;
+    if (layer.look !== undefined) out.look = layer.look;
+  }
+  return out;
+}
+
+export function mergeCell(...layers: (CellFormat | undefined)[]): CellFormat {
+  const out: CellFormat = {};
+  for (const layer of layers) {
+    if (!layer) continue;
+    if (layer.borders) out.borders = { ...out.borders, ...layer.borders };
+    if (layer.margins) out.margins = { ...out.margins, ...layer.margins };
+    if (layer.shading !== undefined) out.shading = layer.shading;
+    if (layer.vAlign !== undefined) out.vAlign = layer.vAlign;
   }
   return out;
 }
@@ -411,6 +485,44 @@ export function parseCellMargins(element: Element | undefined): CellMargins | un
   return margins;
 }
 
+export function parseCellFormat(tcPr: Element | undefined): CellFormat | undefined {
+  if (!tcPr) return undefined;
+  const shd = child(tcPr, 'shd');
+  const vAlign = val(child(tcPr, 'vAlign'));
+  return {
+    borders: parseTableBorders(child(tcPr, 'tcBorders')),
+    // Without a fill it clears what the style gives; "nil" leaves that as it is.
+    shading: shd && val(shd) !== 'nil' ? shadingColor(shd) ?? null : undefined,
+    margins: parseCellMargins(child(tcPr, 'tcMar')),
+    vAlign: vAlign === null ? undefined : vAlign === 'center' || vAlign === 'bottom' ? vAlign : 'top',
+  };
+}
+
+function parseTablePart(node: Element): TablePart {
+  const height = num(val(path(node, 'trPr', 'trHeight')));
+  const cell = parseCellFormat(child(node, 'tcPr'));
+  const margins = parseCellMargins(path(node, 'tblPr', 'tblCellMar'));
+  return {
+    para: parseParaProps(child(node, 'pPr')),
+    run: parseRunProps(child(node, 'rPr')),
+    cell: margins ? mergeCell({ margins }, cell) : cell,
+    height: height === undefined ? undefined : height / 20,
+  };
+}
+
+/** Which parts of its style a table shows: flags by name, or the older bits. */
+export function parseLook(element: Element | undefined): TableLook {
+  const names = ['firstRow', 'lastRow', 'firstColumn', 'lastColumn', 'noHBand', 'noVBand'];
+  const named = names.map((name) => attr(element, name));
+  const bits = parseInt(val(element) ?? '04A0', 16) || 0;
+  const flags = named.some((flag) => flag !== null)
+    ? // Measured: a flag left out next to others counts as set.
+      named.map((flag) => flag === null || !['0', 'false', 'off'].includes(flag))
+    : [0x20, 0x40, 0x80, 0x100, 0x200, 0x400].map((bit) => (bits & bit) !== 0);
+  const [firstRow, lastRow, firstCol, lastCol, noRowBands, noColBands] = flags;
+  return { firstRow, lastRow, firstCol, lastCol, rowBands: !noRowBands, colBands: !noColBands };
+}
+
 export function parseTableProps(tblPr: Element | undefined): TableProps | undefined {
   if (!tblPr) return undefined;
   const props: TableProps = {};
@@ -424,6 +536,7 @@ export function parseTableProps(tblPr: Element | undefined): TableProps | undefi
   if (jc) props.align = jc === 'center' ? 'center' : jc === 'right' || jc === 'end' ? 'right' : 'left';
   const shd = child(tblPr, 'shd');
   if (shd) props.shading = shadingColor(shd);
+  props.look = parseLook(child(tblPr, 'tblLook'));
   const spacing = child(tblPr, 'tblCellSpacing');
   if (spacing && (attr(spacing, 'type') ?? 'dxa') === 'dxa') props.cellSpacing = twips(num(attr(spacing, 'w')));
   const floating = child(tblPr, 'tblpPr');
@@ -552,6 +665,10 @@ interface RawStyle {
   para?: ParaProps;
   run?: RunProps;
   table?: TableProps;
+  cell?: CellFormat;
+  parts?: TableStyle['parts'];
+  rowBand?: number;
+  colBand?: number;
 }
 
 /** Names of fonts for Chinese, Japanese, and Korean. */
@@ -591,8 +708,21 @@ export class StyleSheet {
         basedOn: val(child(node, 'basedOn')) ?? undefined,
         para: parseParaProps(child(node, 'pPr')),
         run: parseRunProps(child(node, 'rPr')),
-        table: parseTableProps(child(node, 'tblPr')),
       };
+      if (type === 'table') {
+        const tblPr = child(node, 'tblPr');
+        style.table = parseTableProps(tblPr);
+        style.cell = parseCellFormat(child(node, 'tcPr'));
+        // Word leaves borders out that a style gives all cells this way.
+        if (style.cell) style.cell.borders = undefined;
+        style.rowBand = num(val(child(tblPr, 'tblStyleRowBandSize')));
+        style.colBand = num(val(child(tblPr, 'tblStyleColBandSize')));
+        style.parts = {};
+        for (const part of children(node, 'tblStylePr')) {
+          const name = attr(part, 'type') as TablePartName;
+          if (TABLE_PARTS.includes(name)) style.parts[name] = parseTablePart(part);
+        }
+      }
       this.styles.set(id, style);
       if (attr(node, 'default') === '1' || attr(node, 'default') === 'true') {
         if (type === 'paragraph') this.defaultParagraphStyle = id;
@@ -632,9 +762,20 @@ export class StyleSheet {
     return mergeRun(...this.chain(id).map((style) => style.run));
   }
 
-  tableStyle(id: string | undefined): { table: TableProps; para: ParaProps; run: RunProps } {
+  tableStyle(id: string | undefined): TableStyle {
     const chain = this.chain(id ?? this.defaultTableStyle);
+    const parts: TableStyle['parts'] = {};
+    for (const style of chain) {
+      for (const [name, part] of Object.entries(style.parts ?? {}) as [TablePartName, TablePart][]) {
+        const base = parts[name];
+        parts[name] = { para: part.para ?? base?.para, run: part.run ?? base?.run, cell: part.cell ?? base?.cell, height: part.height ?? base?.height };
+      }
+    }
     return {
+      cell: mergeCell(...chain.map((style) => style.cell)),
+      parts,
+      rowBand: chain.reduce((size, style) => style.rowBand ?? size, 0),
+      colBand: chain.reduce((size, style) => style.colBand ?? size, 0),
       table: mergeTable(...chain.map((style) => style.table)),
       para: mergePara(...chain.map((style) => style.para)),
       run: mergeRun(...chain.map((style) => style.run)),

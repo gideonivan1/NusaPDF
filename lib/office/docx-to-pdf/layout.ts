@@ -12,7 +12,7 @@
 import type { LineCapStyle } from 'pdf-lib';
 import { lineEnds, outline, place, placeText, textRect, toSvg, type Turn, turnTo, uprightOnSide, withinTurn } from '../geometry';
 import type { Anchor, Block, Cell, DocxDocument, Inline, Paragraph, Section, Shape, Sides, Table } from './document';
-import { ParagraphBox } from './borders';
+import { drawBorder, ParagraphBox, stronger, thickness } from './borders';
 import { Face, fileFor, halfPoint, mapSymbols, symbolMetrics, widthTable } from './fonts';
 import { setMath, type MathAlign, type MathPiece } from './math';
 import { drawGrounds, drawRules, type Span } from './underline';
@@ -1104,6 +1104,17 @@ interface RowBox {
   /** Border widths the row makes room for above and below its content. */
   above: number;
   below: number;
+  /** Its borders from column to column, top ones as the first row on a page shows them. */
+  top: RowRule[];
+  bottom: RowRule[];
+  /** Its upright borders, by the column edge they stand on. */
+  upright: { at: number; border: BorderLine }[];
+}
+
+interface RowRule {
+  from: number;
+  to: number;
+  border: BorderLine;
 }
 
 interface RowLayout {
@@ -1963,6 +1974,64 @@ export class Typesetter {
     return fallback ?? null;
   }
 
+  /**
+   * The borders every row shows. Where two cells meet, the stronger of
+   * their borders does; inside a vertically merged cell there is none, and
+   * each row's part of it brings its own.
+   */
+  private tableRules(table: Table, columns: number): Pick<RowBox, 'top' | 'bottom' | 'upright'>[] {
+    type Place = { cell: Cell; from: number; to: number; merged: boolean };
+    const merges = new Set<number>();
+    const grid = table.rows.map((row) => {
+      const places: (Place | undefined)[] = [];
+      let column = row.gridBefore;
+      for (const cell of row.cells) {
+        const from = column;
+        column += Math.max(1, cell.span);
+        const merged = cell.vMerge === 'continue' && merges.has(from);
+        if (cell.vMerge === 'restart') merges.add(from);
+        else if (!merged) merges.delete(from);
+        const place = { cell, from, to: Math.min(column, columns), merged };
+        for (let at = from; at < place.to; at++) places[at] = place;
+      }
+      return places;
+    });
+    const across = (borderAt: (at: number) => BorderLine | null): RowRule[] => {
+      const out: RowRule[] = [];
+      for (let at = 0; at < columns; at++) {
+        const border = borderAt(at);
+        if (!border) continue;
+        const last = out[out.length - 1];
+        const same = last?.to === at && last.border.style === border.style && last.border.width === border.width && last.border.color === border.color;
+        if (same) last.to = at + 1;
+        else out.push({ from: at, to: at + 1, border });
+      }
+      return out;
+    };
+    return grid.map((places, index) => {
+      const next = grid[index + 1];
+      const upright: RowBox['upright'] = [];
+      for (let at = 0; at <= columns; at++) {
+        const [before, after] = [at > 0 ? places[at - 1] : undefined, places[at]];
+        if (before === after) continue;
+        const border = stronger(
+          before ? this.edge(table, before.cell, 'right', at >= columns) : null,
+          after ? this.edge(table, after.cell, 'left', at === 0) : null,
+        );
+        if (border) upright.push({ at, border });
+      }
+      return {
+        upright,
+        top: across((at) => (places[at] ? this.edge(table, places[at].cell, 'top', true) : null)),
+        bottom: across((at) => {
+          const [upper, lower] = [places[at], next?.[at]];
+          if (lower?.merged) return null;
+          return stronger(upper ? this.edge(table, upper.cell, 'bottom', !next) : null, lower ? this.edge(table, lower.cell, 'top', false) : null);
+        }),
+      };
+    });
+  }
+
   private layoutRows(table: Table, left: number, width: number, context: LayoutContext): RowLayout {
     const edges = this.tableGeometry(table, left, width);
     const margins = table.props.cellMargins ?? {};
@@ -1975,6 +2044,7 @@ export class Typesetter {
      */
     const rows: RowBox[] = [];
     const openMerges = new Map<number, CellBox>();
+    const rules = this.tableRules(table, edges.length - 1);
 
     table.rows.forEach((row, rowIndex) => {
       let column = row.gridBefore;
@@ -2024,8 +2094,9 @@ export class Typesetter {
         height = row.heightRule === 'exact' ? row.height : Math.max(height, row.height + pad);
       }
       const isLastRow = rowIndex === table.rows.length - 1;
-      let below = Math.max(0, ...boxes.map((box) => this.edge(table, box.cell, 'bottom', isLastRow)?.width ?? 0));
-      let above = rowIndex === 0 ? Math.max(0, ...boxes.map((box) => this.edge(table, box.cell, 'top', true)?.width ?? 0)) : 0;
+      const { top, bottom, upright } = rules[rowIndex];
+      let below = Math.max(0, ...bottom.map((rule) => thickness(rule.border)));
+      let above = rowIndex === 0 ? Math.max(0, ...top.map((rule) => thickness(rule.border))) : 0;
       if (spacing > 0) {
         // With cell spacing every cell is its own bordered box, set apart
         // from its neighbours. Measured: 0.75pt spacing and 0.25pt borders
@@ -2037,7 +2108,7 @@ export class Typesetter {
         if (rowIndex === 0) above += spacing + (outer.top?.width ?? 0);
         if (isLastRow) below += spacing + (outer.bottom?.width ?? 0);
       }
-      rows.push({ boxes, height: height + above + below, header: row.header, above, below });
+      rows.push({ boxes, height: height + above + below, header: row.header, above, below, top, bottom, upright });
     });
 
     // A vertically merged cell may need more room than the rows it spans.
@@ -2077,11 +2148,18 @@ export class Typesetter {
       this.drawSpacedRow(table, layout, rowIndex, top, ops, anchors, first || isFirstOnPage, isLast, source);
       return;
     }
+    let ground: Layered | undefined;
     for (const box of row.boxes) {
       const spannedHeight = rows.slice(rowIndex, rowIndex + box.rowSpan).reduce((sum, r) => sum + r.height, 0);
       const cellMargins = { ...margins, ...box.cell.margins };
       if (box.cell.shading) {
-        ops.push({ layer: 1, order: -2, op: { kind: 'rect', x: box.x0, y: top, w: box.x1 - box.x0, h: spannedHeight, fill: box.cell.shading } });
+        const { op } = ground ?? {};
+        // One rectangle for neighbours of one colour: side by side, a hairline would show between them.
+        if (op?.kind === 'rect' && op.fill === box.cell.shading && op.h === spannedHeight && Math.abs(op.x + op.w - box.x0) < 0.01) op.w = box.x1 - op.x;
+        else {
+          ground = { layer: 1, order: -2, op: { kind: 'rect', x: box.x0, y: top, w: box.x1 - box.x0, h: spannedHeight, fill: box.cell.shading } };
+          ops.push(ground);
+        }
       }
 
       const lastSpanned = rows[Math.min(rows.length - 1, rowIndex + box.rowSpan - 1)];
@@ -2091,28 +2169,15 @@ export class Typesetter {
       const dx = box.x0 + (cellMargins.left ?? 0);
       for (const layered of box.frame.ops) ops.push(moved(layered, dx, contentTop + dy));
       for (const request of box.frame.anchors) anchors.push(shiftRequest(request, dx, contentTop + dy));
-
-      const lastRowOfCell = source === undefined ? rowIndex + box.rowSpan - 1 >= rows.length - 1 || isLast : isLast;
-      const sides = {
-        top: this.edge(table, box.cell, 'top', first || isFirstOnPage),
-        bottom: this.edge(table, box.cell, 'bottom', lastRowOfCell),
-        left: this.edge(table, box.cell, 'left', box.column === 0),
-        right: this.edge(table, box.cell, 'right', box.column + box.span >= edges.length - 1),
-      };
-      const line = (border: BorderLine | null, x1: number, y1: number, x2: number, y2: number) => {
-        if (!border) return;
-        ops.push({ layer: 1, order: 1, op: { kind: 'line', x1, y1, x2, y2, color: border.color, width: border.width } });
-      };
-      // The row above already drew the shared edge, as its bottom border.
-      if (first || isFirstOnPage || box.cell.borders?.top !== undefined) {
-        const width = sides.top?.width ?? 0;
-        line(sides.top, box.x0, top + (row.above ? width / 2 : -width / 2), box.x1, top + (row.above ? width / 2 : -width / 2));
-      }
-      const bottomY = top + spannedHeight - (sides.bottom?.width ?? 0) / 2;
-      line(sides.bottom, box.x0, bottomY, box.x1, bottomY);
-      line(sides.left, box.x0, top, box.x0, top + spannedHeight);
-      line(sides.right, box.x1, top, box.x1, top + spannedHeight);
     }
+
+    const bottom = top + row.height;
+    // The row above already drew the shared edge, as its bottom border.
+    if (first || isFirstOnPage) {
+      for (const { from, to, border } of row.top) drawBorder(border, false, row.above ? top : top - thickness(border), edges[from], edges[to], true, ops);
+    }
+    for (const { from, to, border } of row.bottom) drawBorder(border, false, bottom - thickness(border), edges[from], edges[to], !isLast, ops);
+    for (const { at, border } of row.upright) drawBorder(border, true, edges[at] - thickness(border) / 2, top, bottom, at < edges.length - 1, ops);
   }
 
   /**

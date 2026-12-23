@@ -9,19 +9,19 @@
 
 import { strFromU8, unzipSync } from 'fflate';
 import {
+  mergeCell,
   mergePara,
   mergeRun,
   mergeTable,
   Numbering,
-  parseCellMargins,
+  parseCellFormat,
+  parseLook,
   parseParaProps,
   parseRunProps,
   parseSettings,
-  parseTableBorders,
   parseTableProps,
   parseTheme,
   parseWebBoxes,
-  shadingColor,
   StyleSheet,
   type CellMargins,
   type ParaProps,
@@ -34,6 +34,7 @@ import {
 } from './styles';
 import { DASHES, type Geometry, type LineEnd, onItsSide, readGeometry, readLineEnd, stretched, type TextTurn, textTurn, turnTo, withinGroup } from '../geometry';
 import { readMath, type MathAlign, type MathNode } from './math';
+import { styleCell } from './table-style';
 import { attr, child, children, descendants, emu, localName, num, parseXml, path, toggle, val } from './xml';
 
 /* ==========================================================================
@@ -730,12 +731,6 @@ class Parser {
     props.cellMargins = { left: side, right: side, top: 0, bottom: 0, ...props.cellMargins };
 
     const grid = children(child(node, 'tblGrid'), 'gridCol').map((col) => (num(attr(col, 'w')) ?? 0) / 20);
-    const cellContext: Context = {
-      rels: context.rels,
-      tablePara: mergePara(context.tablePara, style.para),
-      tableRun: mergeRun(context.tableRun, style.run),
-    };
-
     const rows: Row[] = [];
     const rowNodes: Element[] = [];
     const collectRows = (element: Element) => {
@@ -747,14 +742,17 @@ class Parser {
       }
     };
     collectRows(node);
+    const isHeader = (rowNode: Element | undefined) => toggle(path(rowNode, 'trPr', 'tblHeader')) ?? false;
+    const body = rowNodes.findIndex((rowNode) => !isHeader(rowNode));
+    const headers = body < 0 ? rowNodes.length : Math.max(1, body);
 
-    for (const rowNode of rowNodes) {
+    rowNodes.forEach((rowNode, rowIndex) => {
       const trPr = child(rowNode, 'trPr');
       const heightNode = child(trPr, 'trHeight');
       const row: Row = {
         height: heightNode ? (num(val(heightNode)) ?? 0) / 20 : undefined,
         heightRule: ((attr(heightNode, 'hRule') ?? 'atLeast') as Row['heightRule']),
-        header: toggle(child(trPr, 'tblHeader')) ?? false,
+        header: isHeader(rowNode),
         cantSplit: toggle(child(trPr, 'cantSplit')) ?? false,
         gridBefore: num(val(child(trPr, 'gridBefore'))) ?? 0,
         cells: [],
@@ -771,10 +769,17 @@ class Parser {
       };
       collectCells(rowNode);
 
-      for (const cellNode of cellNodes) {
+      cellNodes.forEach((cellNode, index) => {
+        const place = { row: rowIndex, rows: rowNodes.length, cell: index, cells: cellNodes.length, headers };
+        const styled = styleCell(style, props.look ?? parseLook(undefined), place);
+        const cellContext: Context = {
+          rels: context.rels,
+          tablePara: mergePara(context.tablePara, styled.para),
+          tableRun: mergeRun(context.tableRun, styled.run),
+        };
         const tcPr = child(cellNode, 'tcPr');
         const vMerge = child(tcPr, 'vMerge');
-        const vAlign = val(child(tcPr, 'vAlign'));
+        const format = mergeCell(styled.cell, parseCellFormat(tcPr));
         const blocks = this.blocks(cellNode, cellContext);
         // "Hide end of cell mark": an empty last paragraph, which is only
         // there because a cell ends in one, takes no room.
@@ -783,16 +788,17 @@ class Parser {
         row.cells.push({
           span: num(val(child(tcPr, 'gridSpan'))) ?? 1,
           vMerge: vMerge ? (val(vMerge) === 'restart' ? 'restart' : 'continue') : undefined,
-          borders: parseTableBorders(child(tcPr, 'tcBorders')),
-          shading: shadingColor(child(tcPr, 'shd')),
-          vAlign: vAlign === 'center' ? 'center' : vAlign === 'bottom' ? 'bottom' : 'top',
-          margins: parseCellMargins(child(tcPr, 'tcMar')),
+          borders: format.borders,
+          shading: format.shading ?? undefined,
+          vAlign: format.vAlign ?? 'top',
+          margins: format.margins,
           blocks,
         });
-      }
+        row.height ??= styled.height;
+      });
 
       rows.push(row);
-    }
+    });
 
     // A grid missing from the file is rebuilt from the first row's cell widths.
     if (grid.length === 0 && rowNodes[0]) {

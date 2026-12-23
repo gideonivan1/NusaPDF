@@ -2273,6 +2273,143 @@ console.log('\nWord -> PDF — sorotan dan arsiran teks');
   checkThat('jarak baris di bawah satu merapatkan bagian atas dan bawah teksnya', near(tight, [8.2, 9.2, 11.9, 13.5]), tight.map((value) => value.toFixed(1)).join(' '));
 }
 
+/* ========================================= Word -> PDF: table styles */
+console.log('\nWord -> PDF — gaya tabel');
+{
+  const { zipSync, strToU8 } = await import('fflate');
+  const pdfjs = await import('pdfjs-dist/legacy/build/pdf.mjs');
+  const { convertDocxToPdf } = await import('../lib/office/docx-to-pdf/index.ts');
+
+  const W = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"';
+  const REL = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
+  const TIMES = '<w:rFonts w:ascii="Times New Roman" w:hAnsi="Times New Roman"/>';
+  const loadFont = async (file) => new Uint8Array(readFileSync(new URL(`../public/fonts/${file}`, import.meta.url)));
+
+  const shade = (fill, pattern = 'clear') => `<w:shd w:val="${pattern}" w:color="auto" w:fill="${fill}"/>`;
+  const SIDES = ['top', 'left', 'bottom', 'right', 'insideH', 'insideV'];
+  /** Borders as { side: [colour, eighths of a point, style] }. */
+  const borders = (name, sides) =>
+    `<w:${name}>${SIDES.filter((side) => side in sides).map((side) => (([color, size = 8, style = 'single']) => `<w:${side} w:val="${style}" w:sz="${size}" w:space="0" w:color="${color}"/>`)(sides[side])).join('')}</w:${name}>`;
+  const cellBorders = (sides) => borders('tcBorders', sides);
+  const black = borders('tblBorders', Object.fromEntries(SIDES.map((side) => [side, ['000000', 4]])));
+  const none = ['auto', 0, 'nil'];
+  const part = (type, cell, run = '', para = '') =>
+    `<w:tblStylePr w:type="${type}">${para && `<w:pPr>${para}</w:pPr>`}${run && `<w:rPr>${run}</w:rPr>`}${cell && `<w:tcPr>${cell}</w:tcPr>`}</w:tblStylePr>`;
+  const style = (id, { parts = '', table = black, cell = '', run = '', para = '', base = 'Dasar', bands = [1, 1] } = {}) =>
+    `<w:style w:type="table" w:styleId="${id}"><w:name w:val="${id}"/><w:basedOn w:val="${base}"/>${para && `<w:pPr>${para}</w:pPr>`}${run && `<w:rPr>${run}</w:rPr>`}<w:tblPr>${bands ? `<w:tblStyleRowBandSize w:val="${bands[0]}"/><w:tblStyleColBandSize w:val="${bands[1]}"/>` : ''}${table}</w:tblPr>${cell && `<w:tcPr>${cell}</w:tcPr>`}${parts}</w:style>`;
+  /** F, L: first and last row; f, l: first and last column; h, v: bands of rows and columns. */
+  const look = (flags) =>
+    `<w:tblLook ${[['firstRow', 'F'], ['lastRow', 'L'], ['firstColumn', 'f'], ['lastColumn', 'l']].map(([name, flag]) => `w:${name}="${flags.includes(flag) ? 1 : 0}"`).join(' ')} w:noHBand="${flags.includes('h') ? 0 : 1}" w:noVBand="${flags.includes('v') ? 0 : 1}"/>`;
+  /** A table whose cells say their row and column; `cells` and `rows` add properties, `spans` a row's cell widths. */
+  const table = (id, flags, rowCount, columns, { cells = {}, rows = {}, spans = {} } = {}) =>
+    `<w:tbl><w:tblPr><w:tblStyle w:val="${id}"/><w:tblW w:w="0" w:type="auto"/><w:tblLayout w:type="fixed"/>${flags.startsWith('<') || !flags ? flags : look(flags === '-' ? '' : flags)}</w:tblPr><w:tblGrid>${'<w:gridCol w:w="1200"/>'.repeat(columns)}</w:tblGrid>${Array.from({ length: rowCount }, (_, row) => `<w:tr><w:trPr>${rows[row + 1] ?? ''}</w:trPr>${(spans[row + 1] ?? Array(columns).fill(1)).map((span, column) => `<w:tc><w:tcPr><w:tcW w:w="${1200 * span}" w:type="dxa"/><w:gridSpan w:val="${span}"/>${cells[`${row + 1}${column + 1}`] ?? ''}</w:tcPr><w:p><w:r><w:t>${row + 1}${column + 1}</w:t></w:r></w:p></w:tc>`).join('')}</w:tr>`).join('')}</w:tbl>`;
+  const build = (styles, body) =>
+    zipSync({
+      '[Content_Types].xml': strToU8('<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"/>'),
+      'word/_rels/document.xml.rels': strToU8(`<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="s" Type="${REL}/styles" Target="styles.xml"/><Relationship Id="t" Type="${REL}/settings" Target="settings.xml"/></Relationships>`),
+      'word/styles.xml': strToU8(`<w:styles ${W}><w:docDefaults><w:rPrDefault><w:rPr>${TIMES}<w:sz w:val="20"/></w:rPr></w:rPrDefault><w:pPrDefault/></w:docDefaults><w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/></w:style><w:style w:type="table" w:default="1" w:styleId="Dasar"><w:name w:val="Normal Table"/><w:tblPr><w:tblCellMar><w:left w:w="108" w:type="dxa"/><w:right w:w="108" w:type="dxa"/></w:tblCellMar></w:tblPr></w:style>${styles}</w:styles>`),
+      'word/settings.xml': strToU8(`<w:settings ${W}><w:compat><w:compatSetting w:name="compatibilityMode" w:uri="http://schemas.microsoft.com/office/word" w:val="15"/></w:compat></w:settings>`),
+      'word/document.xml': strToU8(`<w:document ${W}><w:body>${body}<w:p/><w:sectPr><w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="720" w:right="720" w:bottom="720" w:left="720" w:header="300" w:footer="300" w:gutter="0"/></w:sectPr></w:body></w:document>`),
+    });
+
+  /** A page's cell texts with their colour and the fill behind them, and its lines. */
+  const read = async (styles, body, number = 1) => {
+    const bytes = await convertDocxToPdf(build(styles, body), { loadFont });
+    const file = await pdfjs.getDocument({ data: (bytes.bytes ?? bytes).slice(), verbosity: 0 }).promise;
+    const page = await file.getPage(number);
+    const height = page.view[3];
+    const { fnArray, argsArray } = await page.getOperatorList();
+    let state = { fill: '#000000', stroke: '#000000', width: 1, x: 0, y: 0 };
+    const saved = [];
+    const boxes = [];
+    const lines = [];
+    const inks = [];
+    fnArray.forEach((fn, index) => {
+      const args = argsArray[index];
+      if (fn === pdfjs.OPS.save) saved.push({ ...state });
+      else if (fn === pdfjs.OPS.restore) state = saved.pop() ?? state;
+      else if (fn === pdfjs.OPS.transform) state = { ...state, x: state.x + args[4], y: state.y + args[5] };
+      else if (fn === pdfjs.OPS.setFillRGBColor) state.fill = args[0];
+      else if (fn === pdfjs.OPS.setStrokeRGBColor) state.stroke = args[0];
+      else if (fn === pdfjs.OPS.setLineWidth) state.width = args[0];
+      else if (fn === pdfjs.OPS.showText) inks.push(state.fill);
+      else if (fn === pdfjs.OPS.constructPath && args[2] && args[0] !== pdfjs.OPS.endPath) {
+        const [x1, y1, x2, y2] = args[2];
+        const box = { x1: state.x + x1, x2: state.x + x2, y1: height - state.y - y2, y2: height - state.y - y1 };
+        if (args[0] === pdfjs.OPS.stroke) lines.push({ ...box, color: state.stroke.slice(1).toUpperCase(), width: state.width });
+        else boxes.push({ ...box, color: state.fill.slice(1).toUpperCase() });
+      }
+    });
+    const cells = (await page.getTextContent()).items
+      .filter((item) => item.str.trim())
+      .map((item, index) => {
+        const [x, y] = [item.transform[4], height - item.transform[5]];
+        const under = boxes.filter((box) => x > box.x1 && x < box.x2 && y > box.y1 && y < box.y2).pop();
+        const font = page.commonObjs.get(item.fontName).name;
+        return { text: item.str.trim(), x, y, size: item.height, fill: under?.color ?? '-', ink: inks[index].slice(1).toUpperCase(), bold: /bold/i.test(font), italic: /italic/i.test(font) };
+      });
+    return { cells, lines, boxes };
+  };
+  /** The colours behind the cells, row by row, as short names. */
+  const NAMES = { '0000FF': 'F', '9999FF': 'L', FF0000: 'f', FF9999: 'l', '00FF00': 'h', '99FF99': 'H', FFFF00: 'v', FFFF99: 'V', '00FFFF': '1', FF00FF: '2', C0C0C0: '3', 808080: '4', '-': '.' };
+  const map = async (styles, body) => {
+    const { cells } = await read(styles, body);
+    const rows = new Map();
+    for (const cell of cells) rows.set(cell.y.toFixed(0), (rows.get(cell.y.toFixed(0)) ?? '') + (NAMES[cell.fill] ?? cell.fill));
+    return [...rows.values()].join(' ');
+  };
+
+  const every = Object.entries({ firstRow: '0000FF', lastRow: '9999FF', firstCol: 'FF0000', lastCol: 'FF9999', band1Horz: '00FF00', band2Horz: '99FF99', band1Vert: 'FFFF00', band2Vert: 'FFFF99' }).map(([type, fill]) => part(type, shade(fill))).join('');
+  const corners = Object.entries({ nwCell: '00FFFF', neCell: 'FF00FF', swCell: 'C0C0C0', seCell: '808080' }).map(([type, fill]) => part(type, shade(fill))).join('');
+  const colours = style('A', { parts: every }) + style('B', { parts: every + corners }) + style('C', { parts: every, bands: [2, 2] }) + style('D', { parts: every, bands: null });
+
+  // All maps are Word's own, read cell by cell from its PDF export.
+  check('baris tepi mengalahkan kolom tepi, dan belang kolom mengalahkan belang baris', await map(colours, table('A', 'FLflhv', 5, 5)), 'FFFFF fvVvl fvVvl fvVvl LLLLL');
+  check('sel sudut hanya bila baris dan kolomnya sama-sama menyala', `${await map(colours, table('B', 'FLflhv', 5, 5))} | ${await map(colours, table('B', 'Ff', 3, 3))} | ${await map(colours, table('B', 'F', 2, 3))}`, '1FFF2 fvVvl fvVvl fvVvl 3LLL4 | 1FF f.. f.. | FFF ...');
+  check('belang selebar dua, mulai sesudah baris dan kolom pertama', `${await map(colours, table('C', 'Fh', 6, 2))} | ${await map(colours, table('C', 'flv', 1, 7))}`, 'FF hh hh HH HH hh | fvvVVvl');
+  check('tanpa ukuran belang di gayanya, tidak ada belang', await map(colours, table('D', 'hv', 2, 3)), '... ...');
+  check('bagian yang menyala: dari nama, dari angka lama, atau bawaan', `${await map(colours, table('A', '<w:tblLook w:val="0660"/>', 3, 3))} | ${await map(colours, table('A', '', 3, 3))} | ${await map(colours, table('A', '<w:tblLook w:val="04A0" w:firstRow="0" w:lastRow="1"/>', 3, 3))}`, 'FFF ... LLL | FFF fhh fHH | f.l f.l LLL');
+  check('semua baris judul yang diulang dihitung baris pertama', await map(colours, table('A', 'Fh', 4, 2, { rows: { 1: '<w:tblHeader/>', 2: '<w:tblHeader/>' } })), 'FF FF hh HH');
+  check('kolom dihitung per sel, bukan per lajur kisi', await map(colours, table('A', 'flv', 4, 5, { spans: { 2: [2, 1, 1, 1], 3: [1, 3, 1], 4: [5] } })), 'fvVvl fvVl fvl f');
+  check('arsiran sel sendiri menang, juga yang mengosongkan; "nil" membiarkan', await map(colours, table('A', 'F', 1, 4, { cells: { 11: shade('808080'), 12: shade('auto'), 13: shade('auto', 'nil') } })), '4.FF');
+
+  const chain = style('Induk', { parts: part('firstRow', shade('FF0000'), '<w:b/>') + part('band1Horz', shade('00FF00')) }) + style('Anak', { base: 'Induk', table: '', parts: part('firstRow', '', '<w:color w:val="0000FF"/>') + part('band2Horz', shade('FFFF00')) }) + style('Isi', { base: 'Induk', table: '', cell: shade('808080') });
+  const heir = await read(chain, table('Anak', 'Fh', 3, 1));
+  check('gaya turunan menambah gaya induk, tetapi format hurufnya mengganti seluruhnya', heir.cells.map((cell) => `${NAMES[cell.fill]}${cell.ink}${cell.bold ? 'B' : ''}`).join(' '), 'f0000FF h000000 v000000');
+  check('arsiran untuk semua sel kalah dari arsiran bagian', await map(chain, table('Isi', 'Fh', 3, 2)), 'ff hh 44');
+
+  const letters = style('H', { run: '<w:color w:val="888888"/>', parts: part('firstRow', '', '<w:b/><w:color w:val="FF0000"/>') + part('firstCol', '', '<w:i/><w:color w:val="0000FF"/>') + part('band1Horz', '', '<w:color w:val="00AA00"/>') });
+  const type = await read(letters, table('H', 'Ffh', 3, 2));
+  check('huruf tebal, miring, dan warnanya digabung dari bagian yang bertemu', type.cells.map((cell) => `${cell.ink}${cell.bold ? 'B' : ''}${cell.italic ? 'I' : ''}`).join(' '), 'FF0000BI FF0000B 0000FFI 00AA00 0000FFI 888888');
+
+  /** Colours and widths of the lines level with a height (or upright at an x), left to right (top to bottom). */
+  const across = ({ lines }, y) => lines.filter((line) => line.y2 - line.y1 < line.x2 - line.x1 && Math.abs((line.y1 + line.y2) / 2 - y) < 3).sort((a, b) => a.x1 - b.x1).map((line) => `${line.color}/${line.width}`).join(' ');
+  const upright = ({ lines }, y) => lines.filter((line) => line.y2 - line.y1 > line.x2 - line.x1 && line.y1 < y && line.y2 > y).sort((a, b) => a.x1 - b.x1).map((line) => `${line.color}/${line.width}`).join(' ');
+  const at = ({ cells }, text) => cells.find((cell) => cell.text === text).y;
+  const under = (page, text) => across(page, at(page, text) + 3);
+
+  const ruled = style('H', { parts: part('firstRow', cellBorders({ top: ['FF0000'], left: ['0000FF'], bottom: ['00AA00'], right: ['FF9900'], insideV: none })) });
+  const header = await read(ruled, table('H', 'F', 3, 3));
+  check('garis baris pertama: tepi luarnya saja, tanpa garis di antara selnya', [across(header, 36.5), upright(header, at(header, '11') - 3), under(header, '11'), upright(header, at(header, '21') - 3)].join(' | '), 'FF0000/1 | 0000FF/1 FF9900/1 | 00AA00/1 | 000000/0.5 000000/0.5 000000/0.5 000000/0.5');
+  const meet = style('M', { parts: part('firstRow', cellBorders({ bottom: ['FF0000', 4] })) + part('band1Horz', cellBorders({ top: ['0000FF', 24], bottom: ['00AA00', 4] })) });
+  const thick = await read(meet, table('M', 'Fh', 4, 2));
+  check('garis dua sel yang bertemu: yang lebih tebal, lalu yang lebih gelap', ['11', '21', '31', '41'].map((text) => under(thick, text)).join(' | '), '0000FF/3 | 000000/0.5 | 0000FF/3 | 00AA00/0.5');
+  checkThat('garis tebal itu meminta tempat di antara barisnya', Math.abs(at(thick, '21') - at(thick, '11') - 14.52) < 0.15, String(at(thick, '21') - at(thick, '11')));
+  const bandPair = style('P', { bands: [2, 1], parts: part('band1Horz', cellBorders({ top: ['0000FF'], bottom: ['00AA00'], insideH: ['FF0000'] })) });
+  const bands = await read(bandPair, table('P', 'h', 4, 2));
+  check('garis dalam belang selebar dua', [across(bands, 36.5), under(bands, '11'), under(bands, '21'), under(bands, '31')].join(' | '), '0000FF/1 | FF0000/1 | 00AA00/1 | 000000/0.5');
+  const doubled = await read(style('G', { parts: part('lastRow', cellBorders({ top: ['FF0000', 4, 'double'] })) }), table('G', 'L', 3, 1));
+  check('garis ganda di atas baris terakhir', under(doubled, '21'), 'FF0000/0.5 FF0000/0.5');
+  const ignored = await read(style('O', { cell: cellBorders(Object.fromEntries(SIDES.map((side) => [side, ['FF0000']]))) }), table('O', '-', 2, 2));
+  check('garis sel di tingkat gaya tidak dipakai Word', [...new Set(ignored.lines.map((line) => line.color))].join(), '000000');
+  const joined = await read(ruled, table('H', 'F', 3, 2, { cells: { 11: '<w:vMerge w:val="restart"/>', 21: '<w:vMerge/>' } }));
+  check('sel gabungan memakai garis bawah baris terakhirnya', under(joined, '22'), '000000/0.5');
+
+  const roomy = await read(style('R', { parts: part('firstRow', '<w:tcMar><w:top w:w="200" w:type="dxa"/><w:left w:w="400" w:type="dxa"/></w:tcMar>', '', '<w:spacing w:before="120"/>') }), table('R', 'F', 2, 1));
+  const [upper, lower] = roomy.cells;
+  checkThat('jarak tepi sel dan jarak paragraf dari bagian gaya', Math.abs(upper.x - lower.x - 14.6) < 0.1 && Math.abs(upper.y - 61.8) < 0.8, JSON.stringify(roomy.cells));
+}
+
 /* ================================================== Word -> PDF: equations */
 console.log('\nWord -> PDF — persamaan');
 {

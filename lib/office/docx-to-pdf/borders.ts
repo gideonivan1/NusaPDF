@@ -53,7 +53,7 @@ function rule({ style, width: w }: BorderLine): number[] {
   }
 }
 
-const thickness = (border: BorderLine) => rule(border).reduce((sum, part) => sum + part, 0);
+export const thickness = (border: BorderLine) => rule(border).reduce((sum, part) => sum + part, 0);
 
 /** Dash patterns, in widths of the line. */
 const DASHES: Record<string, number[]> = {
@@ -74,6 +74,33 @@ function strands(border: BorderLine, outerFirst: boolean): { at: number; width: 
     at += width;
   });
   return out;
+}
+
+/**
+ * The border seen where two cells meet and each has its own: the thicker one,
+ * and of two as thick the darker. Measured in Word: it does not matter
+ * whether a cell, its table, or a style gives it.
+ */
+export function stronger(a: BorderLine | null, b: BorderLine | null): BorderLine | null {
+  if (!a || !b) return a ?? b;
+  const [first, second] = [a, b].map((border) => {
+    const [red, green, blue] = [1, 3, 5].map((at) => parseInt(border.color.slice(at, at + 2), 16));
+    return [-thickness(border), red + blue + 2 * green, blue + 2 * green, green];
+  });
+  const index = first.findIndex((value, at) => Math.abs(value - second[at]) > 0.01);
+  return index >= 0 && second[index] < first[index] ? b : a;
+}
+
+/**
+ * Draws a table border along x (`across` false) or y, its thickness starting
+ * at `from`. `outerFirst` puts its outermost line there.
+ */
+export function drawBorder(border: BorderLine, across: boolean, from: number, start: number, end: number, outerFirst: boolean, ops: Layered[]) {
+  for (const { at, width } of strands(border, outerFirst)) {
+    const middle = from + at + width / 2;
+    const [x1, y1, x2, y2] = across ? [middle, start, middle, end] : [start, middle, end, middle];
+    ops.push({ layer: 1, order: 1, op: { kind: 'line', x1, y1, x2, y2, color: border.color, width, dash: DASHES[border.style]?.map((part) => part * width) } });
+  }
 }
 
 /** The paragraph's own edges: a first line hanging out to the left belongs in the box. */
