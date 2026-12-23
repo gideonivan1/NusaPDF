@@ -2711,6 +2711,48 @@ console.log('\nWord -> PDF — gaya tabel');
     [71, say(lined('k', 6), KEEP) + say('n'), 'i k1 k2 k3 k4 | k5 k6 n z'],
     [71, say(lined('k', 6), KEEP) + say('n'), 'i | k1 k2 k3 k4 k5 k6 n z', 14],
   ]);
+
+  console.log('\nWord -> PDF — sel gabungan yang melewati kaki halaman');
+  const several = (name, count) => Array.from({ length: count }, (_, index) => say(`${name}${index + 1}`)).join('');
+  /** Rows whose second cells from `from` to `to` are one, holding `body`. */
+  const mergedRows = (count, from, to, body, { own = {}, rows = {}, align = '' } = {}) => {
+    const spanned = Array.from({ length: to - from + 1 }, (_, index) => from + index);
+    return rowsOf(
+      count,
+      { ...own, ...Object.fromEntries(spanned.map((row) => [`b${row}`, row === from ? body : '<w:p/>'])) },
+      { rows, merge: Object.fromEntries(spanned.map((row) => [`b${row}`, `<w:vMerge${row === from ? ' w:val="restart"' : ''}/>${align}`])) },
+    );
+  };
+  await checkKept('isi sel gabungan terbelah di titik pindah halaman', [
+    [40, mergedRows(5, 3, 4, several('c', 6)), 'i a1 b1 a2 b2 a3 c1 | a4 c2 c3 c4 c5 c6 a5 b5 z'],
+    [64, mergedRows(5, 3, 4, several('c', 6)), 'i a1 b1 a2 b2 a3 c1 c2 a4 c3 | c4 c5 c6 a5 b5 z'],
+    [40, mergedRows(6, 2, 5, say('c')), 'i a1 b1 a2 c a3 | a4 a5 a6 b6 z'],
+    [90, mergedRows(3, 1, 2, several('c', 75)), `i a1 c1 c2 a2 ${lined('c', 7).split('</w:t><w:br/><w:t>').slice(2).join(' ')} | ${Array.from({ length: 66 }, (_, index) => `c${index + 8}`).join(' ')} | c74 c75 a3 b3 z`],
+  ]);
+  await checkKept('baris terakhir gabungan yang tidak boleh terbelah pindah utuh', [
+    [64, mergedRows(5, 3, 4, several('c', 6), { rows: { 4: '<w:cantSplit/>' } }), 'i a1 b1 a2 b2 a3 c1 | a4 c2 c3 c4 c5 c6 a5 b5 z'],
+    [64, mergedRows(5, 3, 4, several('c', 6), { rows: { 4: '<w:trHeight w:val="800"/>' } }), 'i a1 b1 a2 b2 a3 c1 | a4 c2 c3 c4 c5 c6 a5 b5 z'],
+  ]);
+  await checkKept('baris yang terbelah membawa sel gabungan yang dimulai di sana', [
+    [52, mergedRows(5, 3, 4, several('c', 6), { own: { a3: several('d', 4) } }), 'i a1 b1 a2 b2 d1 c1 d2 c2 | d3 c3 d4 c4 c5 a4 c6 a5 b5 z'],
+  ]);
+  /** Where the named texts stand on the page after the break. */
+  const beyond = async (room, body, names) => {
+    const filler = `<w:p><w:pPr><w:spacing w:line="${Math.round((769.9 - room) * 20)}" w:lineRule="exact"/></w:pPr><w:r><w:t>i</w:t></w:r></w:p>`;
+    const found = (await pagesOf(filler + body))[1] ?? [];
+    return names.map((name) => found.find((item) => item.text === name)?.y ?? NaN);
+  };
+  const near = (found, expected) => found.every((y, index) => Math.abs(y - expected[index]) < 0.6);
+  // Word: the restMerged of the merged cell from the top, and the row below it.
+  const restMerged = await beyond(64, mergedRows(5, 3, 4, several('c', 6)), ['c4', 'a5']);
+  checkThat('sisanya mulai di puncak halaman, dan barisnya setinggi sisa itu', near(restMerged, [45.9, 80.9]), restMerged.join(' '));
+  const least = await beyond(76, rowsOf(4, { a2: several('c', 7) }, { rows: { 2: '<w:trHeight w:val="1000"/>' } }), ['c6', 'a3']);
+  checkThat('baris bertinggi minimum mendapat tinggi itu juga di halaman berikutnya', near(least, [45.9, 96.4]), least.join(' '));
+  const centred = await beyond(30, mergedRows(9, 2, 8, several('c', 2), { align: '<w:vAlign w:val="center"/>' }), ['c2', 'a9']);
+  checkThat('sisa sel yang diratakan ke tengah mulai dari atas', near(centred, [45.9, 117.9]), centred.join(' '));
+  const lone = (await pagesOf(rowsOf(3, { b2: several('c', 3) }, { merge: { b2: '<w:vMerge w:val="restart"/>' } })))[0];
+  const [c1, c3, a3] = ['c1', 'c3', 'a3'].map((name) => lone.find((item) => item.text === name)?.y);
+  checkThat('sel yang memulai gabungan tanpa lanjutan tetap diberi ruang', Math.abs(a3 - c1 - 35) < 0.6 && a3 > c3, `${c1} ${c3} ${a3}`);
 }
 
 /* ================================================== Word -> PDF: equations */
