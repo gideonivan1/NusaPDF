@@ -1536,6 +1536,154 @@ console.log('\nWord -> PDF — persamaan');
   checkThat('bentuk yang belum dikenal tetap tampil isinya, yang dihapus tidak', kept.at('W') && !kept.all.includes('Z'), kept.all);
 }
 
+/* ==================================== Word -> PDF: equations and tables in detail */
+console.log('\nWord -> PDF — jarak di rumus, tabel mengambang, tab');
+{
+  const { zipSync, strToU8 } = await import('fflate');
+  const pdfjs = await import('pdfjs-dist/legacy/build/pdf.mjs');
+  const { convertDocxToPdf } = await import('../lib/office/docx-to-pdf/index.ts');
+
+  const xmlns = [
+    ['w', 'wordprocessingml/2006/main'], ['m', 'officeDocument/2006/math'], ['r', 'officeDocument/2006/relationships'],
+    ['wp', 'drawingml/2006/wordprocessingDrawing'], ['a', 'drawingml/2006/main'], ['pic', 'drawingml/2006/picture'],
+  ].map(([prefix, path]) => `xmlns:${prefix}="http://schemas.openxmlformats.org/${path}"`).join(' ');
+  const rel = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
+  const packed = 'application/vnd.openxmlformats-officedocument.wordprocessingml';
+  const dot = Uint8Array.from(Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==', 'base64'));
+
+  /** A document Word opens too: all expected values below are Word's own, read from its PDF export of these very documents. */
+  const documentOf = (body, eastAsian = '') => zipSync({
+    '[Content_Types].xml': strToU8(`<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Default Extension="png" ContentType="image/png"/><Override PartName="/word/document.xml" ContentType="${packed}.document.main+xml"/><Override PartName="/word/styles.xml" ContentType="${packed}.styles+xml"/><Override PartName="/word/settings.xml" ContentType="${packed}.settings+xml"/></Types>`),
+    '_rels/.rels': strToU8(`<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="${rel}/officeDocument" Target="word/document.xml"/></Relationships>`),
+    'word/_rels/document.xml.rels': strToU8(`<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="s" Type="${rel}/styles" Target="styles.xml"/><Relationship Id="t" Type="${rel}/settings" Target="settings.xml"/><Relationship Id="g" Type="${rel}/image" Target="g.png"/></Relationships>`),
+    'word/styles.xml': strToU8(`<w:styles ${xmlns}><w:docDefaults><w:rPrDefault><w:rPr><w:rFonts w:ascii="Times New Roman" w:hAnsi="Times New Roman"${eastAsian}/><w:sz w:val="24"/></w:rPr></w:rPrDefault><w:pPrDefault/></w:docDefaults></w:styles>`),
+    'word/settings.xml': strToU8(`<w:settings ${xmlns}><m:mathPr><m:mathFont m:val="Cambria Math"/><m:defJc m:val="centerGroup"/></m:mathPr><w:compat><w:compatSetting w:name="compatibilityMode" w:uri="http://schemas.microsoft.com/office/word" w:val="15"/></w:compat></w:settings>`),
+    'word/g.png': dot,
+    'word/document.xml': strToU8(`<w:document ${xmlns}><w:body>${body}<w:sectPr><w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440" w:header="708" w:footer="708" w:gutter="0"/></w:sectPr></w:body></w:document>`),
+  });
+  const words = (text) => `<w:r><w:t xml:space="preserve">${text}</w:t></w:r>`;
+  const p = (content = '', props = '', first = '') => `<w:p><w:pPr>${first}<w:spacing w:before="0" w:after="0" w:line="240" w:lineRule="auto"/>${props}</w:pPr>${content}</w:p>`;
+  const onNewPage = '<w:pageBreakBefore/>';
+
+  const r = (text) => `<m:r><w:rPr><w:rFonts w:ascii="Cambria Math" w:hAnsi="Cambria Math"/><w:i/></w:rPr><m:t xml:space="preserve">${text}</m:t></m:r>`;
+  const part = (name, content) => `<m:${name}>${content.startsWith('<') ? content : r(content)}</m:${name}>`;
+  const sub = (base, low) => `<m:sSub>${part('e', base)}${part('sub', low)}</m:sSub>`;
+  const sup = (base, high) => `<m:sSup>${part('e', base)}${part('sup', high)}</m:sSup>`;
+  const over = (top, bottom) => `<m:f>${part('num', top)}${part('den', bottom)}</m:f>`;
+  const fence = (content, open = '(', close = ')') => `<m:d><m:dPr><m:begChr m:val="${open}"/><m:endChr m:val="${close}"/></m:dPr>${part('e', content)}</m:d>`;
+  const sum = (content) => `<m:nary><m:naryPr><m:chr m:val="∑"/><m:limLoc m:val="undOvr"/></m:naryPr>${part('sub', 'i=1')}${part('sup', 'n')}${part('e', content)}</m:nary>`;
+  const hat = (content) => `<m:acc><m:accPr><m:chr m:val="̂"/></m:accPr>${part('e', content)}</m:acc>`;
+  const rows = (...cells) => `<m:m>${cells.map((cell) => `<m:mr>${part('e', cell)}</m:mr>`).join('')}</m:m>`;
+  const eq = (content) => `<m:oMath>${content.startsWith('<') ? content : r(content)}</m:oMath>`;
+
+  const formulas = {
+    'V_2': sub('V', '2'), 'D_n+i': sub('D', 'n+i'), 'f^2': sup('f', '2'), 'f(x)': r('f') + fence('x'), 'N+1': r('N+1'),
+    'a,b': r('a,b'), '0,5': r('0,5'), 'x, y': r('x, y'), 'x,   y': r('x,   y'), 'x = y': r('x = y'), 'a: b': r('a: b'),
+    'x·a/b·y': r('x') + over('a', 'b') + r('y'), '2∑x': r('2') + sum('x'), '((x))': fence(fence('x')), 'x(a/b)y': r('x') + fence(over('a', 'b')) + r('y'),
+    'ŷ_i': hat(sub('y', 'i')), 'topi pecahan': hat(over('1', '2')),
+  };
+  const formulaBody = Object.values(formulas).map((content) => p(eq(r('7') + content + r('8')))).join('');
+  const rowsBody = [rows('x', 'x'), rows(sub('D', 't'), 'x'), rows('x', over('1', '2'))].map((content) => p(eq(r('7') + content + r('8')))).join('');
+
+  const borders = ['top', 'left', 'bottom', 'right', 'insideH', 'insideV'].map((side) => `<w:${side} w:val="single" w:sz="4" w:space="0" w:color="000000"/>`).join('');
+  const table = (width, content, { float = '', cell = '' } = {}) =>
+    `<w:tbl><w:tblPr>${float}<w:tblW w:w="${width}" w:type="dxa"/><w:tblBorders>${borders}</w:tblBorders><w:tblLayout w:type="fixed"/></w:tblPr><w:tblGrid><w:gridCol w:w="${width}"/></w:tblGrid>${content.map((text) => `<w:tr><w:tc><w:tcPr><w:tcW w:w="${width}" w:type="dxa"/>${cell}</w:tcPr>${text}</w:tc></w:tr>`).join('')}</w:tbl>`;
+  const floating = '<w:tblpPr w:leftFromText="180" w:rightFromText="180" w:vertAnchor="text" w:horzAnchor="margin" w:tblpY="470"/>';
+  const emu = (points) => Math.round(points * 12700);
+  const picture = (w, h) => `<wp:docPr id="1" name="g"/><a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:pic><pic:nvPicPr><pic:cNvPr id="1" name="g"/><pic:cNvPicPr/></pic:nvPicPr><pic:blipFill><a:blip r:embed="g"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill><pic:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="${emu(w)}" cy="${emu(h)}"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></pic:spPr></pic:pic></a:graphicData></a:graphic>`;
+  const inline = `<w:r><w:drawing><wp:inline distT="0" distB="0" distL="0" distR="0"><wp:extent cx="${emu(60)}" cy="${emu(30)}"/><wp:effectExtent l="${emu(10)}" t="${emu(20)}" r="${emu(30)}" b="${emu(15)}"/>${picture(60, 30)}</wp:inline></w:drawing></w:r>`;
+  const tight = `<w:r><w:drawing><wp:anchor distT="0" distB="0" distL="114300" distR="114300" simplePos="0" relativeHeight="2" behindDoc="0" locked="0" layoutInCell="1" allowOverlap="1"><wp:simplePos x="0" y="0"/><wp:positionH relativeFrom="column"><wp:posOffset>${emu(-10)}</wp:posOffset></wp:positionH><wp:positionV relativeFrom="paragraph"><wp:posOffset>${emu(30)}</wp:posOffset></wp:positionV><wp:extent cx="${emu(480)}" cy="${emu(100)}"/><wp:effectExtent l="0" t="0" r="0" b="0"/><wp:wrapTight wrapText="bothSides"><wp:wrapPolygon edited="0"><wp:start x="0" y="0"/><wp:lineTo x="0" y="21600"/><wp:lineTo x="21600" y="21600"/><wp:lineTo x="21600" y="0"/><wp:lineTo x="0" y="0"/></wp:wrapPolygon></wp:wrapTight>${picture(480, 100)}</wp:anchor></w:drawing></w:r>`;
+  const entry = (text) => p(words(text) + '<w:r><w:tab/></w:r>' + words('96'), '<w:tabs><w:tab w:val="right" w:leader="dot" w:pos="8000"/></w:tabs><w:ind w:left="600" w:right="1026" w:hanging="600"/>');
+
+  const pages = [
+    p(words('awal'), '', onNewPage) + table(9000, [p(words('sel')), p(words('sel'))], { float: floating }) + ['satu', 'dua', 'tiga'].map((text) => p(words(text))).join(''),
+    p(words('awal'), '', onNewPage) + table(4000, [p(words('sel')), p(words('sel'))], { float: floating }) + p(words('kata '.repeat(60).trim())),
+    p(words('awal'), '', onNewPage) + Array.from({ length: 49 }, () => p(words('isi'))).join('') + table(9000, Array(6).fill(p(words('sel'))), { float: floating }) + ['satu', 'dua', 'tiga'].map((text) => p(words(text))).join(''),
+    p(words('awal'), '', onNewPage) + ['nama nama', `${'nama '.repeat(13)}iiiiii`, `${'nama '.repeat(13)}iiiiiiiiiiii`].map(entry).join('') + p(words('akhir')),
+    p(words('awal'), '', onNewPage) + table(4000, [p(words('sel')) + p('', '<w:rPr><w:sz w:val="2"/></w:rPr>')], { cell: '<w:hideMark/>' }) + p(words('akhir')),
+    p(words('a') + inline + words('b'), '', onNewPage) + p(words('akhir')),
+    p(tight + words('awal'), '', onNewPage) + p() + p(words('akhir')),
+  ].join('').replace(onNewPage, '');
+
+  const both = (right) => `<w:jc w:val="both"/><w:ind w:right="${right}"/>`;
+  const filler = ' kata mimimimimimimimimimimimimimimimimimimimi mama';
+  const edges = p(words('panjang kata mama nama(') + eq('x') + words(')nana mana' + filler), both(3900)) + p(words('panjang kata mama nama ') + eq('x') + words(' nana mana' + filler), both(3900));
+  const choice = [3151, 3223].map((right) => p(words(`${'nama '.repeat(10)}a mimimimimimimimi nama`), both(right))).join('');
+
+  /** Every page's text, y downwards, and its lines from top to bottom. */
+  const typeset = async (docx) => {
+    const bytes = await convertDocxToPdf(docx.buffer.slice(docx.byteOffset, docx.byteOffset + docx.byteLength), {
+      loadFont: async (file) => new Uint8Array(readFileSync(new URL(`../public/fonts/${file}`, import.meta.url))),
+    });
+    const pdf = await pdfjs.getDocument({ data: bytes, verbosity: 0 }).promise;
+    const out = [];
+    for (let number = 1; number <= pdf.numPages; number++) {
+      const items = (await (await pdf.getPage(number)).getTextContent()).items
+        .filter((item) => item.str?.trim())
+        .map((item) => ({ text: item.str.trim(), x: item.transform[4], y: 841.9 - item.transform[5], right: item.transform[4] + item.width }));
+      const lines = [];
+      for (const item of items) {
+        const line = lines.find((other) => Math.abs(other.y - item.y) < 2);
+        if (line) line.items.push(item);
+        else lines.push({ y: item.y, items: [item] });
+      }
+      for (const line of lines) {
+        line.items.sort((a, b) => a.x - b.x);
+        line.x = line.items[0].x;
+        line.text = line.items.map((item) => item.text).join(' ');
+      }
+      lines.sort((a, b) => a.y - b.y);
+      out.push({ items, lines, y: (text) => lines.find((line) => line.text === text)?.y });
+    }
+    return out;
+  };
+  const near = (value, target, slack = 0.3) => value !== undefined && Math.abs(value - target) <= slack;
+  const nearAll = (values, targets, slack) => values.length === targets.length && targets.every((target, index) => near(values[index], target, slack));
+  const shown = (page) => JSON.stringify(page?.lines.map((line) => [Math.round(line.x * 10) / 10, Math.round(line.y * 10) / 10, line.text.slice(0, 20)]));
+
+  // Each formula stands centred between a 7 and an 8: where the 7 starts tells its width.
+  const [formulaPage] = await typeset(documentOf(formulaBody + rowsBody));
+  const sevens = formulaPage.items.filter((item) => item.text.startsWith('7'));
+  const widths = sevens.map((item) => 2 * (595.3 / 2 - item.x) - 6.65);
+  const inWord = [18, 29.88, 19.44, 30.48, 36.6, 24.6, 22.44, 24.6, 30.48, 41.06, 25.92, 31.08, 42.02, 34.34, 42.86, 15.72, 17.28];
+  const off = (...names) => {
+    const all = Object.keys(formulas);
+    return names.map((name) => [name, widths[all.indexOf(name)] - inWord[all.indexOf(name)]]).filter(([, error]) => !(Math.abs(error) <= 0.3));
+  };
+  checkThat('indeks dan pangkat merapat ke lekuk hurufnya', off('V_2', 'D_n+i', 'f^2').length === 0, JSON.stringify(off('V_2', 'D_n+i', 'f^2')));
+  checkThat('huruf miring memberi jarak ke kurung dan tanda', off('f(x)', 'N+1').length === 0, JSON.stringify(off('f(x)', 'N+1')));
+  checkThat('koma daftar berjarak, koma desimal tidak; spasi yang diketik tidak dihitung dua kali', off('a,b', '0,5', 'x, y', 'x,   y', 'x = y', 'a: b').length === 0, JSON.stringify(off('a,b', '0,5', 'x, y', 'x,   y', 'x = y', 'a: b')));
+  checkThat('pecahan, jumlah, dan kurung besar tidak menempel ke tetangganya', off('x·a/b·y', '2∑x', 'x(a/b)y').length === 0, JSON.stringify(off('x·a/b·y', '2∑x', 'x(a/b)y')));
+  checkThat('kurung di dalam kurung yang sama: yang luar lebih besar', off('((x))').length === 0, JSON.stringify(off('((x))')));
+  checkThat('tanda topi: i di bawahnya tanpa titik, pecahan tetap berjarak', off('ŷ_i', 'topi pecahan').length === 0 && formulaPage.items.some((item) => item.text === 'ı'), JSON.stringify(off('ŷ_i', 'topi pecahan')));
+
+  const rise = (index, ...texts) => {
+    const base = sevens[Object.keys(formulas).length + index];
+    const next = sevens[Object.keys(formulas).length + index + 1];
+    const from = formulaPage.items.indexOf(base);
+    const cell = formulaPage.items.slice(from + 1, next ? formulaPage.items.indexOf(next) : undefined);
+    return texts.flatMap((text) => cell.filter((item) => item.text === text).map((item) => base.y - item.y));
+  };
+  checkThat('baris matriks berjarak satu baris, dipusatkan menurut isinya', nearAll(rise(0, 'x'), [7.68, -6.36]) && nearAll(rise(1, 'D', 'x'), [6.48, -7.56]) && nearAll(rise(2, 'x', '1', '2'), [15.12, 3.12, -14.04]), JSON.stringify([rise(0, 'x'), rise(1, 'D', 'x'), rise(2, 'x', '1', '2')]));
+
+  const [above, beside, before, moved, tabs, mark, drawn, wrapped] = await typeset(documentOf(pages));
+  checkThat('paragraf sesudah tabel mengambang mengisi tempat di atasnya', near(above.y('satu'), 97) && near(above.y('dua'), 149.5) && near(above.y('tiga'), 163.3), shown(above));
+  checkThat('paragraf mengalir di samping tabel mengambang yang sempit', nearAll(beside.lines.filter((line) => line.text.startsWith('kata')).map((line) => line.x), [72, 281.6, 281.6, 281.6, 72], 1), shown(beside));
+  checkThat('tabel mengambang yang pindah halaman membawa jaraknya', !before.y('satu') && near(moved?.y('satu'), 83.2) && near(moved?.y('dua'), 193) && near(moved?.lines[1]?.y, 107.2), shown(moved));
+  const numbers = tabs.items.filter((item) => item.text.endsWith('96'));
+  checkThat('nomor di tab kanan boleh memakai indentasi kanan; bila tak muat, katanya yang turun', nearAll(numbers.map((item) => item.right), [472.1, 480.9, 472.1], 0.5) && near(tabs.y('akhir'), 152.2), JSON.stringify([numbers, shown(tabs)]));
+  checkThat('penanda sel yang disembunyikan tidak menambah tinggi baris', near(mark.y('akhir'), 111.7), shown(mark));
+  checkThat('gambar di dalam baris membawa ruang bayangannya', near(drawn.lines[0].y, 137.1) && near(drawn.y('akhir'), 150.7), shown(drawn));
+  checkThat('teks melewati gambar berbungkus rapat selangkah demi selangkah', near(wrapped.y('akhir'), 221.2), shown(wrapped));
+
+  const [plain] = await typeset(documentOf(edges + choice));
+  const [eastern] = await typeset(documentOf(edges, ' w:eastAsiaTheme="minorEastAsia"'));
+  const xOf = (page) => page.items.filter((item) => item.text === 'x').map((item) => item.x);
+  checkThat('rata kiri-kanan: tepi rumus ikut melebar di dokumen berhuruf Asia Timur', nearAll(xOf(eastern), [224.09, 224.21]) && nearAll(xOf(plain), [225.05, 223.97]), JSON.stringify([xOf(eastern), xOf(plain)]));
+  const [squeezed, stretched] = plain.lines.filter((line) => line.text.startsWith('nama nama'));
+  checkThat('spasi dirapatkan hanya bila itu lebih baik daripada merenggangkannya', / a$/.test(squeezed?.text) && / nama$/.test(stretched?.text), shown(plain));
+}
+
 /* =================================================== PDF -> Word: rotated */
 console.log('\nPDF -> Word — halaman terputar dan ukuran kertas campuran');
 {

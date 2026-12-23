@@ -15,7 +15,7 @@
 
 import type { Face } from './fonts';
 import type { DrawOp } from './layout';
-import { MATH_GLYPHS, MATH_SIZES, MATH_UNITS } from './math-metrics';
+import { MATH_CORNERS, MATH_GLYPHS, MATH_SIZES, MATH_UNITS } from './math-metrics';
 import type { RunProps } from './styles';
 import { child, children, localName, num as number, toggle, val } from './xml';
 
@@ -268,43 +268,85 @@ const K = {
   stackDown: 770 / 2048,
   barGap: 345 / 2048,
   rootGap: 345 / 2048,
-  fenceMin: 3000 / 2048,
+  /** Between two rows of a matrix or array; measured. */
+  rowGap: 662 / 2048,
   /** The line an equation makes is never less than Cambria's own. */
   strutUp: 1946 / 2048,
   strutDown: 455 / 2048,
 };
 
-/** Share of the content a stretched bracket has to cover: measured. */
-const FENCE_COVER = 0.855;
-
-/** Room a slanting letter leans into when no other letter follows, per em. */
-const LEAN = 0.024;
+/**
+ * How much of its content a stretched bracket has to cover: this share, and
+ * all but this much, ems. Both measured. The content counts twice as far as
+ * it reaches from the axis, up or down.
+ */
+const FENCE_COVER = 0.835;
+const FENCE_SHORT = 0.4;
+/** Brackets around more than this keep clear of their neighbours, like a fraction. */
+const FENCE_TALL = 1.5;
 
 /** A narrow letter (f, t) stretched further than this looks bold; it is centred instead. */
 const MAX_STRETCH = 1.25;
-
-/** Scripts are cut wider, so that they stay readable: letters, other signs. */
-const SCRIPT_WIDTH = { 2: [1.07, 1.03], 3: [1.14, 1.06] };
 
 interface Glyph {
   width: number;
   height: number;
   depth: number;
-  sup: number;
-  sub: number;
+  /** How far the letter leans past its width. */
+  slant: number;
+  corners?: Corners;
 }
 
-let glyphs: Map<number, Glyph> | undefined;
+/** Heights and the distances that hold below each, then the one above them all. */
+type Corner = { heights: number[]; distances: number[] };
+type Side = 'topRight' | 'topLeft' | 'bottomRight' | 'bottomLeft';
+type Corners = Partial<Record<Side, Corner>>;
+const SIDES: Side[] = ['topRight', 'topLeft', 'bottomRight', 'bottomLeft'];
 
-function glyphFor(code: number): Glyph | undefined {
-  if (!glyphs) {
-    glyphs = new Map();
-    for (const entry of MATH_GLYPHS.split(' ')) {
-      const [key, width, height = 0, depth = 0, sup = 0, sub = 0] = entry.split(':').map((value) => parseInt(value, 36));
-      glyphs.set(key, { width: width / MATH_UNITS, height: height / MATH_UNITS, depth: depth / MATH_UNITS, sup: sup / MATH_UNITS, sub: sub / MATH_UNITS });
-    }
+/** Each glyph as it is, as a script, and as a script of a script. */
+let glyphs: Map<number, Glyph[]> | undefined;
+
+function readGlyphs(): Map<number, Glyph[]> {
+  const units = (value: string) => (parseInt(value, 36) || 0) / MATH_UNITS;
+  const corners = new Map<string, Corners>();
+  for (const entry of MATH_CORNERS.split(' ')) {
+    const [key, ...sides] = entry.split(':');
+    const read: Corners = {};
+    sides.forEach((side, index) => {
+      if (!side) return;
+      const values = side.split(',').map(units);
+      read[SIDES[index]] = { distances: values.filter((_, at) => at % 2 === 0), heights: values.filter((_, at) => at % 2 === 1) };
+    });
+    corners.set(key, read);
   }
-  return glyphs.get(code);
+  const out = new Map<number, Glyph[]>();
+  for (const entry of MATH_GLYPHS.split(' ')) {
+    const [code, ...rest] = entry.split(/:(.*)/);
+    const cuts = rest[0].split(';');
+    const forms: Glyph[] = [];
+    for (let form = 0; form < 3; form++) {
+      if (form > 0 && !cuts[form]) forms.push(forms[form - 1]);
+      else {
+        const [width, height = 0, depth = 0, slant = 0] = cuts[form].split(':').map(units);
+        forms.push({ width, height, depth, slant, corners: corners.get(code + '.'.repeat(form)) });
+      }
+    }
+    out.set(parseInt(code, 36), forms);
+  }
+  return out;
+}
+
+function glyphFor(code: number, level: Level = 1): Glyph | undefined {
+  glyphs ??= readGlyphs();
+  return glyphs.get(code)?.[Math.max(0, level - 1)];
+}
+
+/** The distance a glyph asks for at a corner, at a height from its baseline. */
+function cornerAt(edge: Edge | undefined, side: Side, height: number): number {
+  const corner = edge?.glyph.corners?.[side];
+  if (!edge || !corner) return 0;
+  const at = corner.heights.findIndex((limit) => height / edge.size < limit);
+  return corner.distances[at < 0 ? corner.distances.length - 1 : at] * edge.size;
 }
 
 interface Size {
@@ -337,14 +379,20 @@ const SMALL_TWIN: Record<string, string> = { '⋃': '∪', '⋂': '∩', '⋁': 
 /** What to draw for a character none of the fonts have. */
 const STAND_IN: Record<string, string> = {
   '⋅': '·', '∙': '·', '∗': '*', '∣': '|', '∥': '‖', '⋯': '…', '≪': '«', '≫': '»', '≃': '≅', '∓': '±', '↦': '→',
-  ℓ: 'l', ℏ: 'h', ℝ: 'R', ℕ: 'N', ℤ: 'Z', ℚ: 'Q', ℂ: 'C', '″': '′′', '‴': '′′′', ϵ: 'ε', ϕ: 'φ', '∖': '\\', '∘': '°',
+  ȷ: 'j', ℓ: 'l', ℏ: 'h', ℝ: 'R', ℕ: 'N', ℤ: 'Z', ℚ: 'Q', ℂ: 'C', '″': '′′', '‴': '′′′', ϵ: 'ε', ϕ: 'φ', '∖': '\\', '∘': '°',
 };
 
 /* ==========================================================================
    Characters
    ========================================================================== */
 
-type Kind = 'plain' | 'binary' | 'relation' | 'comma' | 'open' | 'close' | 'operator' | 'space';
+/**
+ * What a part is to its neighbours, which decides the space between them.
+ * `text` is ordinary words, `block` a fraction or tall brackets, `operator` a
+ * sum or a function with what it works on, `dots` an ellipsis; a `factorial`
+ * closes like a bracket but keeps clear of what follows.
+ */
+type Kind = 'plain' | 'text' | 'binary' | 'relation' | 'comma' | 'open' | 'close' | 'factorial' | 'slash' | 'block' | 'operator' | 'dots' | 'space';
 
 const BINARY = new Set('+−-±∓×÷∗*∘∙·⋅∩∪∧∨⊕⊗∖');
 const RELATION = new Set('=<>≤≥≠≈≡∼≃≅≪≫∝∈∉∋⊂⊃⊆⊇⊥≺≻←→↔⇐⇒⇔↦');
@@ -353,19 +401,24 @@ function kindOf(character: string): Kind {
   if (/\s/.test(character)) return 'space';
   if (BINARY.has(character)) return 'binary';
   if (RELATION.has(character)) return 'relation';
-  if (',;:'.includes(character)) return 'comma';
+  if (',;:.'.includes(character)) return 'comma';
+  if (character === '!') return 'factorial';
+  if (character === '/') return 'slash';
+  if (character === '…' || character === '⋯') return 'dots';
   if ('([{⟨⌊⌈'.includes(character)) return 'open';
-  if (')]}⟩⌋⌉!'.includes(character)) return 'close';
+  if (')]}⟩⌋⌉'.includes(character)) return 'close';
   return 'plain';
 }
 
 /** Letters a math run slants: Latin and Greek. */
-const LETTER = /^[A-Za-z\u0391-\u03c9\u03d1\u03d5\u03d6\u03f1\u03f5]$/;
+const LETTER = /^[A-Za-zıȷ\u0391-\u03c9\u03d1\u03d5\u03d6\u03f1\u03f5]$/;
 
 /** The code point Cambria Math keeps an italic letter's own glyph under. */
 function italicCode(character: string): number {
   const code = character.codePointAt(0)!;
   if (character === 'h') return 0x210e;
+  if (character === 'ı') return 0x1d6a4;
+  if (character === 'ȷ') return 0x1d6a5;
   if (code >= 0x41 && code <= 0x5a) return 0x1d434 + code - 0x41;
   if (code >= 0x61 && code <= 0x7a) return 0x1d44e + code - 0x61;
   if (code >= 0x391 && code <= 0x3a9) return 0x1d6e2 + code - 0x391;
@@ -410,6 +463,8 @@ interface Style {
   level: Level;
   /** Inside an equation of its own: fractions in fractions keep their size. */
   roomy: boolean;
+  /** Inside something that has an accent over it. */
+  accented?: boolean;
 }
 
 type Draw = (x: number, baseline: number, out: DrawOp[]) => void;
@@ -419,16 +474,23 @@ interface Box {
   /** Ink above and below the baseline. */
   height: number;
   depth: number;
-  /** Offsets of a superscript and a subscript set after it. */
-  sup: number;
-  sub: number;
+  /** How far its last letter leans past its width. */
+  slant: number;
+  /** Its first and last glyph, for the scripts that fit around them. */
+  first?: Edge;
+  last?: Edge;
+  /** A fraction, or brackets grown tall: it keeps clear of its neighbours. */
+  tall?: boolean;
   draw: Draw;
+}
+
+interface Edge {
+  glyph: Glyph;
+  size: number;
 }
 
 interface Atom extends Box {
   kind: Kind;
-  /** A slanted letter. */
-  leans?: boolean;
   /** A lone character: scripts sit at their standard shifts. */
   simple: boolean;
   /** Adjacent text of the same look is drawn as one string. */
@@ -443,7 +505,7 @@ function sizeAt(size: number, level: Level): number {
 
 const smaller = (level: Level): Level => (level < 2 ? 2 : 3);
 const colorOf = (props: RunProps) => props.color ?? '#000000';
-const EMPTY: Box = { width: 0, height: 0, depth: 0, sup: 0, sub: 0, draw: () => {} };
+const EMPTY: Box = { width: 0, height: 0, depth: 0, slant: 0, draw: () => {} };
 
 const f = (value: number) => value.toFixed(3);
 
@@ -475,26 +537,32 @@ class MathSetter {
   /* ------------------------------------------------------- characters */
 
   private character(raw: string, asked: Letters, props: RunProps, style: Style): Atom {
-    const { character, letters } = normalise(raw, asked);
+    const { character: plain, letters } = normalise(raw, asked);
+    // Under an accent i and j lose their dot.
+    const dotless = style.accented && (plain === 'i' ? 'ı' : plain === 'j' ? 'ȷ' : undefined);
+    const character = dotless || plain;
     const size = sizeAt(props.size ?? style.size, style.level);
     const slanted = LETTER.test(character) && (letters === 'italic' || letters === 'boldItalic');
     const bold = letters === 'bold' || letters === 'boldItalic';
     const kind = kindOf(character);
-    const known = glyphFor(slanted ? italicCode(character) : character.codePointAt(0)!);
+    const known = glyphFor(slanted ? italicCode(character) : character.codePointAt(0)!, style.level);
     const { text, face } = this.drawable(character, this.context.face(faceProps(slanted ? (bold ? 'boldItalic' : 'italic') : bold ? 'bold' : 'upright')));
-    const width = (known?.width ?? face.width(text, 1)) * (style.level > 1 && !/[+−=<>]/.test(character) ? SCRIPT_WIDTH[style.level as 2 | 3][slanted ? 0 : 1] : 1) * size;
+    const width = (known?.width ?? face.width(text, 1)) * size;
     const natural = face.width(text, size);
-    const inset = kind === 'plain' && width > natural * MAX_STRETCH ? (width - natural) / 2 : 0;
-    const measured = known ?? { width: face.width(text, 1), height: 0.7, depth: 0.2, sup: 0, sub: 0 };
+    // Scripts are cut wider: only what the letter itself is stretched counts.
+    const wider = known && style.level > 1 ? known.width / (glyphFor(slanted ? italicCode(character) : character.codePointAt(0)!)?.width || known.width) : 1;
+    const inset = kind === 'plain' && width > natural * MAX_STRETCH * wider ? (width - natural) / 2 : 0;
+    const measured = known ?? { width: face.width(text, 1), height: 0.7, depth: 0.2, slant: 0 };
+    const edge = { glyph: measured, size };
     return {
       kind,
       simple: true,
-      leans: slanted,
       width,
       height: kind === 'space' ? 0 : measured.height * size,
       depth: kind === 'space' ? 0 : measured.depth * size,
-      sup: measured.sup * size,
-      sub: measured.sub * size,
+      slant: measured.slant * size,
+      first: edge,
+      last: edge,
       draw: () => {},
       // Dots standing in for centred ones are lifted to the axis.
       text: kind === 'space' ? undefined : { text, face, size, color: colorOf(props), rise: character === '⋯' ? K.axis * size : 0, inset },
@@ -525,13 +593,12 @@ class MathSetter {
     }
     width *= size;
     return {
-      kind: 'plain',
+      kind: 'text',
       simple: false,
       width,
       height: 0.7 * size,
       depth: 0.2 * size,
-      sup: 0,
-      sub: 0,
+      slant: 0,
       draw: (x, y, out) => {
         if (shown.trim()) out.push({ kind: 'text', x, y, text: shown, face, size, color: colorOf(props), width });
       },
@@ -549,33 +616,69 @@ class MathSetter {
         else for (const character of node.text.replace(/[\u2061-\u2064\u200b-\u200d\ufeff]/g, '')) out.push(this.character(character, node.letters, node.props, style));
       } else if (node.k !== 'break') out.push(this.compound(node, style));
     }
-    // A slanting letter keeps clear of what follows, unless that slants too.
+    // A comma or point before a digit belongs to a number, 0,5 or ,5, unless
+    // it ends something else: x,5 is a list.
+    const at = (index: number) => out[index]?.text?.text ?? '';
     out.forEach((atom, index) => {
-      if (atom.leans && !out[index + 1]?.leans) atom.width += LEAN * sizeAt(style.size, style.level);
+      if (!/^[,.]$/.test(at(index)) || !/^\d$/.test(at(index + 1))) return;
+      const before = out[index - 1];
+      if (before && ((before.text || before.kind === 'space') && !LETTER.test(at(index - 1)) && !/^[%!]$/.test(at(index - 1)))) atom.kind = 'plain';
+    });
+    // One space typed behind a comma is the space the comma keeps anyway;
+    // with more of them, those spaces are all there is.
+    out.forEach((atom, index) => {
+      if (atom.kind !== 'comma' || !/^[,.]$/.test(at(index))) return;
+      let next = index + 1;
+      while (out[next]?.kind === 'space') next++;
+      const typed = next - index - 1;
+      if (typed > (at(index) === '.' ? 1 : 2)) atom.kind = 'plain';
+      else if (typed === 1 && out[next] && out[next].kind !== 'text') out[index + 1].width = 0;
     });
     // A sign with nothing to its left to work on is not an operation: the
     // minus of −a stands close to its a. A | opens where an operand is due.
     let before: Kind | null = null;
     out.forEach((atom, index) => {
       if (atom.kind === 'space') return;
-      const due = before === null || before === 'binary' || before === 'relation' || before === 'open' || before === 'comma' || before === 'operator';
-      if (atom.kind === 'binary' && (due || !out.slice(index + 1).some((next) => next.kind !== 'space'))) atom.kind = 'plain';
-      if (atom.text?.text === '|') atom.kind = due ? 'open' : 'close';
-      // 0,5 and 1:2 are one number.
-      if (atom.kind === 'comma' && /^\d$/.test(out[index - 1]?.text?.text ?? '') && /^\d$/.test(out[index + 1]?.text?.text ?? '')) atom.kind = 'plain';
+      const due = before === null || ['binary', 'relation', 'open', 'comma', 'slash'].includes(before);
+      const next = out.slice(index + 1).find((other) => other.kind !== 'space')?.kind;
+      if (atom.kind === 'binary' && /^[+−±∓]$/.test(at(index)) && (due || next === 'close' || next === 'comma')) atom.kind = 'plain';
+      if (at(index) === '|') atom.kind = due ? 'open' : 'plain';
       before = atom.kind;
     });
     return out;
   }
 
-  /** Space between two neighbours, points. Scripts are set tight. */
+  /** Space between two neighbours, points. Scripts are set tight, but for sums and functions. */
   private gap(left: Atom, right: Atom, style: Style): number {
-    if (style.level > 1) return 0;
-    const em = style.size / 18;
-    if (left.kind === 'comma') return 3 * em;
-    if (left.kind === 'relation' || right.kind === 'relation') return left.kind === right.kind ? 0 : right.kind === 'comma' ? 0 : 5 * em;
-    if (left.kind === 'binary' || right.kind === 'binary') return 4 * em;
-    return 0;
+    const thin = sizeAt(style.size, style.level) / 6;
+    const [a, b] = [left.kind, right.kind];
+    if (style.level > 1) return b === 'operator' && !['open', 'relation', 'comma'].includes(a) ? thin : 0;
+    const large = (kind: Kind) => kind === 'block' || kind === 'operator';
+    if (a === 'open') return 0;
+    if (b === 'close') return a === 'comma' || a === 'dots' ? thin : 0;
+    if (a === 'slash') return large(b) || b === 'dots' ? thin : 0;
+    if (b === 'slash') return large(a) ? thin : 0;
+    if (a === 'comma') return b === 'binary' || (b === 'text' && left.text?.text !== ';') ? 0 : thin;
+    if (a === 'relation' || b === 'relation') return a === b || b === 'comma' || a === 'binary' || b === 'binary' ? 0 : (thin * 5) / 3;
+    if (a === 'binary' || b === 'binary') return a === b || b === 'comma' ? 0 : a === 'dots' ? thin : (thin * 4) / 3;
+    if (large(a) || large(b) || a === 'dots' || b === 'dots') return thin;
+    return a === 'factorial' && b !== 'comma' && b !== 'factorial' ? thin : 0;
+  }
+
+  /** The same for one of a row: typed spaces come on top of what their neighbours keep. */
+  private gapBefore(atoms: Atom[], index: number, style: Style): number {
+    if (index === 0 || atoms[index].kind === 'space') return 0;
+    let left = index - 1;
+    while (left > 0 && atoms[left].kind === 'space') left--;
+    // A colon keeps no space of its own where one is typed.
+    if (left < index - 1 && atoms[left].text?.text === ':') return 0;
+    return this.gap(atoms[left], atoms[index], style);
+  }
+
+  /** A slanting letter keeps clear of what follows, unless that is a letter or digit too. */
+  private lean(left: Atom, right: Atom): number {
+    if (left.kind === 'operator') return left.slant;
+    return left.text && right.kind !== 'text' && !(right.text && right.kind === 'plain' && !/^[|,.]$/.test(right.text.text)) ? left.slant : 0;
   }
 
   pack(atoms: Atom[], style: Style): Box {
@@ -585,7 +688,7 @@ class MathSetter {
     let height = 0;
     let depth = 0;
     atoms.forEach((atom, index) => {
-      if (index > 0) x += this.gap(atoms[index - 1], atom, style);
+      if (index > 0) x += this.gapBefore(atoms, index, style) + this.lean(atoms[index - 1], atom);
       at.push(x);
       x += atom.width;
       height = Math.max(height, atom.height);
@@ -596,8 +699,9 @@ class MathSetter {
       width: x,
       height,
       depth,
-      sup: last.sup,
-      sub: last.sub,
+      slant: last.slant,
+      first: atoms[0].first,
+      last: last.last,
       draw: (ox, oy, out) => {
         for (let index = 0; index < atoms.length; index++) {
           const atom = atoms[index];
@@ -617,7 +721,7 @@ class MathSetter {
             end++;
           }
           const { face, size, color, rise, inset } = atom.text;
-          const wide = at[end] + atoms[end].width - at[index] - (atoms[end].leans && !atoms[end + 1]?.leans ? LEAN * size : 0);
+          const wide = at[end] + atoms[end].width - at[index];
           out.push({ kind: 'text', x: ox + at[index] + inset, y: oy - rise, text, face, size, color, width: wide - 2 * inset });
           index = end;
         }
@@ -633,7 +737,8 @@ class MathSetter {
 
   private compound(node: Exclude<MathNode, { k: 'run' | 'break' }>, style: Style): Atom {
     const box = this.build(node, style);
-    return { ...box, kind: 'plain', simple: false };
+    const operator = node.k === 'nary' || node.k === 'function';
+    return { ...box, kind: operator ? 'operator' : box.tall ? 'block' : 'plain', simple: false };
   }
 
   private build(node: Exclude<MathNode, { k: 'run' | 'break' }>, style: Style): Box {
@@ -658,14 +763,13 @@ class MathSetter {
         const body = this.row(node.body, style);
         const thick = K.rule * em;
         const reach = (node.above ? body.height : body.depth) + K.barGap * em;
-        const line = bar(0, node.above ? -reach - thick : reach, body.width + body.sup, thick, node.props);
+        const line = bar(0, node.above ? -reach - thick : reach, body.width + body.slant, thick, node.props);
         return {
           ...body,
-          width: body.width + Math.max(0, body.sup),
+          width: body.width + body.slant,
           height: node.above ? reach + 2 * thick : body.height,
           depth: node.above ? body.depth : reach + 2 * thick,
-          sup: 0,
-          sub: 0,
+          slant: 0,
           draw: together([body, 0, 0], [line, 0, 0]),
         };
       }
@@ -692,8 +796,7 @@ class MathSetter {
           width,
           height: node.above ? body.height + edge + tall : body.height,
           depth: node.above ? body.depth : body.depth + edge + tall,
-          sup: 0,
-          sub: 0,
+          slant: 0,
           draw: together([body, dx, 0], [mark, 0, from]),
         };
       }
@@ -712,7 +815,7 @@ class MathSetter {
         add(node.sides.bottom, bar(0, depth - thick, width, thick, node.props));
         add(node.sides.left, bar(0, -height, thick, height + depth, node.props));
         add(node.sides.right, bar(width - thick, -height, thick, height + depth, node.props));
-        return { width, height, depth, sup: 0, sub: 0, draw: together([body, side, 0], ...lines) };
+        return { width, height, depth, slant: 0, draw: together([body, side, 0], ...lines) };
       }
 
       case 'phantom': {
@@ -728,7 +831,7 @@ class MathSetter {
     let first: MathNode | undefined = nodes[0];
     while (first?.k === 'script') first = first.base[0];
     const opens = first?.k === 'fence' || (first?.k === 'run' && kindOf(first.text.charAt(0)) === 'open');
-    return this.beside(head, opens || style.level > 1 ? 0 : style.size / 6, this.pack(atoms, style));
+    return this.beside(head, opens ? 0 : sizeAt(style.size, style.level) / 6, this.pack(atoms, style));
   }
 
   private beside(left: Box, gap: number, right: Box): Box {
@@ -736,8 +839,9 @@ class MathSetter {
       width: left.width + gap + right.width,
       height: Math.max(left.height, right.height),
       depth: Math.max(left.depth, right.depth),
-      sup: right.sup,
-      sub: right.sub,
+      slant: right.slant,
+      first: left.first,
+      last: right.last,
       draw: together([left, 0, 0], [right, left.width + gap, 0]),
     };
   }
@@ -745,8 +849,6 @@ class MathSetter {
   private script(node: Extract<MathNode, { k: 'script' }>, style: Style, em: number): Box {
     const inner = { ...style, level: smaller(style.level) };
     const atoms = this.atoms(node.base, style);
-    const last = atoms[atoms.length - 1];
-    if (last?.leans) last.width -= LEAN * em;
     const base = this.pack(atoms, style);
     const sub = node.sub && this.row(node.sub, inner);
     // A prime is made to stand at the top of a letter as it is.
@@ -764,18 +866,36 @@ class MathSetter {
         width: wide + after + base.width,
         height,
         depth,
+      tall: atoms[atoms.length - 1]?.kind === 'block',
         draw: together([sub ?? EMPTY, wide - (sub?.width ?? 0), down], [sup ?? EMPTY, wide - (sup?.width ?? 0), -up], [base, wide + after, 0]),
       };
     }
-    const width = Math.max(base.width, sub ? base.width + base.sub + sub.width : 0, sup ? base.width + base.sup + sup.width : 0) + after;
+    // Scripts move in under and over a slanting letter as its corners allow.
+    const under = sub ? this.corner(base, sub, 'bottom', down) : 0;
+    const over = sup ? base.slant + (prime ? 0 : this.corner(base, sup, 'top', up)) : 0;
+    const width = Math.max(base.width, sub ? base.width + under + sub.width + sub.slant : 0, sup ? base.width + over + sup.width + sup.slant : 0) + after;
     return {
       width,
       height,
       depth,
-      sup: 0,
-      sub: 0,
-      draw: together([base, 0, 0], [sub ?? EMPTY, base.width + base.sub, down], [sup ?? EMPTY, base.width + base.sup, -up]),
+      tall: atoms[atoms.length - 1]?.kind === 'block',
+      slant: 0,
+      draw: together([base, 0, 0], [sub ?? EMPTY, base.width + under, down], [sup ?? EMPTY, base.width + over, -up]),
     };
+  }
+
+  /**
+   * The distance between a letter and its script. Both say how near the other
+   * may come at each height; it is asked where the script ends and where the
+   * letter does, and the wider answer holds.
+   */
+  private corner(base: Box, script: Box, at: 'top' | 'bottom', shift: number): number {
+    const [right, left]: [Side, Side] = at === 'top' ? ['topRight', 'bottomLeft'] : ['bottomRight', 'topLeft'];
+    const raised = at === 'top' ? shift : -shift;
+    const { last } = base;
+    const { first } = script;
+    const ends = at === 'top' ? [raised - script.depth, (last?.glyph.height ?? 0) * (last?.size ?? 0)] : [raised + script.height, -(last?.glyph.depth ?? 0) * (last?.size ?? 0)];
+    return Math.max(...ends.map((height) => cornerAt(last, right, height) + cornerAt(first, left, height - raised)));
   }
 
   /** How far scripts are raised and lowered beside what carries them. */
@@ -807,8 +927,7 @@ class MathSetter {
       width,
       height: over ? up + over.height : body.height,
       depth: under ? down + under.depth : body.depth,
-      sup: 0,
-      sub: 0,
+      slant: 0,
       draw: together(
         [body, centre - body.width / 2, 0],
         [under ?? EMPTY, centre - (under?.width ?? 0) / 2 - slant / 2, down],
@@ -829,8 +948,7 @@ class MathSetter {
         width: x2 + bottom.width,
         height: Math.max(slash.height, up + top.height),
         depth: Math.max(slash.depth, down + bottom.depth),
-        sup: 0,
-        sub: 0,
+        slant: 0,
         draw: together([top, 0, -up], [slash, x1, down / 4], [bottom, x2, down]),
       };
     }
@@ -847,8 +965,8 @@ class MathSetter {
     let down = (display ? K.bottomDownDisplay : barred ? K.bottomDown : K.stackDown) * em;
     up = Math.max(up, axis + half + gap + top.depth);
     down = Math.max(down, bottom.height + gap + half - axis);
-    const topWidth = top.width + Math.max(0, top.sup);
-    const bottomWidth = bottom.width + Math.max(0, bottom.sup);
+    const topWidth = top.width + top.slant;
+    const bottomWidth = bottom.width + bottom.slant;
     // The rule of a fraction reaches past that of a fraction inside it.
     const nested = [node.top, node.bottom].some((part) => part.length === 1 && part[0].k === 'fraction');
     const width = Math.max(topWidth, bottomWidth) + (nested ? 0.2 * style.size : 0);
@@ -856,8 +974,8 @@ class MathSetter {
       width,
       height: up + top.height,
       depth: down + bottom.depth,
-      sup: 0,
-      sub: 0,
+      slant: 0,
+      tall: true,
       draw: together(
         [top, (width - topWidth) / 2, -up],
         [barred ? bar(0, -axis - half, width, 2 * half, node.props) : EMPTY, 0, 0],
@@ -883,11 +1001,10 @@ class MathSetter {
       // A small sum carries its limits like a letter does.
       const { up, down } = !display && integral ? { up: 0.61 * em, down: 0.41 * em } : this.shifts(sign, !display, sub, sup, em);
       head = {
-        width: Math.max(sign.width, sub ? sign.width - slant + sub.width : 0, sup ? sign.width + sup.width : 0) + (sub || sup ? K.scriptSpace * em : 0),
+        width: Math.max(sign.width, sub ? sign.width - slant + sub.width + sub.slant : 0, sup ? sign.width + sup.width + sup.slant : 0),
         height: Math.max(sign.height, sup ? up + sup.height : 0),
         depth: Math.max(sign.depth, sub ? down + sub.depth : 0),
-        sup: 0,
-        sub: 0,
+        slant: 0,
         draw: together([sign, 0, 0], [sub ?? EMPTY, sign.width - slant, down], [sup ?? EMPTY, sign.width, -up]),
       };
     }
@@ -915,8 +1032,7 @@ class MathSetter {
       width,
       height,
       depth,
-      sup: 0,
-      sub: 0,
+      slant: 0,
       draw: (x, y, out) => {
         for (let index = 0; index < strokes; index++) {
           out.push({ kind: 'text', x: x + step * index + inset, y: y + depth + ink.bottom * scale, text, face, size: scale, color: colorOf(props), width: drawn });
@@ -943,8 +1059,11 @@ class MathSetter {
     const parts = node.parts.map((part) => this.row(part, style));
     const height = Math.max(0, ...parts.map((part) => part.height));
     const depth = Math.max(0, ...parts.map((part) => part.depth));
-    const reach = node.grow ? height + depth : 0;
-    const bracket = (character: string) => this.bracket(character, reach, node.props, style, em);
+    const axis = K.axis * em;
+    const reach = node.grow ? 2 * Math.max(height - axis, depth + axis) : 0;
+    // Brackets in brackets of the same kind: the outer ones are a size larger.
+    const nested = node.grow && node.parts.some((part) => part.some((inner) => inner.k === 'fence' && inner.open === node.open && inner.close === node.close));
+    const bracket = (character: string) => this.bracket(character, reach, nested ? 1 : 0, node.props, style, em);
 
     const boxes: Box[] = [bracket(node.open)];
     parts.forEach((part, index) => {
@@ -952,18 +1071,19 @@ class MathSetter {
       boxes.push(part);
     });
     boxes.push(bracket(node.close));
-    return { ...boxes.reduce((left, right) => this.beside(left, 0, right)), sup: 0, sub: 0 };
+    const box = boxes.reduce((left, right) => this.beside(left, left.slant, right));
+    return { ...box, slant: 0, tall: boxes[0].tall || boxes[boxes.length - 1].tall };
   }
 
-  private bracket(character: string, reach: number, props: RunProps, style: Style, em: number): Box {
+  private bracket(character: string, reach: number, least: number, props: RunProps, style: Style, em: number): Box {
     if (!character) return EMPTY;
     const twin = { ')': '(', ']': '[', '}': '{', '⟩': '⟨', '⌋': '⌊', '⌉': '⌊', '⌈': '⌊', '∥': '‖' }[character] ?? character;
     const sizes = sizesOf(twin);
-    const plain = !/[⟨⌊‖]/.test(twin);
-    if (!sizes || (plain && reach <= (sizes[0].height + sizes[0].depth) * em)) return this.pack([this.character(character, 'upright', props, style)], style);
+    const need = Math.max(FENCE_COVER * reach, reach - FENCE_SHORT * em);
+    const tallest = sizes?.[sizes.length - 1];
+    const chosen = sizes?.find((size, index) => index >= least && (size.height + size.depth) * em >= need) ?? { ...(tallest ?? { width: 0 }), height: need / em / 2, depth: need / em / 2 };
+    if (!sizes || (chosen === sizes[0] && !/[⟨⌊‖]/.test(twin))) return this.pack([this.character(character, 'upright', props, style)], style);
 
-    const need = reach <= em ? 0 : Math.max(FENCE_COVER * reach, K.fenceMin * em);
-    const chosen = sizes.find((size) => (size.height + size.depth) * em >= need) ?? { ...sizes[sizes.length - 1], height: need / em / 2, depth: need / em / 2 };
     const tall = (chosen.height + chosen.depth) * em;
     const width = chosen.width * em;
     const top = -K.axis * em - tall / 2;
@@ -971,8 +1091,8 @@ class MathSetter {
       width,
       height: -top,
       depth: tall + top,
-      sup: 0,
-      sub: 0,
+      slant: 0,
+      tall: reach > FENCE_TALL * em,
       draw: shape(outline(character, width, top, tall, em), props),
     };
   }
@@ -1000,50 +1120,47 @@ class MathSetter {
   /* ------------------------------------------------- matrices, arrays */
 
   private grid(node: Extract<MathNode, { k: 'grid' }>, style: Style, em: number): Box {
-    const inner: Style = node.equations || style.level > 0 ? style : { ...style, level: 1 };
     const rows = node.rows.map((row) => {
-      if (!node.equations) return row.map((cell) => this.row(cell, inner));
+      if (!node.equations) return row.map((cell) => this.row(cell, style));
       // A row of an array is one equation: signs at its & marks keep their space.
-      const atoms = this.atoms(row.flat(), inner);
+      const atoms = this.atoms(row.flat(), style);
       let from = 0;
       return row.map((cell) => {
-        const to = from + this.atoms(cell, inner).length;
-        const box = this.pack(atoms.slice(from, to), inner);
-        const lead = from > 0 && from < to ? this.gap(atoms[from - 1], atoms[from], inner) : 0;
+        const to = from + this.atoms(cell, style).length;
+        const box = this.pack(atoms.slice(from, to), style);
+        const lead = from > 0 && from < to ? this.gapBefore(atoms, from, style) + this.lean(atoms[from - 1], atoms[from]) : 0;
         from = to;
         return lead > 0 ? { ...box, width: box.width + lead, draw: together([box, lead, 0]) } : box;
       });
     });
     const widths: number[] = [];
-    for (const row of rows) row.forEach((cell, index) => (widths[index] = Math.max(widths[index] ?? 0, cell.width)));
+    for (const row of rows) row.forEach((cell, index) => (widths[index] = Math.max(widths[index] ?? 0, cell.width + cell.slant)));
     // Equations line up at their & marks: right of one, left of the next.
     const aligned = node.equations && widths.length > 1;
     const space = node.equations ? 0 : em;
 
     const placed: [Box, number, number][] = [];
+    const heights = rows.map((row) => Math.max(0, ...row.map((cell) => cell.height)));
+    const depths = rows.map((row) => Math.max(0, ...row.map((cell) => cell.depth)));
     let y = 0;
-    let highest = Infinity;
-    let lowest = 0;
     rows.forEach((row, index) => {
-      const up = Math.max(K.strutUp * em, ...row.map((cell) => cell.height + (index > 0 ? 0.1 * em : 0)));
-      const down = Math.max(K.strutDown * em, ...row.map((cell) => cell.depth));
+      // Rows stand a line apart, or further where what they hold needs it.
+      if (index > 0) y += Math.max((K.strutUp + K.strutDown) * em, depths[index - 1] + K.rowGap * em + heights[index]);
       let x = 0;
       row.forEach((cell, column) => {
         const side = aligned ? (column % 2 === 0 ? 'right' : 'left') : (node.align[column] ?? 'center');
         const slack = widths[column] - cell.width;
-        highest = Math.min(highest, y + up - cell.height);
-        lowest = Math.max(lowest, y + up + cell.depth);
-        placed.push([cell, x + (side === 'right' ? slack : side === 'left' ? 0 : slack / 2), y + up]);
+        placed.push([cell, x + (side === 'right' ? slack : side === 'left' ? 0 : slack / 2), y]);
         x += widths[column] + space;
       });
-      y += up + down;
     });
     const width = widths.reduce((sum, value) => sum + value, 0) + space * Math.max(0, widths.length - 1);
-    // Matrices are centred on the axis, equation arrays a little above it.
-    const top = y / 2 + (node.equations ? 0.42 : 0.3) * em;
-    const box: Box = { width, height: Math.max(0, top - highest), depth: Math.max(0, lowest - top), sup: 0, sub: 0, draw: (ox, oy, out) => placed.forEach(([cell, x, dy]) => cell.draw(ox + x, oy - top + dy, out)) };
+    // What the rows show, top to bottom, is centred on the axis.
+    const half = (heights[0] + y + depths[depths.length - 1]) / 2;
+    const top = half + K.axis * em - heights[0];
+    const box: Box = { width, height: half + K.axis * em, depth: Math.max(0, half - K.axis * em), slant: 0, draw: (ox, oy, out) => placed.forEach(([cell, x, dy]) => cell.draw(ox + x, oy - top + dy, out)) };
     const tag = node.tags.find((entry) => entry);
-    return tag ? this.beside(box, 2 * em, this.row(tag, inner)) : box;
+    return tag ? this.beside(box, 2 * em, this.row(tag, style)) : box;
   }
 
   /* --------------------------------------------------- roots, accents */
@@ -1057,7 +1174,7 @@ class MathSetter {
     const tall = Math.max(need, (chosen.height + chosen.depth) * em);
     const top = -(body.height + K.rootGap * em + thick + (tall - need) / 2);
     const wide = chosen.width * em;
-    const width = body.width + Math.max(0, body.sup);
+    const width = body.width + body.slant;
 
     const degree = node.degree && this.row(node.degree, { ...style, level: 3 });
     const x = degree ? Math.max(0, K.rule * em + degree.width - (640 / 2048) * em) : 0;
@@ -1087,18 +1204,20 @@ class MathSetter {
       width: x + wide + width,
       height: Math.max(-top + thick, degree ? lift + degree.height : 0),
       depth: Math.max(body.depth, bottom),
-      sup: 0,
-      sub: 0,
+      slant: 0,
       draw: together([degree ?? EMPTY, 0, -lift], [sign, x, 0], [body, x + wide, 0]),
     };
   }
 
   private accent(node: Extract<MathNode, { k: 'accent' }>, style: Style, em: number): Box {
-    const body = this.row(node.body, style);
-    const box = { ...body, height: body.height + 0.24 * em };
-    if (!node.mark) return body;
+    if (!node.mark) return this.row(node.body, style);
+    const atoms = this.atoms(node.body, { ...style, accented: true });
+    const body = this.pack(atoms, style);
+    // An accented fraction still keeps clear of its neighbours.
+    const tall = atoms.length === 1 && atoms[0].kind === 'block';
+    const box = { ...body, width: body.width + body.slant, slant: 0, height: body.height + 0.24 * em, tall };
     if ('\u0304\u0305¯‾'.includes(node.mark)) {
-      return { ...box, draw: together([body, 0, 0], [bar(body.sup, -body.height - 0.16 * em, body.width, K.rule * em, node.props), 0, 0]) };
+      return { ...box, draw: together([body, 0, 0], [bar(body.slant, -body.height - 0.16 * em, body.width, K.rule * em, node.props), 0, 0]) };
     }
     if ('\u20d6\u20d7\u20e1→←'.includes(node.mark)) {
       const arrow = this.lying(node.mark === '\u20d6' || node.mark === '←' ? '←' : node.mark === '\u20e1' ? '↔' : '→', Math.max(body.width, 0.45 * em), 0.2 * em, -1, em, node.props);
@@ -1108,7 +1227,7 @@ class MathSetter {
     const { text, face } = this.drawable(mark, this.context.face(faceProps('upright')));
     const ink = face.extent(text.codePointAt(0)!);
     // Over the middle of the letter as it leans, just clear of its top.
-    const centre = body.width / 2 + body.sup / 2;
+    const centre = body.width / 2 + body.slant / 2;
     const rise = Math.max(0, body.height + 0.05 * em - ink.bottom * em);
     return {
       ...box,
@@ -1137,12 +1256,12 @@ class MathSetter {
       if (atoms[index].kind === 'space') continue;
       let last = index - 1;
       while (last > 0 && atoms[last].kind === 'space') last--;
-      if (['binary', 'relation', 'comma'].includes(atoms[last].kind)) cuts.push(index);
+      if (['binary', 'relation', 'comma'].includes(atoms[last].kind) && atoms[last].text?.text !== '.') cuts.push(index);
     }
     return cuts.map((from, index) => {
       const to = cuts[index + 1] ?? atoms.length;
       const box = this.pack(atoms.slice(from, to), style);
-      const gap = to < atoms.length ? this.gap(atoms[to - 1], atoms[to], style) : 0;
+      const gap = to < atoms.length ? this.gapBefore(atoms, to, style) + this.lean(atoms[to - 1], atoms[to]) : 0;
       let trail = gap;
       for (let last = to - 1; last > from && atoms[last].kind === 'space'; last--) trail += atoms[last].width;
       return { ...box, width: box.width + gap, trail };

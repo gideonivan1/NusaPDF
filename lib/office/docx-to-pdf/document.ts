@@ -53,7 +53,7 @@ export type Inline =
   | { kind: 'tab'; props: RunProps; ptab?: { align: 'left' | 'center' | 'right'; relativeTo: 'margin' | 'indent' } }
   | { kind: 'break'; type: 'line' | 'page' | 'column'; props: RunProps }
   | { kind: 'field'; field: 'PAGE' | 'NUMPAGES'; props: RunProps }
-  | { kind: 'image'; width: number; height: number; image: string; crop?: Crop; props: RunProps }
+  | { kind: 'image'; width: number; height: number; image: string; crop?: Crop; around: Sides; props: RunProps }
   | {
       kind: 'math';
       nodes: MathNode[];
@@ -69,6 +69,21 @@ export interface ListLabel {
   props: RunProps;
   suffix: 'tab' | 'space' | 'nothing';
   align: 'left' | 'center' | 'right';
+}
+
+/** Room on each side of something, points. */
+export interface Sides {
+  top: number;
+  bottom: number;
+  left: number;
+  right: number;
+}
+
+/** Room a drawing's effects take around it: a shadow, a bevel. */
+function effectSides(frame: Element | undefined): Sides {
+  const effect = child(frame, 'effectExtent');
+  const side = (name: string) => emu(num(attr(effect, name))) ?? 0;
+  return { top: side('t'), bottom: side('b'), left: side('l'), right: side('r') };
 }
 
 export interface Paragraph {
@@ -171,7 +186,7 @@ export interface Anchor {
    * points: the wrap polygon for tight and through wrapping, the effect
    * extent (shadows, glow) otherwise.
    */
-  outset: { top: number; bottom: number; left: number; right: number };
+  outset: Sides;
   /** Tight and through wrapping: the outline text follows, points from the object's top left. */
   polygon?: { x: number; y: number }[];
   shapes: Shape[];
@@ -754,6 +769,11 @@ class Parser {
         const tcPr = child(cellNode, 'tcPr');
         const vMerge = child(tcPr, 'vMerge');
         const vAlign = val(child(tcPr, 'vAlign'));
+        const blocks = this.blocks(cellNode, cellContext);
+        // "Hide end of cell mark": an empty last paragraph, which is only
+        // there because a cell ends in one, takes no room.
+        const end = blocks[blocks.length - 1];
+        if (toggle(child(tcPr, 'hideMark')) && end?.kind === 'paragraph' && end.inlines.length === 0 && !end.label && !end.boxes) blocks.pop();
         row.cells.push({
           span: num(val(child(tcPr, 'gridSpan'))) ?? 1,
           vMerge: vMerge ? (val(vMerge) === 'restart' ? 'restart' : 'continue') : undefined,
@@ -761,7 +781,7 @@ class Parser {
           shading: shadingColor(child(tcPr, 'shd')),
           vAlign: vAlign === 'center' ? 'center' : vAlign === 'bottom' ? 'bottom' : 'top',
           margins: parseCellMargins(child(tcPr, 'tcMar')),
-          blocks: this.blocks(cellNode, cellContext),
+          blocks,
         });
       }
 
@@ -821,7 +841,7 @@ class Parser {
     if (inline) {
       const picture = shapes.length === 1 && shapes[0].kind === 'picture' ? shapes[0] : undefined;
       if (picture) {
-        out.push({ kind: 'image', width, height, image: picture.image, crop: picture.crop, props });
+        out.push({ kind: 'image', width, height, image: picture.image, crop: picture.crop, around: effectSides(inline), props });
       } else if (shapes.length > 0) {
         // An inline shape or group: carried as an anchor at the text position.
         out.push({
@@ -880,13 +900,7 @@ class Parser {
         outset.bottom = Math.max(0, ((Math.max(...ys) - 21600) / 21600) * height);
       }
     } else {
-      const effect = child(anchor, 'effectExtent');
-      if (effect) {
-        outset.left = emu(num(attr(effect, 'l'))) ?? 0;
-        outset.right = emu(num(attr(effect, 'r'))) ?? 0;
-        outset.top = emu(num(attr(effect, 't'))) ?? 0;
-        outset.bottom = emu(num(attr(effect, 'b'))) ?? 0;
-      }
+      Object.assign(outset, effectSides(anchor));
     }
 
     const simple = attr(anchor, 'simplePos') === '1';

@@ -11,7 +11,7 @@
 
 import type { LineCapStyle } from 'pdf-lib';
 import { lineEnds, outline, place, textRect, toSvg } from '../geometry';
-import type { Anchor, Block, Cell, DocxDocument, Inline, Paragraph, Section, Shape, Table } from './document';
+import type { Anchor, Block, Cell, DocxDocument, Inline, Paragraph, Section, Shape, Sides, Table } from './document';
 import { Face, fileFor, mapSymbols, symbolMetrics, widthTable } from './fonts';
 import { setMath, type MathAlign, type MathPiece } from './math';
 import { formatNumber, type BorderLine, type CellMargins, type ParaProps, type RunProps, type TabStop } from './styles';
@@ -90,6 +90,22 @@ const EXACT_BASELINE = 0.8;
  */
 const MIN_SPACE_RATIO = 0.75;
 
+/**
+ * And only if the line would come out worse without the word: leaving it off
+ * has to widen the spaces at least twice as much as taking it squeezes them.
+ * Measured with short last words: 14% was taken against 30%, 15% refused
+ * against 28%.
+ */
+const STRETCH_OVER_SQUEEZE = 2;
+
+/**
+ * In a document whose default East Asian font is one, Word justifies a line
+ * with an equation on it as if the equation were East Asian text: the place
+ * where it meets the words widens too, typed space or not, but by this much
+ * less than the spaces between words do. Ems, measured at 8 and 12 points.
+ */
+const EQUATION_EDGE = 0.104;
+
 /** Stacking order that puts headers and footers under body drawings. */
 const CHROME_ORDER = -1e12;
 
@@ -130,8 +146,10 @@ interface BreakItem {
 
 interface ImageItem {
   t: 'image';
+  /** With the room its effects take around it, which text keeps clear of too. */
   width: number;
   height: number;
+  around: Sides;
   image: string;
   crop?: { left: number; top: number; right: number; bottom: number };
   glue: boolean;
@@ -164,6 +182,10 @@ interface Placed {
   /** Where an equation's number goes, from the equation's start. */
   tag?: number;
 }
+
+const isSpace = ({ item }: Placed) => item.t === 'text' && item.space;
+/** Width of one of the spaces typed in a row. */
+const oneSpace = ({ item, width }: Placed) => (item.t === 'text' ? width / Math.max(1, item.text.length) : 0);
 
 interface Line {
   placed: Placed[];
@@ -303,8 +325,9 @@ function itemsOf(paragraph: Paragraph, context: LayoutContext): Item[] {
         const previous = items[items.length - 1];
         items.push({
           t: 'image',
-          width: inline.width,
-          height: inline.height,
+          width: inline.width + inline.around.left + inline.around.right,
+          height: inline.height + inline.around.top + inline.around.bottom,
+          around: inline.around,
           image: inline.image,
           crop: inline.crop,
           glue: previous !== undefined && previous.t === 'text' && !previous.space,
@@ -394,6 +417,7 @@ class LineBreaker {
   private readonly markFace: Face;
   private readonly markSize: number;
   private readonly squeezes: boolean;
+  private readonly eastAsian: boolean;
   private readonly items: Item[];
   private readonly width: number;
   private i = 0;
@@ -417,6 +441,7 @@ class LineBreaker {
     this.defaultTab = context.doc.settings.defaultTabStop || 36;
     this.markFace = context.face(paragraph.mark);
     this.markSize = sizeOf(paragraph.mark);
+    this.eastAsian = context.doc.styles.eastAsian;
     this.squeezes = props.align === 'both' || props.align === 'distribute';
     // A right-aligned number ends at the indent (lvlJc="right"), so 1.1 and
     // 1.10 line up on their last digit; a centred one straddles it.
@@ -506,6 +531,8 @@ class LineBreaker {
     let pageBreak = false;
     let endsWithBreak = false;
     let hasContent = false;
+    /** How far text may go: past the limit behind some tabs. */
+    let reach = limit;
     let rest: Attempt['rest'];
 
     let j = this.i;
@@ -539,8 +566,22 @@ class LineBreaker {
               leader: 'none',
             }
           : this.nextStop(x);
-        let target = stop.pos;
-        if (stop.align === 'right') target = Math.max(x, stop.pos - this.segmentWidth(j + 1));
+        // A stop at or past the right indent lets its text use the indent; a
+        // right-aligned one past the margin counts as standing at it. Where
+        // its text would not even fit right behind the text before it, the
+        // tab goes to the next line, and draws its leader there.
+        let end = stop.pos;
+        if (!range && this.stops.includes(stop)) {
+          const edge = stop.pos >= limit - 0.01 ? Math.max(limit, this.width) : limit;
+          if (stop.align === 'right') {
+            const segment = this.segmentWidth(j + 1);
+            if (hasContent && x + segment > edge + 0.01) break;
+            end = Math.min(end, edge);
+          }
+          reach = edge;
+        }
+        let target = end;
+        if (stop.align === 'right') target = Math.max(x, end - this.segmentWidth(j + 1));
         else if (stop.align === 'center') target = Math.max(x, stop.pos - this.segmentWidth(j + 1) / 2);
         else if (stop.align === 'decimal') target = Math.max(x, stop.pos - this.segmentWidth(j + 1));
         // A tab past the right edge wraps to the next line in Word; clamping
@@ -559,23 +600,27 @@ class LineBreaker {
       }
 
       const itemWidth = item.width;
-      const isSpace = item.t === 'text' && item.space;
+      const typedSpace = item.t === 'text' && item.space;
 
-      if (isSpace) {
+      if (typedSpace) {
         placed.push({ item, x, width: itemWidth });
         x += itemWidth;
         lastBreak = placed.length - 1;
-        if (squeezes) squeezable += itemWidth * (1 - MIN_SPACE_RATIO);
+        const beside = this.eastAsian && placed[placed.length - 2]?.item.t === 'math' ? oneSpace(placed[placed.length - 1]) : 0;
+        if (squeezes) squeezable += (itemWidth - beside) * (1 - MIN_SPACE_RATIO);
         continue;
       }
 
       // Every space before this word can give, the one right before it too:
       // if the word fits, that space sits between words. Measured: Word took
       // a word needing 22.9% of all ten spaces on the line.
+      // Not the ones beside an equation, where that counts as East Asian text.
+      const before = placed[placed.length - 1];
+      if (squeezes && this.eastAsian && item.t === 'math' && before && isSpace(before)) squeezable = Math.max(0, squeezable - oneSpace(before) * (1 - MIN_SPACE_RATIO));
       const give = squeezes ? squeezable : 0;
 
       const ink = item.t === 'math' ? itemWidth - item.trail : itemWidth;
-      if (x + ink > limit + give + 0.01 && hasContent) {
+      if (hasContent && (x + ink > reach + give + 0.01 || (x + ink > reach + 0.01 && !this.worthSqueezing(placed, lastBreak, reach, x + ink - reach, give / (1 - MIN_SPACE_RATIO))))) {
         const glued = (item.t === 'text' || item.t === 'math') && item.glue;
         if (glued && lastBreak < 0) {
           // A word longer than the line: Word breaks it where it must.
@@ -628,7 +673,19 @@ class LineBreaker {
     }
 
     const line = this.finish(placed, start, limit, pageBreak, endsWithBreak);
+    if (reach > limit) line.limit = Math.max(limit, line.end);
     return { line, next: j, rest };
+  }
+
+  /** Whether a line is better squeezed by `need` than broken at its last chance. */
+  private worthSqueezing(placed: Placed[], lastBreak: number, limit: number, need: number, spaces: number): boolean {
+    let last = lastBreak;
+    let left = spaces;
+    while (last >= 0 && isSpace(placed[last])) left -= placed[last--].width;
+    // Nothing to widen: the word is all that can fill the line.
+    if (last < 0 || left < 0.01) return true;
+    const slack = limit - placed[last].x - placed[last].width;
+    return slack / left >= (STRETCH_OVER_SQUEEZE * need) / spaces;
   }
 
   /** Moves an equation on a line of its own to where its alignment puts it. */
@@ -776,6 +833,8 @@ interface Exclusion {
   side: Anchor['wrapSide'];
   /** Top-and-bottom wrapping: no text beside it at all. */
   full: boolean;
+  /** A floating table. */
+  table?: boolean;
   /** Tight wrapping follows this outline (page coordinates), kept `gap` away from it. */
   polygon?: { x: number; y: number }[];
   gap?: { left: number; right: number };
@@ -842,19 +901,27 @@ interface FrameResult {
   starts: number[];
 }
 
+interface Free {
+  ranges: Range[];
+  clearAt: number;
+  /** An object with a tight wrap is in the way. */
+  tight: boolean;
+}
+
 /**
  * The stretches of [left, right] that text may use between `top` and
  * `bottom`, and where the nearest object blocking it ends. Null when no
  * object is in the way.
  */
-function freeRanges(exclusions: Exclusion[], top: number, bottom: number, left: number, right: number): { ranges: Range[]; clearAt: number } | null {
+function freeRanges(exclusions: Exclusion[], top: number, bottom: number, left: number, right: number): Free | null {
   const active = exclusions
     .filter((e) => e.y0 < bottom - 0.01 && e.y1 > top + 0.01)
     .map((e) => ({ e, span: reach(e, top, bottom) }))
     .filter((entry): entry is { e: Exclusion; span: { x0: number; x1: number } } => entry.span !== null && entry.span.x0 < right && entry.span.x1 > left);
   if (active.length === 0) return null;
   const clearAt = Math.min(...active.map(({ e }) => e.y1));
-  if (active.some(({ e }) => e.full)) return { ranges: [], clearAt };
+  const tight = active.some(({ e }) => e.polygon !== undefined);
+  if (active.some(({ e }) => e.full)) return { ranges: [], clearAt, tight };
   let ranges: Range[] = [{ from: left, to: right }];
   for (const { e, span } of active) {
     let cutFrom = span.x0;
@@ -872,7 +939,16 @@ function freeRanges(exclusions: Exclusion[], top: number, bottom: number, left: 
       return out;
     });
   }
-  return { ranges: ranges.filter((range) => range.to - range.from > 0.01), clearAt };
+  return { ranges: ranges.filter((range) => range.to - range.from > 0.01), clearAt, tight };
+}
+
+/**
+ * Where a line that fits nowhere at `y` is tried next: at the end of what is
+ * in its way. Around an object with a tight wrap Word goes down one line's
+ * height at a time, so the text goes on up to a line further below it.
+ */
+function nextTry(y: number, line: Line, { clearAt, tight }: Free): number {
+  return tight ? y + Math.max(1, line.height - line.hang) : Math.max(y + 0.01, clearAt);
 }
 
 /** The area text keeps away from, for an object placed at (x, y). */
@@ -1138,7 +1214,7 @@ export class Typesetter {
       const block = blocks[index];
       if (this.pendingPageBreak) this.breakPage();
       if (block.kind === 'paragraph') this.flowParagraph(block, blocks, index, left, width);
-      else this.flowTable(block, left, width);
+      else this.flowTable(block, left, width, blocks[index + 1]);
     }
   }
 
@@ -1303,7 +1379,7 @@ export class Typesetter {
         continue;
       }
 
-      const free = freeRanges(this.page.exclusions, this.y, this.y + full.line.height, left, left + width);
+      const free = freeRanges(this.page.exclusions, this.y, this.y + full.line.height - full.line.hang, left, left + width);
       const placed: Line[] = [];
       if (!free) placed.push(breaker.commit(full));
       else {
@@ -1315,7 +1391,7 @@ export class Typesetter {
       }
       if (placed.length === 0) {
         // Nothing fits beside the object: continue below it.
-        this.y = Math.max(this.y + 0.01, free!.clearAt);
+        this.y = nextTry(this.y, full.line, free!);
         if (!started) paraTop = this.y;
         continue;
       }
@@ -1369,6 +1445,22 @@ export class Typesetter {
   /* ------------------------------------------------------------ lines */
 
   /**
+   * Finds where words meet equations on a line: the space between them, or
+   * the entry behind the seam where there is none. Returns the text size.
+   */
+  private equationEdges(placed: Placed[], after: number, last: number, edges: Map<number, number>): number {
+    let size = 0;
+    for (let index = after + 1; index < last; index++) {
+      const [entry, next] = [placed[index], placed[index + 1]];
+      if (isSpace(entry)) {
+        if (index > after + 1 && (placed[index - 1].item.t === 'math' || next.item.t === 'math')) edges.set(index, 0);
+      } else if (!isSpace(next) && (entry.item.t === 'math') !== (next.item.t === 'math')) edges.set(index + 1, 0);
+      if (entry.item.t === 'text') size = Math.max(size, entry.item.size);
+    }
+    return size;
+  }
+
+  /**
    * Draws one line: alignment, justification, tab leaders, underlines, and
    * highlight. Shared by the page flow and by frames (cells, text boxes).
    */
@@ -1388,6 +1480,8 @@ export class Typesetter {
     const slack = line.limit - line.end;
     let shift = 0;
     let extraPerSpace = 0;
+    /** Where words meet an equation: the entry widened, or the one moved along. */
+    const edges = new Map<number, number>();
 
     const lastTab = line.placed.reduce((acc, entry, index) => (entry.item.t === 'tab' ? index : acc), -1);
     const trailing = (() => {
@@ -1412,6 +1506,17 @@ export class Typesetter {
       // Spaces stretch to fill a full line, or squeeze on any line that only
       // fits because Word compressed them.
       if (spaceWidth > 0 && (stretch || slack < 0)) extraPerSpace = slack / spaceWidth;
+      if (extraPerSpace !== 0 && this.doc.styles.eastAsian) {
+        const size = this.equationEdges(line.placed, lastTab, trailing, edges);
+        const inside = [...edges.keys()].reduce((sum, index) => sum + (isSpace(line.placed[index]) ? oneSpace(line.placed[index]) : 0), 0);
+        const less = EQUATION_EDGE * size;
+        const each = size / 4;
+        if (edges.size > 0 && spaceWidth - inside > 0.01) {
+          const all = (slack + edges.size * less) / (spaceWidth - inside + edges.size * each);
+          extraPerSpace = slack > 0 && all * each > less ? all : slack / (spaceWidth - inside);
+          for (const index of edges.keys()) edges.set(index, Math.max(0, extraPerSpace * each - less));
+        } else edges.clear();
+      }
     }
 
     const baseline = top + line.baseline;
@@ -1419,11 +1524,14 @@ export class Typesetter {
 
     for (const [index, entry] of line.placed.entries()) {
       const item = entry.item;
+      if (edges.has(index) && !isSpace(entry)) offset += edges.get(index)!;
       const x = left + entry.x + offset;
 
       if (item.t === 'text') {
         if (item.space) {
-          const extra = index > lastTab && index < trailing ? extraPerSpace * entry.width : 0;
+          const edge = edges.get(index);
+          const own = edge === undefined ? entry.width : entry.width - oneSpace(entry);
+          const extra = (edge ?? 0) + (index > lastTab && index < trailing ? extraPerSpace * own : 0);
           offset += extra;
           this.drawUnderline(item, x, entry.width + extra, baseline, ops);
           continue;
@@ -1449,11 +1557,11 @@ export class Typesetter {
           const dot = item.face.width(entry.leader.char, item.size);
           const from = left + entry.leader.from + offset;
           const to = left + entry.leader.to + offset;
-          // Leader characters sit on a grid, like Word's, so rows of a table
-          // of contents line up with each other.
-          const count = Math.floor((to - from) / dot - 0.25);
+          // Leader characters sit on a grid that starts at the page's edge,
+          // like Word's, so rows of a table of contents line up.
+          const start = Math.ceil(from / dot - 0.01) * dot;
+          const count = Math.floor((to - start) / dot + 0.01);
           if (count > 0) {
-            const start = to - dot * count;
             ops.push({
               layer: 1,
               order: 0,
@@ -1462,7 +1570,8 @@ export class Typesetter {
           }
         }
       } else if (item.t === 'image') {
-        ops.push({ layer: 1, order: 0, op: { kind: 'image', x, y: baseline - item.height, w: item.width, h: item.height, image: item.image, crop: item.crop } });
+        const { top, right, bottom, left: near } = item.around;
+        ops.push({ layer: 1, order: 0, op: { kind: 'image', x: x + near, y: baseline - item.height + top, w: item.width - near - right, h: item.height - top - bottom, image: item.image, crop: item.crop } });
       } else if (item.t === 'math') {
         const drawn: DrawOp[] = [];
         item.draw(x, baseline, drawn);
@@ -1618,7 +1727,7 @@ export class Typesetter {
         const bottoms: FrameResult['marks'] = [];
         while (!breaker.done()) {
           const full = breaker.attempt()!;
-          const free = freeRanges(exclusions, y, y + full.line.height, 0, width);
+          const free = freeRanges(exclusions, y, y + full.line.height - full.line.hang, 0, width);
           const placed: Line[] = [];
           if (!free) placed.push(breaker.commit(full));
           else {
@@ -1629,7 +1738,7 @@ export class Typesetter {
             }
           }
           if (placed.length === 0) {
-            y = Math.max(y + 0.01, free!.clearAt);
+            y = nextTry(y, full.line, free!);
             if (!started) paraTop = y;
             continue;
           }
@@ -2018,17 +2127,22 @@ export class Typesetter {
     return height + Math.min(row.height, row.above + row.below + content);
   }
 
-  private flowTable(table: Table, left: number, width: number) {
+  private flowTable(table: Table, left: number, width: number, next?: Block) {
     const layout = this.layoutRows(table, left, width, { ...this.context, pageNumber: this.page.number });
+    // A table has no room beside a floating one: it goes below.
+    for (const e of this.page.exclusions) if (e.table && e.y1 > this.y) this.y = e.y1;
     // A floating table anchored to the text sits its offset below where the
-    // text had reached; the text after it continues underneath.
+    // paragraph after it starts.
     const float = table.props.float;
-    if (float && float.vertAnchor === 'text' && float.y > 0) this.y += float.y;
+    const offset = float?.vertAnchor === 'text' ? Math.max(0, float.y) : 0;
     const headers = layout.rows.filter((row) => row.header);
 
     // A table does not start with its header rows alone at the foot of a
     // page: they go over with the first row that follows them.
-    if (!this.atPageTop() && this.y + this.openingHeight(table, layout) > this.page.bodyBottom + 0.01) this.breakPage();
+    if (!this.atPageTop() && this.y + offset + this.openingHeight(table, layout) > this.page.bodyBottom + 0.01) this.breakPage();
+    const start = this.y;
+    const page = this.page;
+    this.y += offset;
 
     // Rows inside a vertical merge move as one; they are never split.
     const merged = new Set<number>();
@@ -2084,6 +2198,16 @@ export class Typesetter {
       firstOnPage = false;
       fresh = false;
     });
+
+    // On one page, the text goes on from where the table is anchored: above
+    // it as long as lines fit there, then beside it, then below.
+    if (float?.vertAnchor === 'text' && this.page === page && next?.kind === 'paragraph') {
+      const { top, right, bottom, left: near } = float.distance;
+      const { edges } = layout;
+      page.exclusions.push({ x0: edges[0] - near, x1: edges[edges.length - 1] + right, y0: start + offset - top, y1: this.y + bottom, side: 'bothSides', full: false, table: true });
+      this.y = start;
+      return;
+    }
 
     this.previous = null;
   }

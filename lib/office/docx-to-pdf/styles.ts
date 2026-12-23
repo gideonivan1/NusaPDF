@@ -108,7 +108,7 @@ export interface TableProps {
   /** Space around every cell (tblCellSpacing), points: each cell gets its own border box. */
   cellSpacing?: number;
   /** A floating table's offset from where it is anchored in the text, points. */
-  float?: { x: number; y: number; xAlign?: string; horzAnchor: string; vertAnchor: string };
+  float?: { x: number; y: number; xAlign?: string; horzAnchor: string; vertAnchor: string; distance: { top: number; right: number; bottom: number; left: number } };
 }
 
 /* ==========================================================================
@@ -413,6 +413,12 @@ export function parseTableProps(tblPr: Element | undefined): TableProps | undefi
       xAlign: attr(floating, 'tblpXSpec') ?? undefined,
       horzAnchor: attr(floating, 'horzAnchor') ?? 'text',
       vertAnchor: attr(floating, 'vertAnchor') ?? 'margin',
+      distance: {
+        top: (num(attr(floating, 'topFromText')) ?? 0) / 20,
+        right: (num(attr(floating, 'rightFromText')) ?? 0) / 20,
+        bottom: (num(attr(floating, 'bottomFromText')) ?? 0) / 20,
+        left: (num(attr(floating, 'leftFromText')) ?? 0) / 20,
+      },
     };
   }
   return props;
@@ -490,6 +496,9 @@ interface RawStyle {
   table?: TableProps;
 }
 
+/** Names of fonts for Chinese, Japanese, and Korean. */
+const EAST_ASIAN = /[^\u0000-\u024f]|Mincho|Gothic|Meiryo|Sim(Sun|Hei)|Song|Kai|FangSong|MingLiU|YaHei|JhengHei|DengXian|Batang|Gulim|Dotum|Malgun|Noto (Sans|Serif) CJK/i;
+
 export class StyleSheet {
   readonly defaultRun: RunProps;
   readonly defaultPara: ParaProps;
@@ -497,6 +506,8 @@ export class StyleSheet {
   readonly defaultTableStyle?: string;
   private readonly styles = new Map<string, RawStyle>();
   private readonly paraCache = new Map<string, { para: ParaProps; run: RunProps }>();
+  /** Whether the document's default East Asian font is an East Asian one. */
+  readonly eastAsian: boolean = false;
   private readonly numbering: Numbering;
 
   constructor(xml: string | null, numbering: Numbering) {
@@ -509,6 +520,8 @@ export class StyleSheet {
     const defaults = child(root, 'docDefaults');
     this.defaultRun = mergeRun(this.defaultRun, parseRunProps(path(defaults, 'rPrDefault', 'rPr')));
     this.defaultPara = parseParaProps(path(defaults, 'pPrDefault', 'pPr')) ?? {};
+    const fonts = path(defaults, 'rPrDefault', 'rPr', 'rFonts');
+    this.eastAsian = /EastAsia$/.test(attr(fonts, 'eastAsiaTheme') ?? '') || EAST_ASIAN.test(attr(fonts, 'eastAsia') ?? '');
 
     for (const node of children(root, 'style')) {
       const id = attr(node, 'styleId');
