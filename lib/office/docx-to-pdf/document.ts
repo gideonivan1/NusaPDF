@@ -20,6 +20,7 @@ import {
   parseRunProps,
   parseSettings,
   parseTableProps,
+  parseTableWidth,
   parseTheme,
   parseWebBoxes,
   StyleSheet,
@@ -29,6 +30,7 @@ import {
   type Settings,
   type TableBorders,
   type TableProps,
+  type TableWidth,
   type Theme,
   type WebBox,
 } from './styles';
@@ -100,6 +102,8 @@ export interface Paragraph {
 
 export interface Cell {
   span: number;
+  width?: TableWidth;
+  noWrap?: boolean;
   vMerge?: 'restart' | 'continue';
   borders?: TableBorders;
   shading?: string;
@@ -788,6 +792,8 @@ class Parser {
         if (toggle(child(tcPr, 'hideMark')) && end?.kind === 'paragraph' && end.inlines.length === 0 && !end.label && !end.boxes) blocks.pop();
         row.cells.push({
           span: num(val(child(tcPr, 'gridSpan'))) ?? 1,
+          width: parseTableWidth(child(tcPr, 'tcW')),
+          noWrap: toggle(child(tcPr, 'noWrap')),
           vMerge: vMerge ? (val(vMerge) === 'restart' ? 'restart' : 'continue') : undefined,
           borders: format.borders,
           shading: format.shading ?? undefined,

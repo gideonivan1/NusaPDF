@@ -109,8 +109,17 @@ export interface CellMargins {
   right?: number;
 }
 
+/** A width a table or cell asks for: points, or a part (0–1) of what it is in. Zero leaves it to the content. */
+export interface TableWidth {
+  type: 'points' | 'pct';
+  value: number;
+}
+
 export interface TableProps {
   styleId?: string;
+  width?: TableWidth;
+  /** Fixed column widths, whatever the cells hold. */
+  fixed?: boolean;
   borders?: TableBorders;
   cellMargins?: CellMargins;
   indent?: number;
@@ -237,6 +246,8 @@ export function mergeTable(...layers: (TableProps | undefined)[]): TableProps {
     if (layer.styleId !== undefined) out.styleId = layer.styleId;
     if (layer.borders) out.borders = { ...out.borders, ...layer.borders };
     if (layer.cellMargins) out.cellMargins = { ...out.cellMargins, ...layer.cellMargins };
+    if (layer.width !== undefined) out.width = layer.width;
+    if (layer.fixed !== undefined) out.fixed = layer.fixed;
     if (layer.indent !== undefined) out.indent = layer.indent;
     if (layer.align !== undefined) out.align = layer.align;
     if (layer.shading !== undefined) out.shading = layer.shading;
@@ -526,6 +537,15 @@ export function parseLook(element: Element | undefined): TableLook {
   return { firstRow, lastRow, firstCol, lastCol, rowBands: !noRowBands, colBands: !noColBands };
 }
 
+export function parseTableWidth(element: Element | undefined): TableWidth | undefined {
+  if (!element) return undefined;
+  const written = attr(element, 'w') ?? '0';
+  const type = attr(element, 'type') ?? 'dxa';
+  if (written.endsWith('%')) return { type: 'pct', value: (parseFloat(written) || 0) / 100 };
+  if (type === 'pct') return { type: 'pct', value: (num(written) ?? 0) / 5000 };
+  return { type: 'points', value: type === 'dxa' ? (num(written) ?? 0) / 20 : 0 };
+}
+
 export function parseTableProps(tblPr: Element | undefined): TableProps | undefined {
   if (!tblPr) return undefined;
   const props: TableProps = {};
@@ -533,6 +553,9 @@ export function parseTableProps(tblPr: Element | undefined): TableProps | undefi
   if (style) props.styleId = style;
   props.borders = parseTableBorders(child(tblPr, 'tblBorders'));
   props.cellMargins = parseCellMargins(child(tblPr, 'tblCellMar'));
+  props.width = parseTableWidth(child(tblPr, 'tblW'));
+  const layout = child(tblPr, 'tblLayout');
+  if (layout) props.fixed = attr(layout, 'type') === 'fixed';
   const ind = child(tblPr, 'tblInd');
   if (ind && (attr(ind, 'type') ?? 'dxa') === 'dxa') props.indent = twips(num(attr(ind, 'w')));
   const jc = val(child(tblPr, 'jc'));

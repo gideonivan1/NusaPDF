@@ -15,6 +15,7 @@ import type { Anchor, Block, Cell, DocxDocument, Inline, Paragraph, Section, Sha
 import { drawBorder, ParagraphBox, raised, stronger, thickness } from './borders';
 import { Face, fileFor, halfPoint, mapSymbols, symbolMetrics, widthTable } from './fonts';
 import { setMath, type MathAlign, type MathPiece } from './math';
+import { columnNeeds, fittedGrid, fixedGrid, type CellWidth } from './table-grid';
 import { drawGrounds, drawRules, type Span } from './underline';
 import { automaticColor, formatNumber, type BorderLine, type CellMargins, type ParaProps, type RunProps, type TabStop } from './styles';
 
@@ -235,6 +236,8 @@ export interface LayoutContext {
   vertical?: boolean;
   /** The colour of the table cell or shape the text is in. */
   backdrop?: string;
+  /** Set inside a table cell: whether that table's columns are fixed, or make room for what is in them. */
+  within?: 'fixed' | 'fitted';
   /** Reports where each body paragraph's first line landed (page index, top). */
   onParagraph?: (paragraph: Paragraph, page: number, top: number, heights: number[]) => void;
 }
@@ -421,6 +424,54 @@ function itemsOf(paragraph: Paragraph, context: LayoutContext): Item[] {
   }
 
   return items;
+}
+
+/** Writing without spaces between words, where a line may end after any letter. */
+const UNSPACED = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Thai}\p{Script=Lao}\p{Script=Khmer}\p{Script=Myanmar}\u3000-\u303f\uff00-\uffef]/u;
+
+/**
+ * The least width a paragraph needs, its indents too, and what it takes without
+ * wrapping. Before Word 2013 a first-line indent did not count.
+ */
+function paragraphWidths({ props }: Paragraph, items: Item[], modern: boolean, defaultTab: number): { min: number; max: number } {
+  const [left, right] = [props.indLeft ?? 0, props.indRight ?? 0];
+  let [min, max] = [0, 0];
+  /** Where the line would be, and the word on it; and where the word would start on a line of its own. */
+  let x = left + (modern ? (props.firstLine ?? 0) : Math.min(0, props.firstLine ?? 0));
+  let start = x;
+  let word = 0;
+  /** A tab goes with the word behind it. */
+  let tabbed = false;
+  const stops = tabStops(props);
+  for (const item of items) {
+    if (item.t === 'anchor') continue;
+    if (item.t === 'break') {
+      [x, start, word, tabbed] = [left, left, 0, false];
+      continue;
+    }
+    if (item.t === 'tab') {
+      const stop = stops.find(({ pos }) => pos > x + 0.01);
+      let next = stop ? (stop.align === 'left' ? stop.pos : x) : (Math.floor(x / defaultTab + 1e-6) + 1) * defaultTab;
+      if ((props.firstLine ?? 0) < 0 && x < left - 0.01 && (!stop || stop.pos > left)) next = left;
+      if (item.ptab) next = x;
+      [start, word, tabbed] = [left, next - x, true];
+      x = next;
+      continue;
+    }
+    x += item.width;
+    if (item.t === 'text' && item.space) {
+      [start, word, tabbed] = [left, 0, false];
+      continue;
+    }
+    if (!item.glue && !tabbed && word > 0) [start, word] = [left, 0];
+    tabbed = false;
+    if (item.t === 'text' && UNSPACED.test(item.text)) {
+      word = Math.max(...item.text.split(new RegExp(`(${UNSPACED.source})`, 'u')).map((part) => runWidth(part, item.face, item.size, item.props)));
+    } else word += item.width;
+    min = Math.max(min, start + word + right);
+    max = Math.max(max, x + right);
+  }
+  return { min, max };
 }
 
 /* ==========================================================================
@@ -1914,23 +1965,102 @@ export class Typesetter {
 
   /* ---------------------------------------------------------- tables */
 
-  private tableGeometry(table: Table, left: number, width: number) {
-    const total = table.grid.reduce((sum, value) => sum + value, 0);
+  /** Half of the table's outer left and right borders, which lie outside its columns: its first row's count. */
+  private outerHalves(table: Table): [number, number] {
+    const cells = table.rows[0]?.cells ?? [];
+    const half = (cell: Cell | undefined, side: 'left' | 'right') => (cell ? thicknessOf(this.edge(table, cell, side, true)) / 2 : 0);
+    return [half(cells[0], 'left'), half(cells[cells.length - 1], 'right')];
+  }
+
+  /** The least width blocks need — their longest word, picture or table — and what they take without wrapping. */
+  private contentWidths(blocks: Block[]): { min: number; max: number } {
+    let [min, max] = [0, 0];
+    for (const block of blocks) {
+      const own = block.kind === 'table' ? this.nestedWidths(block) : paragraphWidths(block, itemsOf(block, this.context), this.doc.settings.compatibility >= 15, this.doc.settings.defaultTabStop || 36);
+      min = Math.max(min, own.min);
+      max = Math.max(max, own.max);
+    }
+    return { min, max };
+  }
+
+  /** What a table inside a cell needs of it. A width in points is kept to, a share of the cell is not. */
+  private nestedWidths(table: Table): { min: number; max: number } {
+    const { width, indent = 0, align } = table.props;
+    const [before, after] = this.outerHalves(table);
+    const around = before + after + (align === 'center' || align === 'right' ? 0 : Math.max(0, indent));
+    const { min, want } = columnNeeds(table.grid, this.cellWidths(table), 0);
+    const total = (values: number[]) => values.reduce((sum, value) => sum + value, 0);
+    const asked = width?.type === 'points' && width.value > 0 ? Math.max(width.value, total(min)) : undefined;
+    return { min: (asked ?? total(min)) + around, max: (asked ?? total(want)) + around };
+  }
+
+  private cellWidths(table: Table): CellWidth[] {
+    const known = this.cellWidthsOf.get(table);
+    if (known) return known;
+    const columns = table.grid.length;
+    const out: CellWidth[] = [];
+    for (const row of table.rows) {
+      let column = row.gridBefore;
+      for (const cell of row.cells) {
+        const span = Math.max(1, cell.span);
+        const [from, to] = [Math.min(column, columns), Math.min(column + span, columns)];
+        const margins = { ...table.props.cellMargins, ...cell.margins };
+        let around = (margins.left ?? 0) + (margins.right ?? 0);
+        if (table.props.cellSpacing) {
+          const own = this.spacedCell(table, { cell, column, span, x0: 0, x1: 0 }, columns);
+          around += own.x0 - own.x1 + (own.left?.width ?? 0) + (own.right?.width ?? 0);
+        }
+        // What a vertically merged cell holds below its first row is not shown.
+        const { min, max } = this.contentWidths(cell.vMerge === 'continue' ? [] : cell.blocks);
+        const box: CellWidth = { from, to, min: min + around, max: max + around, bare: around, asked: cell.width };
+        // Text that is not to wrap still does in a cell of a given width, which then does not shrink.
+        if (cell.noWrap) box.min = Math.max(box.min, cell.width?.value ? (cell.width.type === 'points' ? cell.width.value : 0) : box.max);
+        out.push(box);
+        column += span;
+      }
+    }
+    this.cellWidthsOf.set(table, out);
+    return out;
+  }
+
+  private readonly cellWidthsOf = new WeakMap<Table, CellWidth[]>();
+
+  /** Whether a table's columns keep their widths whatever is in them. Inside another table, that one decides. */
+  private isFixed(table: Table, within: LayoutContext['within']): boolean {
+    return within ? within === 'fixed' : Boolean(table.props.fixed);
+  }
+
+  private columnGrid(table: Table, width: number, within: LayoutContext['within']): number[] {
+    const { indent = 0, align, cellMargins } = table.props;
+    const [before, after] = this.outerHalves(table);
+    let room = width;
+    if (align !== 'center' && align !== 'right') room -= within ? Math.max(0, indent) : indent;
+    // Before Word 2013 the text, not the cells' edges, lined up with the margins.
+    if (this.doc.settings.compatibility < 15 && !within) room += (cellMargins?.left ?? 0) + (cellMargins?.right ?? 0);
+    else room -= before + after;
+    if (this.isFixed(table, within)) return fixedGrid(table.grid, table.props.width, room);
+    return fittedGrid(table.grid, this.cellWidths(table), table.props.width, room);
+  }
+
+  private tableGeometry(table: Table, left: number, width: number, within: LayoutContext['within']) {
+    const grid = this.columnGrid(table, width, within);
+    const total = grid.reduce((sum, value) => sum + value, 0);
     const { indent, align, borders, cellSpacing = 0, cellMargins = {} } = table.props;
     // The cells of a spaced table stand clear of its own border, half of which is outside.
     const rim = cellSpacing > 0 ? (borders?.left?.width ?? 0) / 2 : 0;
-    let x0 = left + (indent ?? 0) + rim;
+    // Inside another table, a table is placed as in Word 2013 whatever the document's age,
+    // and never further left than its cell's text.
+    const modern = within !== undefined || this.doc.settings.compatibility >= 15;
+    let x0 = left + (within ? Math.max(0, indent ?? 0) : (indent ?? 0)) + rim;
     if (align === 'center') x0 = left + (width - total) / 2 + rim;
     else if (align === 'right') x0 = left + width - total + rim;
-    if (this.doc.settings.compatibility >= 15 && cellSpacing === 0) {
+    if (modern && cellSpacing === 0) {
       // The borders' outer edges are what is aligned, and half of a border
       // lies outside its cell. Measured: the first row's borders count.
-      const cells = table.rows[0]?.cells ?? [];
-      const half = (cell: Cell | undefined, side: 'left' | 'right') => (cell ? thicknessOf(this.edge(table, cell, side, true)) / 2 : 0);
-      const [before, after] = [half(cells[0], 'left'), half(cells[cells.length - 1], 'right')];
+      const [before, after] = this.outerHalves(table);
       x0 += align === 'center' ? (before - after) / 2 : align === 'right' ? -after : before;
     }
-    if (this.doc.settings.compatibility < 15) {
+    if (!modern) {
       // Before Word 2013 the text of the first cell, not the table's edge, stood at the margin.
       const first = table.rows[0]?.cells[0];
       const margin = first?.margins?.left ?? cellMargins.left ?? 0;
@@ -1949,7 +2079,7 @@ export class Typesetter {
       else x0 = left + float.x;
     }
     const edges = [x0];
-    for (const column of table.grid) edges.push(edges[edges.length - 1] + column);
+    for (const column of grid) edges.push(edges[edges.length - 1] + column);
     return edges;
   }
 
@@ -2052,7 +2182,8 @@ export class Typesetter {
   }
 
   private layoutRows(table: Table, left: number, width: number, context: LayoutContext): RowLayout {
-    const edges = this.tableGeometry(table, left, width);
+    const edges = this.tableGeometry(table, left, width, context.within);
+    const within = this.isFixed(table, context.within) ? 'fixed' : 'fitted';
     const margins = table.props.cellMargins ?? {};
     const spacing = table.props.cellSpacing ?? 0;
 
@@ -2090,7 +2221,7 @@ export class Typesetter {
           span,
           x0,
           x1,
-          frame: this.frame(cell.blocks, inner, { ...context, backdrop: cell.shading ?? context.backdrop }, true),
+          frame: this.frame(cell.blocks, inner, { ...context, backdrop: cell.shading ?? context.backdrop, within }, true),
           rowSpan: 1,
         };
         boxes.push(box);

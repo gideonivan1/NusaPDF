@@ -2303,18 +2303,18 @@ console.log('\nWord -> PDF — gaya tabel');
   /** A table whose cells say their row and column; `cells` and `rows` add properties, `spans` a row's cell widths. */
   const table = (id, flags, rowCount, columns, { cells = {}, rows = {}, spans = {} } = {}) =>
     `<w:tbl><w:tblPr><w:tblStyle w:val="${id}"/><w:tblW w:w="0" w:type="auto"/><w:tblLayout w:type="fixed"/>${flags.startsWith('<') || !flags ? flags : look(flags === '-' ? '' : flags)}</w:tblPr><w:tblGrid>${'<w:gridCol w:w="1200"/>'.repeat(columns)}</w:tblGrid>${Array.from({ length: rowCount }, (_, row) => `<w:tr><w:trPr>${rows[row + 1] ?? ''}</w:trPr>${(spans[row + 1] ?? Array(columns).fill(1)).map((span, column) => `<w:tc><w:tcPr><w:tcW w:w="${1200 * span}" w:type="dxa"/><w:gridSpan w:val="${span}"/>${cells[`${row + 1}${column + 1}`] ?? ''}</w:tcPr><w:p><w:r><w:t>${row + 1}${column + 1}</w:t></w:r></w:p></w:tc>`).join('')}</w:tr>`).join('')}</w:tbl>`;
-  const build = (styles, body) =>
+  const build = (styles, body, mode = 15) =>
     zipSync({
       '[Content_Types].xml': strToU8('<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"/>'),
       'word/_rels/document.xml.rels': strToU8(`<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="s" Type="${REL}/styles" Target="styles.xml"/><Relationship Id="t" Type="${REL}/settings" Target="settings.xml"/></Relationships>`),
       'word/styles.xml': strToU8(`<w:styles ${W}><w:docDefaults><w:rPrDefault><w:rPr>${TIMES}<w:sz w:val="20"/></w:rPr></w:rPrDefault><w:pPrDefault/></w:docDefaults><w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/></w:style><w:style w:type="table" w:default="1" w:styleId="Dasar"><w:name w:val="Normal Table"/><w:tblPr><w:tblCellMar><w:left w:w="108" w:type="dxa"/><w:right w:w="108" w:type="dxa"/></w:tblCellMar></w:tblPr></w:style>${styles}</w:styles>`),
-      'word/settings.xml': strToU8(`<w:settings ${W}><w:compat><w:compatSetting w:name="compatibilityMode" w:uri="http://schemas.microsoft.com/office/word" w:val="15"/></w:compat></w:settings>`),
+      'word/settings.xml': strToU8(`<w:settings ${W}><w:compat><w:compatSetting w:name="compatibilityMode" w:uri="http://schemas.microsoft.com/office/word" w:val="${mode}"/></w:compat></w:settings>`),
       'word/document.xml': strToU8(`<w:document ${W}><w:body>${body}<w:p/><w:sectPr><w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="720" w:right="720" w:bottom="720" w:left="720" w:header="300" w:footer="300" w:gutter="0"/></w:sectPr></w:body></w:document>`),
     });
 
   /** A page's cell texts with their colour and the fill behind them, and its lines. */
-  const read = async (styles, body, number = 1) => {
-    const bytes = await convertDocxToPdf(build(styles, body), { loadFont });
+  const read = async (styles, body, number = 1, mode = 15) => {
+    const bytes = await convertDocxToPdf(build(styles, body, mode), { loadFont });
     const file = await pdfjs.getDocument({ data: (bytes.bytes ?? bytes).slice(), verbosity: 0 }).promise;
     const page = await file.getPage(number);
     const height = page.view[3];
@@ -2462,6 +2462,80 @@ console.log('\nWord -> PDF — gaya tabel');
     return flat.map((line) => line.color).join(' ');
   };
   check('garis timbul: dua warna hanya bila selnya berjarak, terbalik antara tabel dan sel', [await relief('outset', 'auto', true), await relief('inset', '4472C4', true), await relief('outset', 'auto', false)].join(' | '), 'F0F0F0 A0A0A0 F0F0F0 A0A0A0 | 223962 4472C4 223962 4472C4 | 000000 000000');
+
+  console.log('\nWord -> PDF — lebar kolom tabel');
+  const asking = (value, type = 'dxa') => `<w:tblW w:w="${value}" w:type="${type}"/>`;
+  const say = (text, props = '') => `<w:p><w:pPr>${props}</w:pPr><w:r><w:t xml:space="preserve">${text}</w:t></w:r></w:p>`;
+  /** Two rows named like t1b1k2; `inside` goes above the name of a cell, and columns are in twips. */
+  const sized = (columns, { name = 't1', inside = {}, width = asking(0, 'auto'), fixed = false, props = '', rows = 2, spans = {}, cell } = {}) =>
+    `<w:tbl><w:tblPr>${width}${props}${black}${fixed ? '<w:tblLayout w:type="fixed"/>' : ''}</w:tblPr><w:tblGrid>${columns.map((column) => `<w:gridCol w:w="${column}"/>`).join('')}</w:tblGrid>${Array.from({ length: rows }, (_, row) => {
+      let from = 0;
+      const cells = (spans[row + 1] ?? columns.map(() => 1)).map((span, index) => {
+        const own = columns.slice(from, (from += span)).reduce((sum, column) => sum + column, 0);
+        return `<w:tc><w:tcPr>${cell ?? `<w:tcW w:w="${own}" w:type="dxa"/>`}<w:gridSpan w:val="${span}"/></w:tcPr>${inside[`${row + 1}${index + 1}`] ?? ''}${say(`${name}b${row + 1}k${index + 1}`)}</w:tc>`;
+      });
+      return `<w:tr>${cells.join('')}</w:tr>`;
+    }).join('')}</w:tbl>`;
+  const inner = (columns, { fixed = true, width, ...rest } = {}) => sized(columns, { name: 'd', rows: 1, fixed, width: width ?? asking(columns.reduce((sum, column) => sum + column, 0)), ...rest });
+  /** The upright lines level with a cell's name, left to right. */
+  const uprights = async (body, name, mode) => {
+    const { cells, lines } = await read('', body, 1, mode);
+    const y = cells.find((cell) => cell.text === name)?.y - 3;
+    return [...new Set(lines.filter((line) => line.x2 - line.x1 < 1 && line.y1 < y && line.y2 > y).map((line) => (line.x1 + line.x2) / 2))].sort((a, b) => a - b);
+  };
+  /** Word's own positions, read from its PDF export; to a quarter of a point. */
+  const checkColumns = async (label, tests) => {
+    const found = await Promise.all(tests.map(([body, name, , mode]) => uprights(body, name, mode)));
+    const same = found.every((positions, index) => positions.length === tests[index][2].length && positions.every((x, at) => Math.abs(x - tests[index][2][at]) < 0.45));
+    checkThat(label, same, found.map((positions) => positions.map((x) => x.toFixed(1)).join(' ')).join(' | '));
+  };
+  const [pair, big] = [[2400, 2400], inner([4000])];
+
+  await checkColumns('kolom melebar menampung tabel di dalamnya', [
+    [sized(pair, { inside: { 11: big } }), 't1b2k1', [36.2, 247.5, 367.4]],
+    [sized(pair, { inside: { 12: big } }), 't1b2k1', [36.2, 156.1, 367.4]],
+    [sized([2000], { inside: { 11: sized([2000], { name: 'm', rows: 1, inside: { 11: inner([3600]) } }) } }), 't1b2k1', [36.2, 238.7]],
+    [sized(pair, { inside: { 11: inner([4000], { props: '<w:tblInd w:w="400" w:type="dxa"/>' }) } }), 't1b2k1', [36.2, 267.8, 387.6]],
+  ]);
+  await checkColumns('kolom lain menyusut bila lebar tabel ditentukan', [
+    [sized(pair, { inside: { 11: big }, width: asking(4800) }), 't1b2k1', [36.2, 247.5, 286.2]],
+    [sized([1200, 2400, 3600], { inside: { 11: big }, width: asking(7200) }), 't1b2k1', [36.2, 247.5, 312.2, 396.1]],
+    [sized([1500, 3500, 5466], { inside: { 11: big }, width: asking(5000, 'pct') }), 't1b2k1', [36.2, 247.5, 372.2, 559.1]],
+    [sized(pair, { inside: { 11: big }, width: asking(9000) }), 't1b2k1', [36.2, 323.2, 486.1]],
+  ]);
+  await checkColumns('tabel tidak melewati tepi kanan halaman', [
+    [sized([3400, 3400, 3400], { inside: { 12: inner([6000]) } }), 't1b2k1', [36.2, 141.8, 453.4, 559.1]],
+    [sized([4000, 4000], { inside: { 11: inner([6000]) }, props: '<w:tblInd w:w="1000" w:type="dxa"/>', name: 't20' }), 't20b2k1', [86.2, 397.5, 559.1]],
+    [sized([5000, 3000, 6000], { name: 't11' }), 't11b2k1', [36.2, 222, 338.8, 559.1]],
+  ]);
+  await checkColumns('sel gabungan membagi kebutuhannya menurut isi dan lebar kolomnya', [
+    [sized([1000, 2000, 1500], { inside: { 11: inner([7000]) }, spans: { 1: [2, 1] } }), 't1b2k1', [36.2, 177.1, 397.5, 472.7]],
+    [sized([1000, 2000, 1500], { inside: { 11: inner([5000]), 21: inner([1800]) }, spans: { 1: [2, 1] } }), 't1b2k1', [36.2, 191.3, 297.6, 372.7]],
+    [sized([1000, 3000, 5000], { name: 't15', inside: { 11: inner([3400]), 12: inner([6000]) }, spans: { 1: [2, 1] }, width: asking(9000) }), 't15b2k1', [36.2, 86.2, 217.4, 528.8]],
+  ]);
+  await checkColumns('kata yang panjang ikut melebarkan, beserta inden dan tabnya', [
+    [sized(pair, { inside: { 11: say('W'.repeat(20)) } }), 't1b2k1', [36.2, 235.7, 355.6]],
+    [sized(pair, { inside: { 11: say('W'.repeat(15), '<w:ind w:left="400" w:right="200"/>') } }), 't1b2k1', [36.2, 218.6, 338.7]],
+    [sized(pair, { inside: { 11: say(`1.</w:t><w:tab/><w:t>${'W'.repeat(13)}`, '<w:ind w:left="720" w:hanging="360"/>') } }), 't1b2k1', [36.2, 216.3, 336.4]],
+  ]);
+  await checkColumns('tabel berlebar tetap tidak menyesuaikan isinya', [
+    [sized(pair, { inside: { 11: big }, fixed: true }), 't1b2k1', [36.2, 156.1, 276.1]],
+    [sized(pair, { inside: { 11: say('W'.repeat(20)) }, fixed: true }), 't1b2k1', [36.2, 156.1, 276.1]],
+    [sized([3000, 3000], { fixed: true, width: asking(3000) }), 't1b2k1', [36.2, 111.1, 186.2]],
+  ]);
+  await checkColumns('tabel di dalam sel menyusut selebar selnya bila lebarnya otomatis', [
+    [sized([2400], { inside: { 11: inner([3000, 3000], { fixed: false, width: asking(0, 'auto') }) } }), 'db1k1', [36.2, 41.9, 96.1, 150.4, 156.1]],
+    [sized([2400], { inside: { 11: inner([1000, 4000], { width: asking(0, 'auto') }) } }), 'db1k1', [36.2, 41.9, 80.7, 150.4, 156.1]],
+    [sized([2400], { inside: { 11: inner([500, 500], { width: asking(5000, 'pct') }) } }), 'db1k1', [36.2, 41.9, 96.1, 150.4, 156.1]],
+  ]);
+  await checkColumns('tabel di dalam sel selalu mulai di tepi teks selnya', [
+    [sized([2400], { inside: { 11: inner([1000], { props: '<w:tblInd w:w="-108" w:type="dxa"/>' }) } }), 'db1k1', [36.2, 41.9, 91.9, 156.1]],
+    [sized(pair, { inside: { 11: big }, props: '<w:tblInd w:w="0" w:type="dxa"/>' }), 'db1k1', [30.6, 36, 236.2, 241.9, 361.8], 14],
+  ]);
+  await checkColumns('kolom tanpa lebar sendiri mengikuti teksnya', [
+    [sized(pair, { name: 't20', inside: { 11: big }, cell: '<w:tcW w:w="0" w:type="auto"/>' }), 't20b2k1', [36.2, 247.5, 291.1]],
+    [sized([1000, 1000, 2000], { name: 't10', cell: '<w:tcW w:w="0" w:type="auto"/>', spans: { 1: [2, 1] }, inside: { 11: say('satu dua tiga empat lima enam tujuh delapan sembilan satu dua tiga empat lima enam tujuh delapan sembilan'), 21: say('satu dua tiga'), 22: say('W'.repeat(10)) } }), 't10b2k1', [36.2, 201.2, 483.9, 527.4]],
+  ]);
 }
 
 /* ================================================== Word -> PDF: equations */
