@@ -20,10 +20,11 @@
  * look-alike stretched to match, so it breaks and aligns like the original.
  *
  *   Gill Sans MT     → Carlito, at Gill Sans widths
+ *   Aptos            → Carlito, at Aptos widths (its small letters are as tall)
  */
 
 import { StandardFonts, type PDFDocument, type PDFFont } from 'pdf-lib';
-import { GILL_SANS, type WidthTable } from './metrics';
+import { APTOS, APTOS_DISPLAY, APTOS_NARROW, GILL_SANS, type WidthTable } from './metrics';
 
 export type FontLoader = (file: string) => Promise<Uint8Array>;
 
@@ -66,12 +67,18 @@ const FAMILIES: Record<string, Family> = {
   carlito: CARLITO,
   'gill sans mt': CARLITO,
   'gill sans': CARLITO,
+  aptos: CARLITO,
+  'aptos display': CARLITO,
+  'aptos narrow': CARLITO,
 };
 
 /** Width tables of fonts drawn by a look-alike, by family. */
 const PROXIED: Record<string, Record<'regular' | 'bold' | 'italic' | 'boldItalic', WidthTable>> = {
   'gill sans mt': GILL_SANS,
   'gill sans': GILL_SANS,
+  aptos: APTOS,
+  'aptos display': APTOS_DISPLAY,
+  'aptos narrow': APTOS_NARROW,
 };
 
 export function widthTable(name: string | undefined, bold: boolean, italic: boolean): WidthTable | undefined {
@@ -100,7 +107,7 @@ export function familyFor(name: string | undefined): Family {
   if (/serif|roman|times|georgia|garamond|book|century|cambria|palatino|constantia/.test(key) && !/sans/.test(key)) return SERIF;
   if (/mono|courier|consol/.test(key)) return MONO;
   if (/narrow|condensed/.test(key)) return NARROW;
-  if (/calibri|candara|corbel/.test(key)) return CARLITO;
+  if (/calibri|candara|corbel|aptos/.test(key)) return CARLITO;
   return SANS;
 }
 
