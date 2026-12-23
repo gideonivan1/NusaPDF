@@ -2782,6 +2782,34 @@ console.log('\nWord -> PDF — gaya tabel');
   /** What each page starts with, where the third row holds `count` lines kept together. */
   const heads = async (count, mode) => (await pagesOf(rowsOf(4, { a3: say(lined('c', count), WHOLE) }, HEAD), mode)).map((page) => page[0].text).join(' ');
   check('baris judul tidak diulang di atas baris utuh yang tidak muat bersamanya', [await heads(64), await heads(66), await heads(66, 14)].join(' // '), 'a1 a1 // a1 c1 a1 // a1 a1');
+
+  console.log('\nWord -> PDF — tabel di dalam sel yang melewati kaki halaman');
+  /** A table of one column to stand in a cell, its rows named n1, n2, …; `own` replaces what is in one. */
+  const innerTable = (count, own = {}, rows = {}) =>
+    `<w:tbl><w:tblPr>${asking(2000)}${black}<w:tblLayout w:type="fixed"/></w:tblPr><w:tblGrid><w:gridCol w:w="2000"/></w:tblGrid>${Array.from({ length: count }, (_, index) => index + 1).map((row) => `<w:tr><w:trPr>${rows[row] ?? ''}</w:trPr><w:tc><w:tcPr><w:tcW w:w="2000" w:type="dxa"/></w:tcPr>${own[row] ?? say(`n${row}`)}</w:tc></w:tr>`).join('')}</w:tbl>`;
+  const holding = (inner, own = {}) => rowsOf(3, { a2: inner + say('a2'), b2: '<w:p/>', ...own });
+  await checkKept('tabel di dalam sel terbelah di antara barisnya, tanpa mengulang judul', [
+    [64, holding(innerTable(6)), 'i a1 b1 n1 n2 n3 n4 | n5 n6 a2 a3 b3 z'],
+    [64, holding(innerTable(8, {}, { 1: TITLE })), 'i a1 b1 n1 n2 n3 n4 | n5 n6 n7 n8 a2 a3 b3 z'],
+    [64, holding(say('d') + innerTable(6)), 'i a1 b1 d n1 n2 n3 | n4 n5 n6 a2 a3 b3 z'],
+    [64, holding(innerTable(6), { b2: innerTable(5, Object.fromEntries([1, 2, 3, 4, 5].map((row) => [row, say(`q${row}`)]))) + say('b2') }), 'i a1 b1 n1 q1 n2 q2 n3 q3 n4 q4 | n5 q5 n6 b2 a2 a3 b3 z'],
+    [20, holding(innerTable(3)), 'i a1 b1 | n1 n2 n3 a2 a3 b3 z'],
+  ]);
+  await checkKept('barisnya terbelah di antara teksnya, juga di tabel yang lebih dalam', [
+    [64, holding(innerTable(2, { 2: several('m', 6) })), 'i a1 b1 n1 m1 m2 m3 | m4 m5 m6 a2 a3 b3 z'],
+    [64, holding(innerTable(2, { 2: several('m', 6) }, { 2: '<w:cantSplit/>' })), 'i a1 b1 n1 | m1 m2 m3 m4 m5 m6 a2 a3 b3 z'],
+    [64, holding(innerTable(2, { 2: innerTable(5, Object.fromEntries([1, 2, 3, 4, 5].map((row) => [row, say(`r${row}`)]))).replaceAll('2000', '1500') + say('n2') })), 'i a1 b1 n1 r1 r2 r3 | r4 r5 n2 a2 a3 b3 z'],
+  ]);
+  await checkKept('judul tabel di dalam sel dan paragraf yang menempel tidak ditinggal, kecuali di Word 2010', [
+    [28, holding(innerTable(5, {}, { 1: TITLE })), 'i a1 b1 | n1 n2 n3 n4 n5 a2 a3 b3 z'],
+    [28, holding(innerTable(5, {}, { 1: TITLE })), 'i a1 b1 n1 | n2 n3 n4 n5 a2 a3 b3 z', 14],
+    [40, holding(say('d1') + say('d2', KEEP) + innerTable(5)), 'i a1 b1 d1 | d2 n1 n2 n3 n4 n5 a2 a3 b3 z'],
+  ]);
+  const vast = await pagesOf(holding(innerTable(200)));
+  check('tabel di dalam sel yang jauh lebih tinggi dari halaman tidak kehilangan baris', vast.flat().filter((item) => /^n\d+$/.test(item.text)).map((item) => item.text).join(' '), Array.from({ length: 200 }, (_, index) => `n${index + 1}`).join(' '));
+  const lowerInner = await beyond(64, holding(innerTable(6)), ['n5', 'a2', 'a3']);
+  // Word: the inner table's top border comes back below the outer one.
+  checkThat('garis atas tabel di dalam sel mendapat tempat di halaman berikutnya', near(lowerInner, [46.3, 70.3, 82.3]), lowerInner.join(' '));
 }
 
 /* ================================================== Word -> PDF: equations */

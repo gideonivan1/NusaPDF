@@ -1038,6 +1038,8 @@ interface FrameResult {
   bands: number[];
   /** Where each line starts, empty ones too. */
   starts: number[];
+  /** The tables in it, which divide by their own rows and lines. */
+  tables: InnerTable[];
 }
 
 interface Free {
@@ -1209,7 +1211,7 @@ const maySplit = (table: Table, index: number): boolean => !table.rows[index]?.c
 const padding = ({ cell }: CellBox, margins: CellMargins): number => (cell.margins?.top ?? margins.top ?? 0) + (cell.margins?.bottom ?? margins.bottom ?? 0);
 
 /** What is left of a cell for the next page. It starts at the top there, whatever the cell asks for. */
-const continued = (box: CellBox, cut: { cut: number }, rowSpan: number): CellBox => ({
+const continued = (box: CellBox, cut: Cut, rowSpan: number): CellBox => ({
   ...box,
   cell: { ...box.cell, vAlign: 'top' },
   frame: frameTail(box.frame, cut),
@@ -1254,6 +1256,28 @@ interface HeldCell {
   at: number;
 }
 
+/** A table inside a cell, over what height it stands, and what of it fits in `limit`. */
+interface InnerTable {
+  top: number;
+  bottom: number;
+  divide: (limit: number, anywhere: boolean) => { head: FrameResult; tail: FrameResult } | null;
+}
+
+/** Where a frame is cut, how tall the part above is, and the table it goes through. */
+interface Cut {
+  cut: number;
+  height: number;
+  through?: { table: InnerTable; head: FrameResult; tail: FrameResult };
+}
+
+/** What rows are set on: a page, or the inside of a cell. */
+interface Sheet {
+  readonly ops: Layered[];
+  readonly anchors: AnchorRequest[];
+  readonly top: number;
+  y: number;
+}
+
 interface RowLayout {
   rows: RowBox[];
   edges: number[];
@@ -1268,7 +1292,7 @@ interface RowLayout {
  * after that paragraph must leave room for the whole picture above the
  * page's end. Returns where to cut and how tall the part above it is.
  */
-function cutFrame(frame: FrameResult, limit: number, anywhere = false): { cut: number; height: number } {
+function cutFrame(frame: FrameResult, limit: number, anywhere = false): Cut {
   if (frame.height <= limit + 0.01) return { cut: frame.height, height: frame.height };
   let best = { cut: 0, height: 0 };
   for (const { at, fit, inside } of frame.marks) {
@@ -1278,6 +1302,13 @@ function cutFrame(frame: FrameResult, limit: number, anywhere = false): { cut: n
     if (Math.max(fit, ...pictures) > limit + 0.01) continue;
     best = { cut: at, height: Math.max(at, ...pictures) };
   }
+  // The table that does not fit, where all above it does.
+  const table = frame.tables.find(({ top, bottom }) => top <= limit && bottom > limit + 0.01 && bottom > best.cut);
+  const divided = table?.divide(limit - table.top, anywhere);
+  if (table && divided) {
+    const cut = table.top + divided.head.height;
+    return { cut, height: cut, through: { table, ...divided } };
+  }
   return best;
 }
 
@@ -1285,7 +1316,12 @@ function cutFrame(frame: FrameResult, limit: number, anywhere = false): { cut: n
 const requestOwner = (request: AnchorRequest) => request.paraTop;
 
 /** What of a frame lies above `cut`: its lines, and the objects anchored in them. */
-function frameHead(frame: FrameResult, cut: { cut: number; height: number }): FrameResult {
+function frameHead(frame: FrameResult, cut: Cut): FrameResult {
+  if (cut.through) {
+    const { table, head } = cut.through;
+    const above = frameHead(frame, { cut: table.top, height: table.top });
+    return stacked(above, head, table.top);
+  }
   const keep = frame.ops.map((_, index) => (frame.bands[index] ?? 0) < cut.cut - 0.01);
   return {
     height: cut.height,
@@ -1295,6 +1331,7 @@ function frameHead(frame: FrameResult, cut: { cut: number; height: number }): Fr
     marks: frame.marks.filter((mark) => mark.at <= cut.cut + 0.01),
     spans: frame.spans.filter((span) => span.owner < cut.cut - 0.01),
     starts: frame.starts.filter((start) => start < cut.cut - 0.01),
+    tables: frame.tables.filter((table) => table.top < cut.cut - 0.01),
   };
 }
 
@@ -1302,24 +1339,48 @@ function frameHead(frame: FrameResult, cut: { cut: number; height: number }): Fr
  * What of a frame lies below `cut`, moved up so its first line starts at the
  * top: lines pushed below a picture that stayed behind rise with the rest.
  */
-function frameTail(frame: FrameResult, cut: { cut: number }): FrameResult {
-  const keep = frame.ops.map((_, index) => (frame.bands[index] ?? 0) >= cut.cut - 0.01);
+function frameTail(frame: FrameResult, cut: Cut): FrameResult {
+  if (cut.through) {
+    const { table, tail } = cut.through;
+    return stacked(tail, frameBelow(frame, table.bottom, table.bottom), tail.height);
+  }
   const anchors = frame.anchors.filter((request) => requestOwner(request) >= cut.cut - 0.01);
   const tops = [
     ...frame.starts.filter((start) => start >= cut.cut - 0.01),
     ...anchors.map((request) => Math.min(request.paraTop, request.fixed?.y ?? request.paraTop)),
   ];
-  const shift = tops.length > 0 ? Math.min(...tops) : cut.cut;
+  return frameBelow(frame, cut.cut, tops.length > 0 ? Math.min(...tops) : cut.cut);
+}
+
+/** What of a frame lies below `cut`, with `shift` as its new top. */
+function frameBelow(frame: FrameResult, cut: number, shift: number): FrameResult {
+  const keep = frame.ops.map((_, index) => (frame.bands[index] ?? 0) >= cut - 0.01);
   return {
     height: Math.max(0, frame.height - shift),
     ops: frame.ops.filter((_, index) => keep[index]).map((layered) => moved(layered, 0, -shift)),
     bands: frame.bands.filter((_, index) => keep[index]).map((band) => band - shift),
-    anchors: anchors.map((request) => shiftRequest(request, 0, -shift)),
-    marks: frame.marks.filter((mark) => mark.at > cut.cut + 0.01).map((mark) => ({ ...mark, at: mark.at - shift, fit: mark.fit - shift })),
+    anchors: frame.anchors.filter((request) => requestOwner(request) >= cut - 0.01).map((request) => shiftRequest(request, 0, -shift)),
+    marks: frame.marks.filter((mark) => mark.at > cut + 0.01).map((mark) => ({ ...mark, at: mark.at - shift, fit: mark.fit - shift })),
     spans: frame.spans
-      .filter((span) => span.owner >= cut.cut - 0.01)
+      .filter((span) => span.owner >= cut - 0.01)
       .map((span) => ({ top: span.top - shift, bottom: span.bottom - shift, owner: span.owner - shift })),
-    starts: frame.starts.filter((start) => start >= cut.cut - 0.01).map((start) => start - shift),
+    starts: frame.starts.filter((start) => start >= cut - 0.01).map((start) => start - shift),
+    tables: frame.tables.filter((table) => table.top >= cut - 0.01).map((table) => ({ ...table, top: table.top - shift, bottom: table.bottom - shift })),
+  };
+}
+
+/** One frame with another below it, from `top` down. */
+function stacked(upper: FrameResult, lower: FrameResult, top: number): FrameResult {
+  const below = frameBelow(lower, -Infinity, -top);
+  return {
+    height: top + lower.height,
+    ops: [...upper.ops, ...below.ops],
+    bands: [...upper.bands, ...below.bands],
+    anchors: [...upper.anchors, ...below.anchors],
+    marks: [...upper.marks, ...below.marks],
+    spans: [...upper.spans, ...below.spans],
+    starts: [...upper.starts, ...below.starts],
+    tables: [...upper.tables, ...below.tables],
   };
 }
 
@@ -1974,6 +2035,7 @@ export class Typesetter {
     const marks: FrameResult['marks'] = [];
     const starts: number[] = [];
     const spans: FrameResult['spans'] = [];
+    const tables: InnerTable[] = [];
     const exclusions: Exclusion[] = [];
     const context = { ...this.context, ...extra };
     let y = 0;
@@ -2001,8 +2063,11 @@ export class Typesetter {
         for (const layered of result.ops) ops.push(moved(layered, 0, y));
         tag(y);
         for (const request of result.anchors) anchors.push(shiftRequest(request, 0, y));
+        for (const table of result.tables) tables.push({ ...table, top: y + table.top, bottom: y + table.bottom });
         y += result.height;
-        marks.push({ at: y, fit: y });
+        // Since Word 2013 its last row may be kept with the text below it.
+        const followed = cell && guarded && blockIndex < blocks.length - 1 && this.keepsNext(block, block.rows.length - 1);
+        marks.push({ at: y, fit: y, inside: followed });
         previousAfter = 0;
         return;
       }
@@ -2095,7 +2160,7 @@ export class Typesetter {
       previousAfter = after;
     });
 
-    return { height: Math.max(y, reach), ops, anchors, marks, spans, bands, starts };
+    return { height: Math.max(y, reach), ops, anchors, marks, spans, bands, starts, tables };
   }
 
   /* ---------------------------------------------------------- tables */
@@ -2617,23 +2682,191 @@ export class Typesetter {
   }
 
   private tableFrame(table: Table, left: number, width: number, context: LayoutContext): FrameResult {
-    const layout = this.layoutRows(table, left, width, context);
-    const ops: Layered[] = [];
-    const bands: number[] = [];
-    const anchors: AnchorRequest[] = [];
-    const marks: FrameResult['marks'] = [];
-    const starts: number[] = [];
-    let y = 0;
-    layout.rows.forEach((row, index) => {
-      starts.push(y);
-      const isLast = index === layout.rows.length - 1;
-      this.drawRow(table, layout, index, y, ops, anchors, index === 0, isLast);
-      this.drawFoot(table, layout, row, y + row.height, layout.between(index, isLast ? undefined : index + 1), isLast, ops);
-      while (bands.length < ops.length) bands.push(y);
-      y += row.height;
-      marks.push({ at: y, fit: y });
-    });
-    return { height: y, ops, anchors, marks, spans: [], bands, starts };
+    return this.innerRows(table, this.layoutRows(table, left, width, context), { index: 0 }, Infinity, true).frame;
+  }
+
+  /**
+   * Sets the rows of a table inside a cell from row `from` on, as many as
+   * `room` holds. There, Word repeats no header rows, and passes over what
+   * the rows ask about pages. `anywhere` is for the top of a page, where
+   * something has to be set.
+   */
+  private innerRows(table: Table, layout: RowLayout, from: { index: number; current?: RowBox }, room: number, anywhere: boolean): { frame: FrameResult; rest: { index: number; current?: RowBox } | null } {
+    const sheet: Sheet = { ops: [], anchors: [], top: 0, y: 0 };
+    const stack = this.stackRows(table, layout, sheet);
+    const { rows } = layout;
+    let rest: { index: number; current?: RowBox } | null = null;
+
+    // Since Word 2013 header rows do not stay behind without the first row below them.
+    const first = rows.findIndex((row) => !row.header);
+    if (!anywhere && from.index === 0 && first > 0 && this.doc.settings.compatibility >= 15) {
+      const left = room - rows.slice(0, first).reduce((sum, row) => sum + row.height, 0);
+      const fits = rows[first].least <= left + 0.01 || (maySplit(table, first) && this.splitRow({ ...rows[first], height: rows[first].least }, left, layout.margins) !== null);
+      if (!fits) rest = from;
+    }
+
+    for (let index = from.index; index < rows.length && !rest; index++) {
+      const given = index === from.index ? from.current : undefined;
+      const current = stack.opening(given ?? { ...rows[index], height: rows[index].least }, index);
+      const height = stack.grown(current, index);
+      const alone = anywhere && index === from.index;
+      if (height > room - sheet.y + 0.01) {
+        if (alone || maySplit(table, index)) {
+          const tail = stack.split(current, index, room - sheet.y, false) ?? (alone ? stack.split(current, index, room - sheet.y, true) : null);
+          if (tail) rest = { index, current: tail };
+        }
+        if (!rest && !alone) rest = { index, current: index === from.index ? given : stack.carry(current, index) };
+      }
+      if (!rest) stack.add({ ...current, height }, index, index === rows.length - 1);
+    }
+    stack.closeRow();
+
+    const divided = new Map<string, ReturnType<InnerTable['divide']>>();
+    const frame: FrameResult = {
+      height: sheet.y,
+      ops: sheet.ops,
+      bands: sheet.ops.map(() => 0),
+      anchors: sheet.anchors,
+      marks: [],
+      spans: [],
+      starts: [0],
+      tables: [
+        {
+          top: 0,
+          bottom: sheet.y,
+          divide: (limit, forced) => {
+            // Asked more than once for the same page, at every level of tables in tables.
+            const key = `${limit} ${forced}`;
+            let parts = divided.get(key);
+            if (parts === undefined) {
+              const head = this.innerRows(table, layout, from, limit, forced);
+              parts = !head.rest || head.frame.height === 0 ? null : { head: head.frame, tail: this.innerRows(table, layout, head.rest, Infinity, true).frame };
+              divided.set(key, parts);
+            }
+            return parts;
+          },
+        },
+      ],
+    };
+    return { frame, rest };
+  }
+
+  /** Sets the rows of a table below one another on a sheet, from where it stands. */
+  private stackRows(table: Table, layout: RowLayout, sheet: Sheet) {
+    const { margins, edges } = layout;
+    /** The row last drawn, whose lower border waits for what comes below it. */
+    let drawn: { row: RowBox; index: number } | null = null;
+    let firstOnPage = true;
+    /** The merged cells passing the rows drawn on this page. */
+    let held: HeldCell[] = [];
+
+    const closeRow = (next?: number) => {
+      if (drawn) this.drawFoot(table, layout, drawn.row, sheet.y, layout.between(drawn.index, next), next === undefined, sheet.ops);
+      drawn = null;
+    };
+    /** Draws merged cells down to where the page's rows have come. */
+    const release = (cells: HeldCell[], below: number) => {
+      const ground: Ground = {};
+      for (const cell of cells.sort((a, b) => a.box.column - b.box.column)) {
+        const { box, row, y, above, at } = cell;
+        const ops: Layered[] = [];
+        const area = { y, above, height: sheet.y - y, below };
+        if (table.props.cellSpacing) this.drawSpacedCell(table, edges, margins, box, row, area, ops, sheet.anchors);
+        else this.drawCell(table, edges, margins, box, area, ops, sheet.anchors, ground);
+        sheet.ops.splice(at, 0, ...ops);
+        for (const other of [...held, ...cells]) if (other.at > at || (other.at === at && other.box.column > box.column)) other.at += ops.length;
+      }
+    };
+    const drawPart = (row: RowBox, index: number, isLast: boolean) => {
+      const { y } = sheet;
+      this.drawRow(table, { ...layout, rows: [row] }, 0, y, sheet.ops, sheet.anchors, firstOnPage, isLast, index, (box) =>
+        held.push({ box, row: index, end: index + box.rowSpan - 1, y, above: row.above, at: sheet.ops.length }),
+      );
+      sheet.y += row.height;
+      drawn = { row, index };
+    };
+    const needed = (row: RowBox, cells: Pick<HeldCell, 'box' | 'y' | 'above'>[]) =>
+      Math.max(row.height, ...cells.map(({ box, y, above }) => above + padding(box, margins) + box.frame.height + row.below - (sheet.y - y)));
+
+    return {
+      closeRow,
+      /** The height a row needs for the merged cells that end in it. */
+      grown: (row: RowBox, index: number) => needed(row, held.filter((cell) => cell.end === index)),
+      /** The height it needs for all of them, ending in it or not. */
+      filled: (row: RowBox, index: number) =>
+        needed(row, [...held.filter((cell) => cell.end > index), ...row.boxes.filter((box) => box.rowSpan > 1).map((box) => ({ box, y: sheet.y, above: row.above }))]),
+      /** A row that opens a page makes room for the table's top border there. */
+      opening: (row: RowBox, index: number): RowBox => {
+        if (!firstOnPage) return row;
+        if (table.props.cellSpacing) {
+          const outer = index > 0 ? (table.props.borders?.top?.width ?? 0) : 0;
+          return { ...row, above: row.above + outer, height: row.height + outer };
+        }
+        if (row.above > 0) return row;
+        const above = Math.max(0, ...row.top.map((rule) => thickness(rule.border)));
+        return { ...row, above, height: row.height + above };
+      },
+      /** The next row comes first on a new page. */
+      turn: () => {
+        firstOnPage = true;
+      },
+      /** Sets the header rows once more, above the row `next`. */
+      repeat: (headers: RowBox[], next: RowBox) => {
+        for (const row of headers) {
+          const index = layout.rows.indexOf(row);
+          closeRow(index);
+          this.drawRow(table, layout, index, sheet.y, sheet.ops, sheet.anchors, firstOnPage, false);
+          sheet.y += row.height;
+          drawn = { row, index };
+          firstOnPage = false;
+        }
+        // Measured: below repeated rows, only the next row's own border takes room.
+        const last = headers[headers.length - 1];
+        if (last && !table.props.cellSpacing) {
+          sheet.y += next.inner - last.below;
+          drawn = { row: { ...last, below: next.inner }, index: layout.rows.indexOf(last) };
+        }
+      },
+      /** Sets what fits in `room` of a row, and returns the rest of it. Null when it does not split. */
+      split: (current: RowBox, index: number, room: number, anywhere: boolean): RowBox | null => {
+        const split = this.splitRow(current, room, margins, index, held, sheet.y, table.props.cellSpacing ? layout.rows[index].above : 0, anywhere);
+        if (!split) return null;
+        closeRow(index);
+        held = [];
+        drawPart(split.head, index, false);
+        release(split.passing, split.head.below);
+        return split.tail;
+      },
+      /** Leaves a row to the next page. Merged cells that pass it keep above what fits there. */
+      carry: (row: RowBox, index: number): RowBox => {
+        let current = row;
+        const below = drawn?.row.below ?? 0;
+        const passing = held;
+        held = [];
+        const heads: HeldCell[] = [];
+        for (const cell of passing) {
+          const { box, y, above, end } = cell;
+          const room = sheet.y - y - above - below - padding(box, margins);
+          const kept = cutFrame(box.frame, room);
+          const cut = kept.cut > 0 || y > sheet.top + 0.01 ? kept : cutFrame(box.frame, room, true);
+          heads.push({ ...cell, box: { ...box, frame: frameHead(box.frame, cut) } });
+          const tail = continued(box, cut, end - index + 1);
+          const height = tail.rowSpan > 1 ? 0 : current.above + padding(box, margins) + tail.frame.height + current.below;
+          current = { ...current, boxes: [...current.boxes, tail].sort((a, b) => a.column - b.column), height: Math.max(current.height, height) };
+        }
+        release(heads, below);
+        return current;
+      },
+      /** Sets a row that fits. */
+      add: (row: RowBox, index: number, isLast: boolean) => {
+        closeRow(index);
+        drawPart(row, index, isLast);
+        const ended = held.filter((cell) => cell.end <= index);
+        held = held.filter((cell) => cell.end > index);
+        release(ended, row.below);
+        firstOnPage = false;
+      },
+    };
   }
 
   /**
@@ -2713,53 +2946,27 @@ export class Typesetter {
     const page = this.page;
     this.y += offset;
 
-    /** The row last drawn, whose lower border waits for what comes below it. */
-    let drawn: { row: RowBox; index: number } | null = null;
-    const closeRow = (next?: number) => {
-      if (drawn) this.drawFoot(table, layout, drawn.row, this.y, layout.between(drawn.index, next), next === undefined, this.page.ops);
-      drawn = null;
-    };
-    /** The merged cells passing the rows drawn on this page. */
-    let held: HeldCell[] = [];
     const { margins, edges } = layout;
-    /** Draws merged cells down to where the page's rows have come. */
-    const release = (cells: HeldCell[], below: number) => {
-      const ground: Ground = {};
-      for (const cell of cells.sort((a, b) => a.box.column - b.box.column)) {
-        const { box, row, y, above, at } = cell;
-        const ops: Layered[] = [];
-        const area = { y, above, height: this.y - y, below };
-        if (table.props.cellSpacing) this.drawSpacedCell(table, edges, margins, box, row, area, ops, this.page.anchors);
-        else this.drawCell(table, edges, margins, box, area, ops, this.page.anchors, ground);
-        this.page.ops.splice(at, 0, ...ops);
-        for (const other of [...held, ...cells]) if (other.at > at || (other.at === at && other.box.column > box.column)) other.at += ops.length;
-      }
-    };
-    const drawPart = (row: RowBox, index: number, isLast: boolean) => {
-      const y = this.y;
-      this.drawRow(table, { ...layout, rows: [row] }, 0, y, this.page.ops, this.page.anchors, firstOnPage, isLast, index, (box) =>
-        held.push({ box, row: index, end: index + box.rowSpan - 1, y, above: row.above, at: this.page.ops.length }),
-      );
-      this.y += row.height;
-      drawn = { row, index };
-    };
-    /** The height a row needs for the merged cells that end in it. */
-    const grown = (row: RowBox, cells: HeldCell[]) =>
-      Math.max(row.height, ...cells.map(({ box, y, above }) => above + padding(box, margins) + box.frame.height + row.below - (this.y - y)));
-    let firstOnPage = true;
+    const layouter = this;
+    const stack = this.stackRows(table, layout, {
+      get ops() {
+        return layouter.page.ops;
+      },
+      get anchors() {
+        return layouter.page.anchors;
+      },
+      get top() {
+        return layouter.page.bodyTop;
+      },
+      get y() {
+        return layouter.y;
+      },
+      set y(y) {
+        layouter.y = y;
+      },
+    });
     /** On a page this table just broke to: nothing better to wait for. */
     let fresh = false;
-    /** A row that opens a page makes room for the table's top border there. */
-    const opening = (row: RowBox, index: number): RowBox => {
-      if (!firstOnPage) return row;
-      if (table.props.cellSpacing) {
-        const outer = index > 0 ? (table.props.borders?.top?.width ?? 0) : 0;
-        return { ...row, above: row.above + outer, height: row.height + outer };
-      }
-      if (row.above > 0) return row;
-      const above = Math.max(0, ...row.top.map((rule) => thickness(rule.border)));
-      return { ...row, above, height: row.height + above };
-    };
     /** Whether the row `next` sits below the repeated header rows as it would without them. */
     const sitsBelow = (next: RowBox, index: number) => {
       const last = headers[headers.length - 1];
@@ -2768,49 +2975,22 @@ export class Typesetter {
       return next.height <= room + 0.01 || (maySplit(table, index) && !this.keepsNext(table, index) && this.splitRow(next, room, margins) !== null);
     };
     const newPage = (header: boolean, next: RowBox, index: number) => {
-      closeRow();
+      stack.closeRow();
       this.breakPage();
-      firstOnPage = true;
+      stack.turn();
       fresh = true;
       // Header rows repeat at the top of each continuation page. Since Word
       // 2013 they make way for a row in one piece that is too high with them.
       if (header || headers.length === 0 || (modern && !sitsBelow(next, index))) return;
-      for (const row of headers) {
-        const index = layout.rows.indexOf(row);
-        closeRow(index);
-        this.drawRow(table, layout, index, this.y, this.page.ops, this.page.anchors, firstOnPage, false);
-        this.y += row.height;
-        drawn = { row, index };
-        firstOnPage = false;
-      }
-      // Measured: below repeated rows, only the next row's own border takes room.
-      const last = headers[headers.length - 1];
-      if (last && !table.props.cellSpacing) {
-        this.y += next.inner - last.below;
-        drawn = { row: { ...last, below: next.inner }, index: layout.rows.indexOf(last) };
-      }
+      stack.repeat(headers, next);
     };
 
     layout.rows.forEach((row, index) => {
       const isLast = index === layout.rows.length - 1;
       let current: RowBox = { ...row, height: row.least };
-      /** Moves the row to a new page. Merged cells that pass it keep above what fits there. */
+      /** Moves the row to a new page. */
       const moveOn = () => {
-        const below = drawn?.row.below ?? 0;
-        const passing = held;
-        held = [];
-        const heads: HeldCell[] = [];
-        for (const cell of passing) {
-          const { box, y, above, end } = cell;
-          const room = this.y - y - above - below - padding(box, margins);
-          const kept = cutFrame(box.frame, room);
-          const cut = kept.cut > 0 || y > this.page.bodyTop + 0.01 ? kept : cutFrame(box.frame, room, true);
-          heads.push({ ...cell, box: { ...box, frame: frameHead(box.frame, cut) } });
-          const tail = continued(box, cut, end - index + 1);
-          const height = tail.rowSpan > 1 ? 0 : current.above + padding(box, margins) + tail.frame.height + current.below;
-          current = { ...current, boxes: [...current.boxes, tail].sort((a, b) => a.column - b.column), height: Math.max(current.height, height) };
-        }
-        release(heads, below);
+        current = stack.carry(current, index);
         newPage(row.header, current, index);
       };
       if (index > 0 && starts.includes(index) && !fresh && !this.atPageTop()) moveOn();
@@ -2827,9 +3007,9 @@ export class Typesetter {
       }
 
       for (;;) {
-        current = opening(current, index);
+        current = stack.opening(current, index);
         const room = this.page.bodyBottom - this.y;
-        const height = grown(current, held.filter((cell) => cell.end === index));
+        const height = stack.grown(current, index);
         if (height <= room + 0.01) {
           current = { ...current, height };
           break;
@@ -2839,15 +3019,10 @@ export class Typesetter {
         const alone = fresh || this.atPageTop();
         // Since Word 2013 a row kept with the next only splits when a page is not enough for it.
         if (alone ? !row.header : maySplit(table, index) && !(keeps && modern && !top())) {
-          const cutAt = (anywhere: boolean) => this.splitRow(current, room, margins, index, held, this.y, table.props.cellSpacing ? row.above : 0, anywhere);
-          const split = cutAt(false) ?? (alone ? cutAt(true) : null);
-          if (split) {
-            closeRow(index);
-            held = [];
-            drawPart(split.head, index, false);
-            release(split.passing, split.head.below);
-            newPage(row.header, split.tail, index);
-            current = split.tail;
+          const tail = stack.split(current, index, room, false) ?? (alone ? stack.split(current, index, room, true) : null);
+          if (tail) {
+            newPage(row.header, tail, index);
+            current = tail;
             continue;
           }
         }
@@ -2862,22 +3037,16 @@ export class Typesetter {
       // Before Word 2013 a merged cell stayed whole above a row that starts a
       // page of its own, or is taken there by the one after it.
       if (!modern && !isLast && !adrift) {
-        const own = current.boxes.filter((box) => box.rowSpan > 1).map((box) => ({ box, row: index, end: 0, y: this.y, above: current.above, at: 0 }));
-        const height = grown(current, [...held.filter((cell) => cell.end > index), ...own]);
+        const height = stack.filled(current, index);
         const room = this.page.bodyBottom - this.y;
         const taken = () => this.keepsNext(table, index + 1) && !this.rowStartsWithin(table, layout, index + 1, room - current.height, siblings, place, width);
         if (height > current.height && height <= room + 0.01 && (starts.includes(index + 1) || taken())) current = { ...current, height };
       }
 
-      closeRow(index);
-      drawPart(current, index, isLast);
-      const ended = held.filter((cell) => cell.end <= index);
-      held = held.filter((cell) => cell.end > index);
-      release(ended, current.below);
-      firstOnPage = false;
+      stack.add(current, index, isLast);
       fresh = false;
     });
-    closeRow();
+    stack.closeRow();
     this.adrift = adrift;
 
     // On one page, the text goes on from where the table is anchored: above
