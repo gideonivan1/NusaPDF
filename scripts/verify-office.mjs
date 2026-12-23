@@ -2603,6 +2603,65 @@ console.log('\nWord -> PDF — gaya tabel');
   const tight = asks([[null], [null]], { name: 't19', props: '<w:tblCellMar><w:left w:w="0" w:type="dxa"/><w:right w:w="0" w:type="dxa"/></w:tblCellMar>' }).replace(black, heavy);
   const [upright19, [start19]] = [await uprights(tight, 't19b2k1'), await placed(tight, ['t19b1k1'])];
   checkThat('garis yang lebih tebal daripada margin sel menggeser teks dan melebarkan kolom', Math.abs(start19 - 39) < 0.15 && [37.5, 73.3].every((x, index) => Math.abs(x - upright19[index]) < 0.2), `${start19} ${upright19.join(' ')}`);
+
+  console.log('\nWord -> PDF — halaman baru di dalam tabel');
+  const NEW = '<w:pageBreakBefore/>';
+  const KEEP = '<w:keepNext/>';
+  const TITLE = '<w:tblHeader/>';
+  const cut = (type) => `</w:t><w:br w:type="${type}"/><w:t>`;
+  /** Rows of two cells named a1, b1, …; `own` replaces what is in a cell. */
+  const rowsOf = (count, own = {}, { rows = {}, merge = {} } = {}) =>
+    `<w:tbl><w:tblPr>${asking(8000)}${black}<w:tblLayout w:type="fixed"/></w:tblPr><w:tblGrid><w:gridCol w:w="4000"/><w:gridCol w:w="4000"/></w:tblGrid>${Array.from({ length: count }, (_, row) => `<w:tr><w:trPr>${rows[row + 1] ?? ''}</w:trPr>${['a', 'b'].map((side) => `${side}${row + 1}`).map((name) => `<w:tc><w:tcPr><w:tcW w:w="4000" w:type="dxa"/>${merge[name] ?? ''}</w:tcPr>${own[name] ?? say(name)}</w:tc>`).join('')}</w:tr>`).join('')}</w:tbl>`;
+  /** The names on each page, line by line, and where they stand. */
+  const pagesOf = async (body, mode) => {
+    const bytes = await convertDocxToPdf(build('', body, mode), { loadFont });
+    const file = await pdfjs.getDocument({ data: (bytes.bytes ?? bytes).slice(), verbosity: 0 }).promise;
+    const pages = [];
+    for (let number = 1; number <= file.numPages; number++) {
+      const page = await file.getPage(number);
+      pages.push((await page.getTextContent()).items.filter((item) => item.str.trim()).map((item) => ({ text: item.str.trim(), x: item.transform[4], y: page.view[3] - item.transform[5] })).sort((a, b) => Math.round(a.y - b.y) || a.x - b.x));
+    }
+    return pages;
+  };
+  const checkPages = async (label, tests) => {
+    const found = await Promise.all(tests.map(async ([body, , mode]) => (await pagesOf(say('atas') + body + say('bawah'), mode)).map((page) => page.map((item) => item.text).join(' ')).join(' | ')));
+    check(label, found.join(' // '), tests.map(([, expected]) => expected).join(' // '));
+  };
+
+  await checkPages('baris pindah halaman bila paragraf pertama sel pertamanya memintanya', [
+    [rowsOf(2, { a1: say('a1', NEW) }), 'atas | a1 b1 a2 b2 bawah'],
+    [rowsOf(3, { a2: say('a2', NEW), a3: say('a3', NEW) }), 'atas a1 b1 | a2 b2 | a3 b3 bawah'],
+    [rowsOf(2, { a2: `${rowsOf(1, { a1: say('d', NEW), b1: say('e') }).replaceAll('4000', '1500').replace('8000', '3000')}${say('a2')}` }), 'atas a1 b1 | d e b2 a2 bawah'],
+  ]);
+  await checkPages('permintaan di tempat lain dalam tabel diabaikan', [
+    [rowsOf(2, { b1: say('b1', NEW), b2: say('b2', NEW) }), 'atas a1 b1 a2 b2 bawah'],
+    [rowsOf(2, { a2: say('a2') + say('c', NEW) }), 'atas a1 b1 a2 b2 c bawah'],
+  ]);
+  await checkPages('baris judul diulang di atas baris yang pindah', [
+    [rowsOf(3, { a3: say('a3', NEW) }, { rows: { 1: TITLE } }), 'atas a1 b1 a2 b2 | a1 b1 a3 b3 bawah'],
+    [rowsOf(2, { a2: say('a2', NEW) }, { rows: { 1: TITLE } }), 'atas | a1 b1 | a1 b1 a2 b2 bawah'],
+    [rowsOf(2, { a2: say('a2', NEW) }, { rows: { 1: TITLE } }), 'atas a1 b1 | a1 b1 a2 b2 bawah', 14],
+    [rowsOf(3, { a2: say('a2', NEW) }, { rows: { 1: TITLE, 2: TITLE } }), 'atas a1 b1 a2 b2 a3 b3 bawah'],
+  ]);
+  await checkPages('baris yang menempel pada baris di atasnya tidak pindah, kecuali di Word 2010', [
+    [rowsOf(2, { a1: say('a1', KEEP), a2: say('a2', NEW) }), 'atas a1 b1 a2 b2 bawah'],
+    [rowsOf(2, { a1: say('a1', KEEP), a2: say('a2', NEW) }), 'atas a1 b1 | a2 b2 bawah', 14],
+  ]);
+  const fourLines = ['p', 'q', 'r', 's'].map((name) => say(name)).join('');
+  const joinedInTable = rowsOf(4, { a3: say('a3', NEW), b2: fourLines, b3: '<w:p/>' }, { merge: { b2: '<w:vMerge w:val="restart"/>', b3: '<w:vMerge/>' } });
+  await checkPages('sel yang digabung tegak terbelah di baris yang pindah', [
+    [joinedInTable, 'atas a1 b1 a2 p | a3 q r s a4 b4 bawah'],
+    [joinedInTable, 'atas a1 b1 a2 p q r s | a3 a4 b4 bawah', 14],
+  ]);
+  const [, over = []] = await pagesOf(joinedInTable);
+  // Word: a3 at 45.9 and, below the three lines beside it, a4 at 80.9.
+  checkThat('baris itu setinggi sisa isinya', Math.abs(over[0]?.y - 45.9) < 0.2 && Math.abs(over.find((item) => item.text === 'a4')?.y - 80.9) < 0.3, JSON.stringify(over));
+  await checkPages('pemisah halaman dan kolom di dalam sel diabaikan, tanpa ganti baris', [
+    [rowsOf(2, { a2: say(`dua${cut('page')} kata`), b2: say(`b${cut('column')} dua`) }), 'atas a1 b1 dua kata b dua bawah'],
+  ]);
+  const lead = Array.from({ length: 65 }, () => say('i')).join('');
+  const after = async (body) => (await pagesOf(lead + say('ikut', KEEP) + body))[0].some((item) => item.text === 'ikut');
+  check('paragraf yang menempel ke bawah tidak ikut pindah dengan yang memulai halaman baru', [await after(say('z', NEW)), await after(rowsOf(2, { a1: say('a1', NEW) })), await after(rowsOf(2))].join(' '), 'true true false');
 }
 
 /* ================================================== Word -> PDF: equations */

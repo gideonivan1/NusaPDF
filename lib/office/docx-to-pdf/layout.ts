@@ -11,7 +11,7 @@
 
 import type { LineCapStyle } from 'pdf-lib';
 import { lineEnds, outline, place, placeText, textRect, toSvg, type Turn, turnTo, uprightOnSide, withinTurn } from '../geometry';
-import type { Anchor, Block, Cell, DocxDocument, Inline, Paragraph, Section, Shape, Sides, Table } from './document';
+import type { Anchor, Block, Cell, DocxDocument, Inline, Paragraph, Row, Section, Shape, Sides, Table } from './document';
 import { drawBorder, ParagraphBox, raised, stronger, thickness } from './borders';
 import { Face, fileFor, halfPoint, mapSymbols, symbolMetrics, widthTable } from './fonts';
 import { setMath, type MathAlign, type MathPiece } from './math';
@@ -372,6 +372,8 @@ function itemsOf(paragraph: Paragraph, context: LayoutContext): Item[] {
         items.push({ t: 'tab', face: context.face(inline.props), size: sizeOf(inline.props), color: ink(inline.props), props: inline.props, ptab: inline.ptab });
         break;
       case 'break':
+        // A page or column cannot end inside a table: there Word passes over the break.
+        if (context.within && inline.type !== 'line') break;
         items.push({ t: 'break', type: inline.type, face: context.face(inline.props), size: sizeOf(inline.props) });
         break;
       case 'field': {
@@ -1151,6 +1153,8 @@ interface CellBox {
 interface RowBox {
   boxes: CellBox[];
   height: number;
+  /** Its height before a vertically merged cell that ends in it asks for more. */
+  least: number;
   header: boolean;
   /** Border widths the row makes room for above and below its content. */
   above: number;
@@ -1167,6 +1171,12 @@ interface RowRule {
   from: number;
   to: number;
   border: BorderLine;
+}
+
+/** The paragraph a row begins with, be it in a table inside its first cell. */
+function firstParagraph(row: Row | undefined): Paragraph | undefined {
+  const block = row?.cells[0]?.blocks[0];
+  return block?.kind === 'table' ? firstParagraph(block.rows[0]) : block;
 }
 
 const thicknessOf = (border: BorderLine | null) => (border ? thickness(border) : 0);
@@ -1665,6 +1675,8 @@ export class Typesetter {
 
   private firstLineHeight(block: Block | undefined, width: number, above?: Block, below?: Block): number {
     if (!block) return 0;
+    // What starts a page of its own does not take the paragraph above along.
+    if (block.kind === 'table' ? this.startsPage(block, 0) : block.props.pageBreakBefore) return 0;
     if (block.kind === 'table') {
       const layout = this.layoutRows(block, 0, width, { ...this.context, pageNumber: this.page.number });
       return this.openingHeight(block, layout);
@@ -1976,7 +1988,7 @@ export class Typesetter {
   private contentWidths(blocks: Block[]): { min: number; max: number } {
     let [min, max] = [0, 0];
     for (const block of blocks) {
-      const own = block.kind === 'table' ? this.nestedWidths(block) : paragraphWidths(block, itemsOf(block, this.context), this.doc.settings.compatibility >= 15, this.doc.settings.defaultTabStop || 36);
+      const own = block.kind === 'table' ? this.nestedWidths(block) : paragraphWidths(block, itemsOf(block, { ...this.context, within: 'fitted' }), this.doc.settings.compatibility >= 15, this.doc.settings.defaultTabStop || 36);
       min = Math.max(min, own.min);
       max = Math.max(max, own.max);
     }
@@ -2283,21 +2295,72 @@ export class Typesetter {
         if (rowIndex === 0) above += spacing + (outer.top?.width ?? 0);
         if (isLastRow) below += spacing + (outer.bottom?.width ?? 0);
       }
-      rows.push({ boxes, height: height + above + below, header: row.header, above, below, top, inner, upright });
+      rows.push({ boxes, height: height + above + below, least: height + above + below, header: row.header, above, below, top, inner, upright });
     });
 
-    // A vertically merged cell may need more room than the rows it spans.
+    this.makeRoom(rows, margins);
+    return { rows, edges, margins, between };
+  }
+
+  /** A vertically merged cell may need more room than the rows it spans: the last of them makes it. */
+  private makeRoom(rows: RowBox[], margins: CellMargins) {
     rows.forEach((row, rowIndex) => {
       for (const box of row.boxes) {
-        if (box.cell.vMerge !== 'restart' || box.rowSpan <= 1) continue;
+        if (box.rowSpan <= 1) continue;
         const spanned = rows.slice(rowIndex, rowIndex + box.rowSpan);
         const available = spanned.reduce((sum, r) => sum + r.height, 0);
         const needed = box.frame.height + (margins.top ?? 0) + (margins.bottom ?? 0);
         if (needed > available) spanned[spanned.length - 1].height += needed - available;
       }
     });
+  }
 
-    return { rows, edges, margins, between };
+  /**
+   * Whether a row starts a page of its own: the first paragraph of its first
+   * cell says so. Said anywhere else in a table, Word passes over it. Since
+   * Word 2013 it also does in a row kept with the one above it, and in all
+   * header rows but the first.
+   */
+  private startsPage(table: Table, index: number): boolean {
+    if (!firstParagraph(table.rows[index])?.props.pageBreakBefore) return false;
+    if (index === 0 || this.doc.settings.compatibility < 15) return true;
+    const above = table.rows[index - 1];
+    return !table.rows[index].header && (above.header || !firstParagraph(above)?.props.keepNext);
+  }
+
+  /**
+   * Splits the vertically merged cells that rows starting a page cut through:
+   * what fits above stays there. Before Word 2013 all of it did.
+   */
+  private splitMerged(table: Table, layout: RowLayout, starts: number[]): RowLayout {
+    const { margins } = layout;
+    let rows = layout.rows;
+    for (const start of starts) {
+      if (!rows.some((row, index) => index < start && row.boxes.some((box) => index + box.rowSpan > start))) continue;
+      rows = rows.map((row) => ({ ...row, height: row.least, boxes: [...row.boxes] }));
+      for (let index = 0; index < start; index++) {
+        rows[index].boxes = rows[index].boxes.map((box) => {
+          if (index + box.rowSpan <= start) return box;
+          const own = { ...margins, ...box.cell.margins };
+          const above = rows.slice(index, start).reduce((sum, row) => sum + row.height, 0);
+          const room = above - rows[index].above - rows[start - 1].below - (own.top ?? 0) - (own.bottom ?? 0);
+          const cut = cutFrame(box.frame, this.doc.settings.compatibility >= 15 ? room : Infinity);
+          const head = { ...box, frame: frameHead(box.frame, cut), rowSpan: start - index };
+          const tail = { ...box, frame: frameTail(box.frame, cut), rowSpan: index + box.rowSpan - start };
+          rows[start].boxes.push(tail);
+          // A part left in a single row may be taller than it.
+          for (const [part, at] of [[head, index], [tail, start]] as const) {
+            if (part.rowSpan > 1 || table.rows[at].heightRule === 'exact') continue;
+            const row = rows[at];
+            row.least = row.height = Math.max(row.height, row.above + row.below + (own.top ?? 0) + (own.bottom ?? 0) + part.frame.height);
+          }
+          return head;
+        });
+      }
+      rows[start].boxes.sort((a, b) => a.column - b.column);
+      this.makeRoom(rows, margins);
+    }
+    return { ...layout, rows };
   }
 
   /**
@@ -2504,7 +2567,9 @@ export class Typesetter {
   }
 
   private flowTable(table: Table, left: number, width: number, next?: Block) {
-    const layout = this.layoutRows(table, left, width, { ...this.context, pageNumber: this.page.number });
+    const starts = table.rows.flatMap((_, index) => (this.startsPage(table, index) ? [index] : []));
+    if (starts[0] === 0 && !this.atPageTop()) this.breakPage();
+    const layout = this.splitMerged(table, this.layoutRows(table, left, width, { ...this.context, pageNumber: this.page.number }), starts.filter((index) => index > 0));
     // A table has no room beside a floating one: it goes below.
     for (const e of this.page.exclusions) if (e.table && e.y1 > this.y) this.y = e.y1;
     // A floating table anchored to the text sits its offset below where the
@@ -2515,7 +2580,9 @@ export class Typesetter {
 
     // A table does not start with its header rows alone at the foot of a
     // page: they go over with the first row that follows them.
-    if (!this.atPageTop() && this.y + offset + this.openingHeight(table, layout) > this.page.bodyBottom + 0.01) this.breakPage();
+    // Since Word 2013 they do even where that row starts a page of its own anyway.
+    const parted = this.doc.settings.compatibility >= 15 && headers.length > 0 && starts.includes(headers.length);
+    if (!this.atPageTop() && (parted || this.y + offset + this.openingHeight(table, layout) > this.page.bodyBottom + 0.01)) this.breakPage();
     const start = this.y;
     const page = this.page;
     this.y += offset;
@@ -2570,6 +2637,7 @@ export class Typesetter {
       const canSplit = !table.rows[index]?.cantSplit && !row.header && !merged.has(index);
       let current = row;
       let part = false;
+      if (index > 0 && starts.includes(index) && !fresh && !this.atPageTop()) newPage(row.header, row);
 
       for (;;) {
         current = opening(current);
