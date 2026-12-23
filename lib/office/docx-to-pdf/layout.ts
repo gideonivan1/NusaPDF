@@ -1029,8 +1029,8 @@ interface FrameResult {
    */
   /**
    * `at` is the cut; `fit` what must be above the page's end (line spacing may
-   * hang below). `inside` a paragraph kept in one piece, only a page too low
-   * for all of it is a reason to cut.
+   * hang below). `inside` what is kept in one piece, only a page too low for
+   * all of it is a reason to cut.
    */
   marks: { at: number; fit: number; inside?: boolean }[];
   /** Floating pictures, with the top of the paragraph each is anchored in. */
@@ -2021,6 +2021,8 @@ export class Typesetter {
       const items = itemsOf(block, context);
       // Since Word 2013 a paragraph whose lines are kept together is so in a cell too.
       const joined = cell && guarded && props.keepLines === true;
+      // So is one kept with the next, which then follows on the same page.
+      const followed = cell && guarded && props.keepNext === true && block !== blocks[blocks.length - 1];
       const wrapped = cell && (exclusions.some((e) => e.y1 > y) || items.some((item) => item.t === 'anchor' && wraps(item.anchor)));
 
       if (!wrapped) {
@@ -2036,7 +2038,7 @@ export class Typesetter {
           y += line.height;
           const count = lineIndex + 1;
           if (!widow || count === lines.length || (count >= 2 && lines.length - count >= 2)) {
-            marks.push({ at: y, fit: count === lines.length && box.foot > 0 ? y + box.foot : y - line.hang, inside: joined && count < lines.length });
+            marks.push({ at: y, fit: count === lines.length && box.foot > 0 ? y + box.foot : y - line.hang, inside: count < lines.length ? joined : followed });
           }
         }
       } else {
@@ -2083,7 +2085,7 @@ export class Typesetter {
         const widow = guarded && props.widowControl !== false && bottoms.length > 1;
         bottoms.forEach((bottom, index) => {
           const count = index + 1;
-          if (!widow || count === bottoms.length || (count >= 2 && bottoms.length - count >= 2)) marks.push({ ...bottom, inside: joined && count < bottoms.length });
+          if (!widow || count === bottoms.length || (count >= 2 && bottoms.length - count >= 2)) marks.push({ ...bottom, inside: count < bottoms.length ? joined : followed });
         });
       }
 
@@ -2758,13 +2760,21 @@ export class Typesetter {
       const above = Math.max(0, ...row.top.map((rule) => thickness(rule.border)));
       return { ...row, above, height: row.height + above };
     };
-    const newPage = (header: boolean, next: RowBox) => {
+    /** Whether the row `next` sits below the repeated header rows as it would without them. */
+    const sitsBelow = (next: RowBox, index: number) => {
+      const last = headers[headers.length - 1];
+      const taken = headers.reduce((sum, row) => sum + row.height, 0) + (table.props.cellSpacing ? 0 : next.inner - last.below);
+      const room = this.page.bodyBottom - this.y - taken;
+      return next.height <= room + 0.01 || (maySplit(table, index) && !this.keepsNext(table, index) && this.splitRow(next, room, margins) !== null);
+    };
+    const newPage = (header: boolean, next: RowBox, index: number) => {
       closeRow();
       this.breakPage();
       firstOnPage = true;
       fresh = true;
-      // Header rows repeat at the top of each continuation page.
-      if (header) return;
+      // Header rows repeat at the top of each continuation page. Since Word
+      // 2013 they make way for a row in one piece that is too high with them.
+      if (header || headers.length === 0 || (modern && !sitsBelow(next, index))) return;
       for (const row of headers) {
         const index = layout.rows.indexOf(row);
         closeRow(index);
@@ -2801,7 +2811,7 @@ export class Typesetter {
           current = { ...current, boxes: [...current.boxes, tail].sort((a, b) => a.column - b.column), height: Math.max(current.height, height) };
         }
         release(heads, below);
-        newPage(row.header, row);
+        newPage(row.header, current, index);
       };
       if (index > 0 && starts.includes(index) && !fresh && !this.atPageTop()) moveOn();
 
@@ -2836,7 +2846,7 @@ export class Typesetter {
             held = [];
             drawPart(split.head, index, false);
             release(split.passing, split.head.below);
-            newPage(row.header, row);
+            newPage(row.header, split.tail, index);
             current = split.tail;
             continue;
           }

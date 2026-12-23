@@ -2773,6 +2773,15 @@ console.log('\nWord -> PDF — gaya tabel');
     ),
   );
   check('yang lebih tinggi dari satu halaman mulai di halaman baru, lalu terbelah tanpa kehilangan teks', lengthy.join(' // '), '0 66 34 // 0 66 34');
+  const linked = say('d1') + say('d2', KEEP) + say('d3', KEEP) + several('e', 5);
+  await checkKept('paragraf di dalam sel tetap bersama yang berikutnya, kecuali di Word 2010', [
+    [52, rowsOf(3, { a2: linked }), 'i a1 b1 d1 b2 | d2 d3 e1 e2 e3 e4 e5 a3 b3 z'],
+    [52, rowsOf(3, { b2: linked }), 'i a1 b1 a2 d1 | d2 d3 e1 e2 e3 e4 e5 a3 b3 z'],
+    [52, rowsOf(3, { a2: linked }), 'i a1 b1 d1 b2 d2 d3 | e1 e2 e3 e4 e5 a3 b3 z', 14],
+  ]);
+  /** What each page starts with, where the third row holds `count` lines kept together. */
+  const heads = async (count, mode) => (await pagesOf(rowsOf(4, { a3: say(lined('c', count), WHOLE) }, HEAD), mode)).map((page) => page[0].text).join(' ');
+  check('baris judul tidak diulang di atas baris utuh yang tidak muat bersamanya', [await heads(64), await heads(66), await heads(66, 14)].join(' // '), 'a1 a1 // a1 c1 a1 // a1 a1');
 }
 
 /* ================================================== Word -> PDF: equations */
