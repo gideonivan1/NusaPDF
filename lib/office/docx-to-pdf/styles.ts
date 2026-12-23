@@ -79,7 +79,8 @@ export interface ParaProps {
   tabs?: TabStop[];
   numId?: string;
   ilvl?: number;
-  borders?: Partial<Record<'top' | 'bottom' | 'left' | 'right' | 'between', BorderLine>>;
+  /** Null where a style's border is taken away. */
+  borders?: Partial<Record<'top' | 'bottom' | 'left' | 'right' | 'between', BorderLine | null>>;
   shading?: string;
   outlineLvl?: number;
 }
@@ -345,7 +346,7 @@ export function parseParaProps(pPr: Element | undefined): ParaProps | undefined 
     const borders: ParaProps['borders'] = {};
     for (const side of ['top', 'bottom', 'left', 'right', 'between'] as const) {
       const border = parseBorder(child(pBdr, side));
-      if (border) borders[side] = border;
+      if (border !== undefined) borders[side] = border;
     }
     props.borders = borders;
   }

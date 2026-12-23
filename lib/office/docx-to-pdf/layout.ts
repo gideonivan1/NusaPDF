@@ -12,6 +12,7 @@
 import type { LineCapStyle } from 'pdf-lib';
 import { lineEnds, outline, place, placeText, textRect, toSvg, type Turn, turnTo, uprightOnSide, withinTurn } from '../geometry';
 import type { Anchor, Block, Cell, DocxDocument, Inline, Paragraph, Section, Shape, Sides, Table } from './document';
+import { ParagraphBox } from './borders';
 import { Face, fileFor, mapSymbols, symbolMetrics, widthTable } from './fonts';
 import { setMath, type MathAlign, type MathPiece } from './math';
 import { formatNumber, type BorderLine, type CellMargins, type ParaProps, type RunProps, type TabStop } from './styles';
@@ -983,6 +984,14 @@ function nextTry(y: number, line: Line, { clearAt, tight }: Free): number {
   return tight ? y + Math.max(1, line.height - line.hang) : Math.max(y + 0.01, clearAt);
 }
 
+/** Where lines start and end that keep clear of objects at the column's edges; undefined at an edge they reach. */
+function clearOf(free: Free | null, left: number, right: number): [number | undefined, number | undefined] {
+  if (!free || free.ranges.length === 0) return [undefined, undefined];
+  const from = Math.min(...free.ranges.map((range) => range.from));
+  const to = Math.max(...free.ranges.map((range) => range.to));
+  return [from > left + 0.01 ? from : undefined, to < right - 0.01 ? to : undefined];
+}
+
 /** The area text keeps away from, for an object placed at (x, y). */
 function exclusionFor(anchor: Anchor, x: number, y: number): Exclusion {
   const { outset, distance } = anchor;
@@ -1289,11 +1298,12 @@ export class Typesetter {
     // Word drops the space above a paragraph that starts a page.
     if (this.atPageTop()) before = 0;
     const after = this.spaceAfter(paragraph);
+    const box = new ParagraphBox(paragraph, siblings[index - 1], next, after);
 
     /* ---------------------------------------------- keep with next */
     if (props.keepNext && !this.atPageTop()) {
-      const total = before + lines.reduce((sum, line) => sum + line.height, 0) + after;
-      const nextHeight = this.firstLineHeight(next, width);
+      const total = box.open(0, before, false) + lines.reduce((sum, line) => sum + line.height, 0) + box.foot + after;
+      const nextHeight = this.firstLineHeight(next, width, paragraph, siblings[index + 2]);
       if (this.y + total + nextHeight > this.page.bodyBottom + 0.01 && total + nextHeight < this.page.bodyBottom - this.page.bodyTop) {
         this.breakPage();
         before = 0;
@@ -1302,7 +1312,7 @@ export class Typesetter {
 
     // Around floating objects lines are set one at a time, each where it fits.
     if (this.page.exclusions.some((e) => e.y1 > this.y) || items.some((item) => item.t === 'anchor' && wraps(item.anchor))) {
-      this.flowWrapped(paragraph, left, width, before, after);
+      this.flowWrapped(paragraph, left, width, before, after, box);
       return;
     }
 
@@ -1310,21 +1320,29 @@ export class Typesetter {
     // anchored in a line that ran over to the next page is placed from there.
     // Its own space above is not part of it. Measured.
     let paraTop = this.y;
-    const startPage = this.page;
-    this.y += before;
-    let paraPage = this.page;
+    let paraPage: PageState | undefined;
+    let opensPage = this.atPageTop();
+    let start = this.y;
+    this.y = box.open(start, before, opensPage);
 
     /* -------------------------------------- lines, page by page */
     const widow = props.widowControl !== false;
     let lineIndex = 0;
-    let firstLineTop = this.y;
+    /** Leaves the page with the paragraph half set. */
+    const turnPage = () => {
+      box.close(this.y, false, left, width, this.page.ops);
+      this.breakPage();
+      box.resume(this.y);
+    };
 
     while (lineIndex < lines.length) {
       // How many of the remaining lines fit on this page?
       let fit = 0;
       let used = 0;
       for (let k = lineIndex; k < lines.length; k++) {
-        if (this.y + used + lines[k].height - lines[k].hang > this.page.bodyBottom + 0.01) break;
+        // The last line stays with the border below it.
+        const below = k === lines.length - 1 && box.foot > 0 ? box.foot : -lines[k].hang;
+        if (this.y + used + lines[k].height + below > this.page.bodyBottom + 0.01) break;
         used += lines[k].height;
         fit++;
         if (lines[k].pageBreak) break;
@@ -1332,7 +1350,7 @@ export class Typesetter {
 
       const remaining = lines.length - lineIndex;
       if (fit < remaining && !lines[lineIndex + Math.max(0, fit - 1)]?.pageBreak) {
-        if (props.keepLines && lineIndex === 0 && !this.atPageTop()) fit = 0;
+        if (props.keepLines && lineIndex === 0 && !opensPage) fit = 0;
         else if (widow) {
           // Orphan: never leave only the first line behind.
           if (lineIndex === 0 && fit === 1 && remaining > 1) fit = 0;
@@ -1346,38 +1364,41 @@ export class Typesetter {
       }
 
       if (fit === 0) {
-        if (this.atPageTop()) fit = 1; // Taller than a page: place it anyway.
+        if (lineIndex === 0 ? opensPage : this.atPageTop()) fit = 1; // Taller than a page: place it anyway.
         else {
-          this.breakPage();
+          if (lineIndex > 0) turnPage();
+          else {
+            this.breakPage();
+            opensPage = true;
+            start = this.y;
+            this.y = box.open(start, 0, true);
+          }
           continue;
         }
       }
 
       for (let k = 0; k < fit; k++) {
         const line = lines[lineIndex];
-        if (lineIndex === 0) {
-          firstLineTop = this.y;
-          this.context.onParagraph?.(paragraph, this.page.index, this.y, lines.map((l) => l.height));
-        }
-        if (lineIndex === 0 || this.page !== paraPage) {
-          paraTop = this.y - (this.page === startPage ? before : 0);
+        if (lineIndex === 0) this.context.onParagraph?.(paragraph, this.page.index, this.y, lines.map((l) => l.height));
+        if (this.page !== paraPage) {
+          paraTop = lineIndex === 0 ? start : this.y;
           paraPage = this.page;
         }
         this.drawLine(line, paragraph, left, width, this.y, this.page.ops, this.page.anchors, paraTop, lineIndex === 0);
         this.y += line.height;
         lineIndex++;
         if (line.pageBreak) {
-          if (lineIndex < lines.length) this.breakPage();
+          if (lineIndex < lines.length) turnPage();
           else this.pendingPageBreak = true;
           break;
         }
       }
 
-      if (lineIndex < lines.length && !this.pendingPageBreak && !lines[lineIndex - 1]?.pageBreak) this.breakPage();
+      if (lineIndex < lines.length && !this.pendingPageBreak && !lines[lineIndex - 1]?.pageBreak) turnPage();
     }
 
-    this.drawParagraphDecoration(paragraph, left, width, firstLineTop, this.y);
-    this.y += after;
+    box.close(this.y, true, left, width, this.page.ops);
+    this.y += box.foot + after;
     this.previous = { after };
   }
 
@@ -1388,7 +1409,7 @@ export class Typesetter {
    * Word does — or, when not even its first word fits there, below it. The
    * objects of the paragraph itself are in place before its first line is.
    */
-  private flowWrapped(paragraph: Paragraph, left: number, width: number, before: number, after: number) {
+  private flowWrapped(paragraph: Paragraph, left: number, width: number, before: number, after: number, box: ParagraphBox) {
     const props = paragraph.props;
     const items = itemsOf(paragraph, { ...this.context, pageNumber: this.page.number });
 
@@ -1413,10 +1434,16 @@ export class Typesetter {
     // even one that had none at the top of its page.
     const again = this.atPageTop() ? (props.beforeAuto ? 14 : (props.before ?? 0)) : before;
     let paraTop = this.y;
-    this.y += before;
     let paraPage = this.page;
-    let firstTop = this.y;
     let started = false;
+    /** Room above the first line: the space before the paragraph and its top border. */
+    let head = 0;
+    const open = () => {
+      const from = this.y;
+      this.y = box.open(from, before, this.atPageTop());
+      head = this.y - from;
+    };
+    open();
     const breaker = new LineBreaker(paragraph, items, width, this.context);
 
     let held = new Map<Anchor, { at: { x: number; y: number }; area: Exclusion }>();
@@ -1438,19 +1465,23 @@ export class Typesetter {
 
     while (!breaker.done()) {
       const full = breaker.attempt()!;
-      if (this.y + full.line.height - full.line.hang > this.page.bodyBottom + 0.01 && !this.atPageTop()) {
+      const below = box.foot > 0 && full.next >= items.length && !full.rest ? box.foot : -full.line.hang;
+      if (this.y + full.line.height + below > this.page.bodyBottom + 0.01 && this.y - (started ? 0 : head) > this.page.bodyTop + 0.01) {
+        if (started) box.close(this.y, false, left, width, this.page.ops);
         this.breakPage();
-        if (!started) {
+        if (started) box.resume(this.y);
+        else {
           letGo();
           paraTop = this.y;
           paraPage = this.page;
           before = 0;
+          open();
           holdAll();
         }
         continue;
       }
 
-      const lineTop = started ? this.y : this.y - before;
+      const lineTop = started ? this.y : this.y - head;
       for (const { item } of full.line.placed) if (item.t === 'anchor' && wraps(item.anchor) && !held.has(item.anchor)) hold(item.anchor, lineTop);
 
       const free = freeRanges(this.page.exclusions, this.y, this.y + full.line.height - full.line.hang, left, left + width);
@@ -1466,16 +1497,17 @@ export class Typesetter {
       if (placed.length === 0) {
         // Nothing fits beside the object: continue below it.
         this.y = nextTry(this.y, full.line, free!);
-        if (!started && !free!.tight) {
-          before = again;
-          this.y += before;
+        if (!started) {
+          if (free!.tight) this.y -= head;
+          else before = again;
+          open();
         }
         continue;
       }
 
+      box.lane(this.y, ...clearOf(free, left, left + width));
       if (!started) {
         started = true;
-        firstTop = this.y;
         this.context.onParagraph?.(paragraph, this.page.index, this.y, [full.line.height]);
       }
       if (this.page !== paraPage) {
@@ -1501,17 +1533,21 @@ export class Typesetter {
       this.y += Math.max(...placed.map((line) => line.height));
 
       if (placed.some((line) => line.pageBreak)) {
-        if (!breaker.done()) this.breakPage();
-        else this.pendingPageBreak = true;
+        if (breaker.done()) this.pendingPageBreak = true;
+        else {
+          box.close(this.y, false, left, width, this.page.ops);
+          this.breakPage();
+          box.resume(this.y);
+        }
       }
     }
 
-    this.drawParagraphDecoration(paragraph, left, width, firstTop, this.y);
-    this.y += after;
+    box.close(this.y, true, left, width, this.page.ops);
+    this.y += box.foot + after;
     this.previous = { after };
   }
 
-  private firstLineHeight(block: Block | undefined, width: number): number {
+  private firstLineHeight(block: Block | undefined, width: number, above?: Block, below?: Block): number {
     if (!block) return 0;
     if (block.kind === 'table') {
       const layout = this.layoutRows(block, 0, width, { ...this.context, pageNumber: this.page.number });
@@ -1519,11 +1555,12 @@ export class Typesetter {
     }
     const lines = breakLines(block, itemsOf(block, { ...this.context, pageNumber: this.page.number }), width, this.context);
     const first = lines[0]?.height ?? 0;
-    const before = block.props.before ?? 0;
+    const box = new ParagraphBox(block, above, below, 0);
+    const before = box.open(0, block.props.before ?? 0, false);
     if (block.props.keepNext) {
-      return before + lines.reduce((sum, line) => sum + line.height, 0) + (block.props.after ?? 0);
+      return before + lines.reduce((sum, line) => sum + line.height, 0) + box.foot + (block.props.after ?? 0);
     }
-    return before + first;
+    return before + first + (lines.length === 1 ? box.foot : 0);
   }
 
   /* ------------------------------------------------------------ lines */
@@ -1685,55 +1722,6 @@ export class Typesetter {
     }
   }
 
-  /** Paragraph borders and shading. */
-  private drawParagraphDecoration(paragraph: Paragraph, left: number, width: number, top: number, bottom: number) {
-    this.decorate(paragraph, left, width, top, bottom, this.page.ops);
-  }
-
-  decorate(paragraph: Paragraph, left: number, width: number, top: number, bottom: number, ops: Layered[]) {
-    const props = paragraph.props;
-    const x0 = left + (props.indLeft ?? 0);
-    const x1 = left + width - (props.indRight ?? 0);
-    if (props.shading) {
-      ops.push({ layer: 1, order: -2, op: { kind: 'rect', x: x0, y: top, w: x1 - x0, h: bottom - top, fill: props.shading } });
-    }
-    const borders = props.borders;
-    if (!borders) return;
-    const draw = (border: BorderLine | undefined, ax: number, ay: number, bx: number, by: number) => {
-      if (!border) return;
-      ops.push({ layer: 1, order: 0, op: { kind: 'line', x1: ax, y1: ay, x2: bx, y2: by, color: border.color, width: border.width } });
-    };
-    /**
-     * Draws a horizontal border outward from `edge` (direction -1 above the
-     * text, +1 below). Compound styles are two lines: "thinThick" lists them
-     * from the outside in, so for a top border the thick line is on top —
-     * measured from Word's own export: 2.9pt thick, 0.7pt gap, 0.7pt thin.
-     */
-    const horizontal = (border: BorderLine, edge: number, direction: -1 | 1, from: number, to: number) => {
-      const compound = /^(thinThick|thickThin)/.test(border.style);
-      if (!compound && border.style !== 'double') {
-        const y = edge + direction * (border.space + border.width / 2);
-        draw(border, from, y, to, y);
-        return;
-      }
-      const thin = Math.min(0.75, border.width);
-      const thick = border.style === 'double' ? thin : border.width;
-      const gap = 0.75;
-      const innerThick = border.style.startsWith('thickThin');
-      const inner = innerThick ? thick : thin;
-      const outer = innerThick ? thin : thick;
-      const innerY = edge + direction * (border.space + inner / 2);
-      const outerY = edge + direction * (border.space + inner + gap + outer / 2);
-      draw({ ...border, width: inner }, from, innerY, to, innerY);
-      draw({ ...border, width: outer }, from, outerY, to, outerY);
-    };
-    const bottomBorder = borders.bottom;
-    if (bottomBorder) horizontal(bottomBorder, bottom, 1, x0 - (borders.left?.space ?? 0), x1 + (borders.right?.space ?? 0));
-    if (borders.top) horizontal(borders.top, top, -1, x0, x1);
-    if (borders.left) draw(borders.left, x0 - borders.left.space, top, x0 - borders.left.space, bottom);
-    if (borders.right) draw(borders.right, x1 + borders.right.space, top, x1 + borders.right.space, bottom);
-  }
-
   /* ---------------------------------------------------------- frames */
 
   /**
@@ -1790,8 +1778,10 @@ export class Typesetter {
       const after = props.afterAuto ? (blockIndex < blocks.length - 1 ? 14 : 0) : (props.after ?? 0);
 
       const paraTop = y;
-      y += before;
+      const box = new ParagraphBox(block, blocks[blockIndex - 1], blocks[blockIndex + 1], after);
+      y = box.open(y, before, false);
       const top = y;
+      const head = y - paraTop;
       const items = itemsOf(block, context);
       const wrapped = cell && (exclusions.some((e) => e.y1 > y) || items.some((item) => item.t === 'anchor' && wraps(item.anchor)));
 
@@ -1806,7 +1796,7 @@ export class Typesetter {
           tag(y);
           y += line.height;
           const count = lineIndex + 1;
-          if (!widow || count === lines.length || (count >= 2 && lines.length - count >= 2)) marks.push({ at: y, fit: y - line.hang });
+          if (!widow || count === lines.length || (count >= 2 && lines.length - count >= 2)) marks.push({ at: y, fit: count === lines.length && box.foot > 0 ? y + box.foot : y - line.hang });
         }
       } else {
         // As on the page: each line where it fits beside the objects.
@@ -1817,7 +1807,7 @@ export class Typesetter {
         const bottoms: FrameResult['marks'] = [];
         while (!breaker.done()) {
           const full = breaker.attempt()!;
-          for (const { item } of full.line.placed) if (item.t === 'anchor' && wraps(item.anchor) && !held.has(item.anchor)) place(request(item.anchor, started ? y : y - before));
+          for (const { item } of full.line.placed) if (item.t === 'anchor' && wraps(item.anchor) && !held.has(item.anchor)) place(request(item.anchor, started ? y : y - head));
           const free = freeRanges(exclusions, y, y + full.line.height - full.line.hang, 0, width);
           const placed: Line[] = [];
           if (!free) placed.push(breaker.commit(full));
@@ -1830,10 +1820,11 @@ export class Typesetter {
           }
           if (placed.length === 0) {
             y = nextTry(y, full.line, free!);
-            if (!started && !free!.tight) y += before;
+            if (!started) y = box.open(free!.tight ? y - head : y, before, false);
             continue;
           }
           started = true;
+          box.lane(y, ...clearOf(free, 0, width));
           for (const line of placed) {
             const count = anchors.length;
             this.drawLine(line, block, 0, width, y, ops, anchors, paraTop);
@@ -1855,9 +1846,9 @@ export class Typesetter {
         });
       }
 
-      this.decorate(block, 0, width, top, y, ops);
+      box.close(y, true, 0, width, ops);
       tag(top, false);
-      y += after;
+      y += box.foot + after;
       previousAfter = after;
     });
 

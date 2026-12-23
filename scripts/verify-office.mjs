@@ -1785,6 +1785,157 @@ console.log('\nWord dan PowerPoint -> PDF — kerning Aptos');
   checkThat('PowerPoint: ketiga huruf Aptos berakhir di tempat yang sama', Object.values(FACES).every((expected, index) => same(ends[index], expected.map((end) => [end]), 0.8)), ends.map(show).join(' / '));
 }
 
+/* ====================================== Word -> PDF: paragraph borders and shading */
+console.log('\nWord -> PDF — garis dan arsiran paragraf');
+{
+  const { zipSync, strToU8 } = await import('fflate');
+  const pdfjs = await import('pdfjs-dist/legacy/build/pdf.mjs');
+  const { convertDocxToPdf } = await import('../lib/office/docx-to-pdf/index.ts');
+
+  const W = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"';
+  const REL = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
+  const MIME = 'application/vnd.openxmlformats-officedocument.wordprocessingml';
+  const PACK = 'http://schemas.openxmlformats.org/package/2006';
+  const box = (sides, size, space, style = 'single') => `<w:pBdr>${sides.split(' ').map((side) => `<w:${side} w:val="${style}" w:sz="${size}" w:space="${space}" w:color="FF0000"/>`).join('')}</w:pBdr>`;
+  const ALL = 'top left bottom right';
+  const p = (text, { borders = '', shade = '', spacing = '', style = '', drawing = '' } = {}) =>
+    `<w:p><w:pPr>${style && `<w:pStyle w:val="${style}"/>`}${borders}${shade && `<w:shd w:val="clear" w:color="auto" w:fill="${shade}"/>`}${spacing && `<w:spacing ${spacing}/>`}</w:pPr>${drawing}<w:r><w:t xml:space="preserve">${text}</w:t></w:r></w:p>`;
+  const SPACED = 'w:before="120" w:after="160"';
+  /** Fills the page down to `height` points below its top margin. */
+  const fill = (height) => p('atas', { spacing: `w:line="${height * 20}" w:lineRule="exact"` });
+  const [first, last] = [p('atas'), p('bawah')];
+  const photo =
+    '<w:r><w:drawing><wp:anchor xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing" distT="0" distB="0" distL="114300" distR="114300" simplePos="0" relativeHeight="2" behindDoc="0" locked="0" layoutInCell="1" allowOverlap="1"><wp:simplePos x="0" y="0"/><wp:positionH relativeFrom="column"><wp:align>right</wp:align></wp:positionH><wp:positionV relativeFrom="paragraph"><wp:posOffset>0</wp:posOffset></wp:positionV><wp:extent cx="1524000" cy="762000"/><wp:effectExtent l="0" t="0" r="0" b="0"/><wp:wrapSquare wrapText="bothSides"/><wp:docPr id="1" name="foto"/><wp:cNvGraphicFramePr/><a:graphic xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><a:graphicData uri="http://schemas.microsoft.com/office/word/2010/wordprocessingShape"><wps:wsp xmlns:wps="http://schemas.microsoft.com/office/word/2010/wordprocessingShape"><wps:cNvSpPr/><wps:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="1524000" cy="762000"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom><a:solidFill><a:srgbClr val="00AA00"/></a:solidFill></wps:spPr><wps:bodyPr/></wps:wsp></a:graphicData></a:graphic></wp:anchor></w:drawing></w:r>';
+  const cases = {
+    'garis bawah': first + p('isi', { borders: box('bottom', 8, 4), spacing: SPACED }) + last,
+    'kotak tebal': first + p('isi', { borders: box(ALL, 24, 10) }) + last,
+    'satu kotak': first + p('isi', { borders: box(ALL, 4, 4), spacing: SPACED }).repeat(3) + last,
+    'garis antara': first + p('isi', { borders: box(`${ALL} between`, 8, 4), spacing: SPACED }).repeat(3) + last,
+    'garis majemuk': first + p('isi', { borders: box(ALL, 24, 4, 'thinThickSmallGap') }) + last,
+    'arsir bersambung': first + p('isi', { spacing: SPACED, shade: 'CCCCCC' }).repeat(2) + last,
+    'arsir garis kiri': first + p('isi', { borders: box('left', 24, 4), spacing: SPACED, shade: 'CCCCCC' }) + last,
+    'garis gaya dihapus': first + p('isi', { style: 'Kotak', borders: '<w:pBdr><w:top w:val="nil"/></w:pBdr>' }) + last,
+    'di samping foto': first + p('pendek', { drawing: photo }) + p('judul', { borders: box('bottom', 8, 4), spacing: SPACED }) + last,
+    'tidak muat': fill(677) + p('isi', { borders: box(ALL, 4, 4) }) + last,
+    'tidak muat, lanjutan': '',
+    terpotong: fill(620) + p('kata '.repeat(150), { borders: box(ALL, 4, 4), spacing: SPACED }) + last,
+    'terpotong, lanjutan': '',
+  };
+  const build = (body, header = '') =>
+    zipSync({
+      '[Content_Types].xml': strToU8(`<Types xmlns="${PACK}/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="${MIME}.document.main+xml"/><Override PartName="/word/styles.xml" ContentType="${MIME}.styles+xml"/><Override PartName="/word/settings.xml" ContentType="${MIME}.settings+xml"/><Override PartName="/word/header1.xml" ContentType="${MIME}.header+xml"/></Types>`),
+      '_rels/.rels': strToU8(`<Relationships xmlns="${PACK}/relationships"><Relationship Id="doc" Type="${REL}/officeDocument" Target="word/document.xml"/></Relationships>`),
+      'word/_rels/document.xml.rels': strToU8(`<Relationships xmlns="${PACK}/relationships"><Relationship Id="s" Type="${REL}/styles" Target="styles.xml"/><Relationship Id="t" Type="${REL}/settings" Target="settings.xml"/><Relationship Id="h" Type="${REL}/header" Target="header1.xml"/></Relationships>`),
+      'word/styles.xml': strToU8(`<w:styles ${W}><w:docDefaults><w:rPrDefault><w:rPr><w:rFonts w:ascii="Times New Roman" w:hAnsi="Times New Roman"/><w:sz w:val="24"/></w:rPr></w:rPrDefault><w:pPrDefault/></w:docDefaults><w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/></w:style><w:style w:type="paragraph" w:styleId="Kotak"><w:name w:val="Kotak"/><w:basedOn w:val="Normal"/><w:pPr>${box(ALL, 4, 4)}</w:pPr></w:style></w:styles>`),
+      'word/settings.xml': strToU8(`<w:settings ${W}><w:compat><w:compatSetting w:name="compatibilityMode" w:uri="http://schemas.microsoft.com/office/word" w:val="15"/></w:compat></w:settings>`),
+      'word/header1.xml': strToU8(`<w:hdr ${W}>${header || p('')}</w:hdr>`),
+      'word/document.xml': strToU8(`<w:document ${W}><w:body>${body}<w:sectPr>${header && '<w:headerReference w:type="default" r:id="h"/>'}<w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440" w:header="708" w:footer="708" w:gutter="0"/></w:sectPr></w:body></w:document>`),
+    });
+  const pages = Object.values(cases).filter(Boolean);
+  const docx = build(pages.map((page, index) => (index === 0 ? page : page.replace('<w:pPr>', '<w:pPr><w:pageBreakBefore/>'))).join(''));
+  const letter = build(p('isi surat'), p('INSTANSI').repeat(3) + p('KOP SURAT', { borders: box('bottom', 24, 1, 'thinThickSmallGap') }));
+
+  /** Each page's baselines, and the boxes its red and grey lines and areas fill: [x0, x1, y0, y1]. */
+  const read = async (source) => {
+    const bytes = await convertDocxToPdf(source.buffer.slice(source.byteOffset, source.byteOffset + source.byteLength), {
+      loadFont: async (file) => new Uint8Array(readFileSync(new URL(`../public/fonts/${file}`, import.meta.url))),
+    });
+    const pdf = await pdfjs.getDocument({ data: new Uint8Array(bytes), verbosity: 0 }).promise;
+    const out = [];
+    for (let number = 1; number <= pdf.numPages; number++) {
+      const page = await pdf.getPage(number);
+      const height = page.view[3];
+      const text = [...new Set((await page.getTextContent()).items.filter((item) => item.str.trim()).map((item) => Number((height - item.transform[5]).toFixed(1))))].sort((a, b) => a - b);
+      const { fnArray, argsArray } = await page.getOperatorList();
+      const multiply = (m, n) => [m[0] * n[0] + m[2] * n[1], m[1] * n[0] + m[3] * n[1], m[0] * n[2] + m[2] * n[3], m[1] * n[2] + m[3] * n[3], m[0] * n[4] + m[2] * n[5] + m[4], m[1] * n[4] + m[3] * n[5] + m[5]];
+      let state = { matrix: [1, 0, 0, 1, 0, 0], width: 1, fill: '', stroke: '' };
+      const saved = [];
+      const pieces = [];
+      fnArray.forEach((fn, at) => {
+        const args = argsArray[at];
+        if (fn === pdfjs.OPS.save) saved.push({ ...state });
+        else if (fn === pdfjs.OPS.restore) state = saved.pop() ?? state;
+        else if (fn === pdfjs.OPS.transform) state.matrix = multiply(state.matrix, args);
+        else if (fn === pdfjs.OPS.setLineWidth) state.width = args[0];
+        else if (fn === pdfjs.OPS.setFillRGBColor) state.fill = args[0];
+        else if (fn === pdfjs.OPS.setStrokeRGBColor) state.stroke = args[0];
+        else if (fn === pdfjs.OPS.constructPath && args[2]) {
+          const stroked = args[0] === pdfjs.OPS.stroke;
+          const color = stroked ? state.stroke : state.fill;
+          if (!['#ff0000', '#cccccc'].includes(color)) return;
+          const [a, b, c, d, e, f] = state.matrix;
+          const [xs, ys] = [[], []];
+          for (const [x, y] of [[args[2][0], args[2][1]], [args[2][2], args[2][3]]]) {
+            xs.push(a * x + c * y + e);
+            ys.push(height - (b * x + d * y + f));
+          }
+          const piece = [Math.min(...xs), Math.max(...xs), Math.min(...ys), Math.max(...ys)];
+          const half = stroked ? state.width / 2 : 0;
+          if (piece[3] - piece[2] < 0.01) (piece[2] -= half), (piece[3] += half);
+          else if (piece[1] - piece[0] < 0.01) (piece[0] -= half), (piece[1] += half);
+          pieces.push(piece);
+        }
+      });
+      // Sides and shading come paragraph by paragraph: put back together.
+      const drawn = [];
+      for (const piece of pieces.sort((a, b) => a[2] - b[2])) {
+        const above = drawn.find((other) => Math.abs(other[0] - piece[0]) < 0.05 && Math.abs(other[1] - piece[1]) < 0.05 && piece[2] <= other[3] + 0.05);
+        if (above) above[3] = Math.max(above[3], piece[3]);
+        else drawn.push([...piece]);
+      }
+      out.push({ text, drawn });
+    }
+    return out;
+  };
+
+  // Word's own, from its PDF of these files. Its corners are pieces of their
+  // own, so lines may stop short of them there by the border's width.
+  const expected = {
+    'garis bawah': { text: [83.2, 103, 129.7], drawn: [[70.6, 524.9, 109.6, 110.5]] },
+    'kotak tebal': { text: [83.2, 110.1, 136.8], drawn: [[57.6, 537.8, 85.8, 88.8], [57.6, 60.6, 88.8, 125.7], [534.8, 537.8, 88.8, 125.7], [60.6, 534.8, 122.7, 125.7]] },
+    'satu kotak': { text: [83.2, 107.5, 129.3, 151.1, 177.4], drawn: [[66.1, 529.3, 91.9, 92.4], [66.1, 66.6, 92.4, 158.2], [528.8, 529.3, 92.4, 158.2], [66.6, 528.8, 157.7, 158.2]] },
+    'garis antara': { text: [83.2, 108, 138.9, 169.6, 196.3], drawn: [[65.7, 529.8, 91.9, 92.9], [65.7, 66.6, 92.9, 177.1], [528.8, 529.8, 92.9, 177.1], [66.6, 528.8, 122.7, 123.6], [66.6, 528.8, 153.4, 154.3], [66.6, 528.8, 176.2, 177.1]] },
+    'garis majemuk': { text: [83.2, 105.5, 127.8], drawn: [[62.2, 65.2, 85.9, 116.5], [62.2, 533.3, 85.9, 88.9], [532.5, 533.3, 85.9, 116.5], [65.9, 531.8, 89.7, 90.4], [65.9, 66.6, 90.4, 115.1], [528.8, 531.8, 90.4, 115.1], [66.6, 528.8, 112.1, 115.1], [62.2, 533.3, 115.8, 116.5]] },
+    'arsir bersambung': { text: [83.2, 103, 124.8, 146.5], drawn: [[70.6, 524.9, 91.8, 127.3]] },
+    'arsir garis kiri': { text: [83.2, 103, 124.8], drawn: [[63.6, 66.6, 91.8, 105.6], [70.6, 524.9, 91.8, 105.6]] },
+    'garis gaya dihapus': { text: [83.2, 97, 115.2], drawn: [[66.1, 66.6, 85.8, 104.1], [528.8, 529.3, 85.8, 104.1], [66.6, 528.8, 103.6, 104.1]] },
+    'di samping foto': { text: [83.2, 97, 116.8, 143.5], drawn: [[70.6, 395.8, 123.4, 124.3]] },
+    'tidak muat': { text: [613.8], drawn: [] },
+    'tidak muat, lanjutan': { text: [87.7, 106], drawn: [[66.1, 529.3, 72.1, 72.6], [66.1, 66.6, 72.6, 94.8], [528.8, 529.3, 72.6, 94.8], [66.6, 528.8, 94.3, 94.8]] },
+    terpotong: { text: [568.1, 713.7, 727.5, 741.3, 755.1], drawn: [[66.1, 529.3, 698.1, 698.6], [66.1, 66.6, 698.6, 757.8], [528.8, 529.3, 698.6, 757.8]] },
+    'terpotong, lanjutan': { text: [83.2, 97, 110.8, 124.6, 150.9], drawn: [[66.1, 66.6, 72, 131.7], [528.8, 529.3, 72, 131.7], [66.6, 528.8, 131.2, 131.7]] },
+    kop: { text: [46.6, 60.4, 74.2, 88, 107.3], drawn: [[70.6, 524.9, 91.6, 94.6], [70.6, 524.9, 95.3, 96]] },
+  };
+  const within = (one, other, corner) => one.every((value, index) => Math.abs(value - other[index]) <= 0.35 + (index < 2 === one[1] - one[0] > one[3] - one[2] ? corner : 0));
+  const found = [...(await read(docx)), ...(await read(letter))];
+  const matches = (name) => {
+    const [page, target] = [found[Object.keys(expected).indexOf(name)], expected[name]];
+    const corner = /tebal|majemuk/.test(name) ? 4.6 : 1.1;
+    return (
+      page !== undefined &&
+      page.text.length === target.text.length &&
+      page.text.every((y, index) => Math.abs(y - target.text[index]) <= 0.35) &&
+      target.drawn.every((line) => page.drawn.some((other) => within(line, other, corner))) &&
+      page.drawn.every((line) => target.drawn.some((other) => within(line, other, corner)))
+    );
+  };
+  const check = (label, ...names) => {
+    const wrong = names.filter((name) => !matches(name));
+    checkThat(label, wrong.length === 0, wrong.map((name) => `${name}: ${JSON.stringify(found[Object.keys(expected).indexOf(name)])}`).join(' | '));
+  };
+  checkThat('jumlah halamannya', found.length === Object.keys(expected).length, String(found.length));
+  check('garis paragraf mengambil tempat: jaraknya dan tebalnya', 'garis bawah', 'kotak tebal');
+  check('paragraf berurutan dengan garis yang sama berbagi satu kotak', 'satu kotak');
+  check('garis di antara paragraf dalam satu kotak', 'garis antara');
+  check('garis majemuk: urutan garisnya dan sudut yang bersarang', 'garis majemuk');
+  check('arsiran menyambung antarparagraf, dan berhenti di teks tanpa garis atas-bawah', 'arsir bersambung', 'arsir garis kiri');
+  check('garis dari gaya bisa dihapus satu sisi', 'garis gaya dihapus');
+  check('di samping objek mengambang, garis berhenti sebelum objeknya', 'di samping foto');
+  check('baris terakhir pindah halaman bila garis bawahnya tidak muat', 'tidak muat', 'tidak muat, lanjutan');
+  check('kotak yang terpotong halaman tetap terbuka di potongannya', 'terpotong', 'terpotong, lanjutan');
+  check('garis kop surat mendorong isi surat', 'kop');
+}
+
 /* ================================================== Word -> PDF: equations */
 console.log('\nWord -> PDF — persamaan');
 {
