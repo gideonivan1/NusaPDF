@@ -3073,6 +3073,56 @@ console.log('\nWord -> PDF — tabel mengambang');
       'w1kata@1,77.7,289.5 r1@1,127.7,289.5 a2@2,77.7,78.4 s1kata@2,181.6,54.4 s13kata@2,181.6,65.9 s24kata@2,181.6,77.3 s35kata@2,181.6,88.9',
       'w1kata@1,72.0,289.5 r1@1,122.1,289.5 a2@2,72.0,78.4 s1kata@2,175.8,54.4 s14kata@2,175.8,65.9 s25kata@2,175.8,77.3 s36kata@2,175.8,88.9'],
   ];
+  // A page's last lines beside an object: how many of them may stand alone.
+  const beside = (count, top = 3000, x = 1) => table(`${MARGIN} tblpX=${x} tblpY=${top}`, count);
+  const set = (name, count, props) => words(name, count).replace('<w:pPr>', `<w:pPr>${props}`);
+  const emu = (points) => points * 12700;
+  /** A picture 150 wide and 40 high, `down` below the top of the paragraph it is in. */
+  const picture = (down) =>
+    `<w:r><w:drawing><wp:anchor xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing" distT="0" distB="0" distL="114300" distR="114300" simplePos="0" relativeHeight="1" behindDoc="0" locked="0" layoutInCell="1" allowOverlap="1"><wp:simplePos x="0" y="0"/><wp:positionH relativeFrom="margin"><wp:posOffset>0</wp:posOffset></wp:positionH><wp:positionV relativeFrom="paragraph"><wp:posOffset>${emu(down)}</wp:posOffset></wp:positionV><wp:extent cx="${emu(150)}" cy="${emu(40)}"/><wp:effectExtent l="0" t="0" r="0" b="0"/><wp:wrapSquare wrapText="bothSides"/><wp:docPr id="1" name="g"/><a:graphic xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><a:graphicData uri="http://schemas.microsoft.com/office/word/2010/wordprocessingShape"><wps:wsp xmlns:wps="http://schemas.microsoft.com/office/word/2010/wordprocessingShape"><wps:cNvSpPr/><wps:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="${emu(150)}" cy="${emu(40)}"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom><a:solidFill><a:srgbClr val="CCCCCC"/></a:solidFill></wps:spPr><wps:bodyPr/></wps:wsp></a:graphicData></a:graphic></wp:anchor></w:drawing></w:r>`;
+  const withPicture = (down, count) => words('s', count).replace('</w:pPr>', `</w:pPr>${picture(down)}`);
+  const z = p('z');
+  const alongside = [
+    ['baris pertama tidak ditinggal sendirian sejak Word 2013', beside(12) + lines(22) + words('s', 28) + z,
+      's1kata@2,72.0,54.4 s17kata@2,72.0,65.9 z@2,72.0,77.3',
+      's1kata@1,225.9,341.9 s12kata@2,72.0,54.4 s26kata@2,72.0,65.9 z@2,72.0,77.3'],
+    ['baris di kiri dan kanan objek dihitung satu', beside(12, 3000, 3500) + lines(22) + words('s', 24) + z,
+      's1kata@2,72.0,54.4 s17kata@2,72.0,65.9 z@2,72.0,77.3',
+      's1kata@1,72.0,341.9 s6kata@1,400.9,341.9 s11kata@2,72.0,54.4 z@2,72.0,65.9'],
+    ['baris terakhir tidak pindah sendirian sejak Word 2013, dihitung selebar halaman berikutnya', beside(12) + lines(20) + words('s', 32) + z,
+      's1kata@1,231.5,318.9 s12kata@1,231.5,330.5 s21kata@2,72.0,54.4 z@2,72.0,65.9',
+      's1kata@1,225.9,318.9 s12kata@1,225.9,330.5 s22kata@1,225.9,341.9 s32kata@2,72.0,54.4 z@2,72.0,65.9'],
+    ['yang tinggal sebaris karenanya pindah seluruhnya', beside(12) + lines(21) + words('s', 24) + z,
+      's1kata@2,72.0,54.4 s17kata@2,72.0,65.9 z@2,72.0,77.3',
+      's1kata@1,225.9,330.5 s12kata@1,225.9,341.9 s22kata@2,72.0,54.4 z@2,72.0,65.9'],
+    ['baris penuh di bawah objek dijaga di semua versi', beside(8) + lines(14) + words('s', 110) + z,
+      's1kata@1,231.5,249.9 s12kata@1,231.5,261.4 s21kata@1,231.5,272.9 s30kata@1,231.5,284.4 s39kata@1,231.5,295.9 s48kata@1,72.0,307.4 s62kata@1,72.0,318.9 s76kata@1,72.0,330.5 s90kata@2,72.0,54.4 s104kata@2,72.0,65.9 z@2,72.0,77.3',
+      's1kata@1,225.9,249.9 s12kata@1,225.9,261.4 s22kata@1,225.9,272.9 s32kata@1,225.9,284.4 s42kata@1,225.9,295.9 s52kata@1,72.0,307.4 s66kata@1,72.0,318.9 s80kata@1,72.0,330.5 s94kata@2,72.0,54.4 s107kata@2,72.0,65.9 z@2,72.0,77.3'],
+    ['tanpa penjagaan baris tersisa', beside(12) + lines(22) + set('s', 28, '<w:widowControl w:val="0"/>') + z,
+      's1kata@1,231.5,341.9 s12kata@2,72.0,54.4 s26kata@2,72.0,65.9 z@2,72.0,77.3',
+      's1kata@1,225.9,341.9 s12kata@2,72.0,54.4 s26kata@2,72.0,65.9 z@2,72.0,77.3'],
+    ['"Keep lines together"', beside(12) + lines(20) + set('s', 42, '<w:keepLines/>') + z,
+      's1kata@2,72.0,54.4 s17kata@2,72.0,65.9 s31kata@2,72.0,77.3 z@2,72.0,88.8',
+      's1kata@2,72.0,54.4 s17kata@2,72.0,65.9 s31kata@2,72.0,77.3 z@2,72.0,88.8'],
+    ['"Keep with next" melihat baris sempit paragraf berikutnya', beside(12) + lines(20) + set('s', 2, '<w:keepNext/>') + words('t', 30),
+      's1kata@2,72.0,54.4 t1kata@2,72.0,65.9 t17kata@2,72.0,77.3',
+      's1kata@1,225.9,318.9 t1kata@1,225.9,330.5 t12kata@1,225.9,341.9 t22kata@2,72.0,54.4'],
+    ['"Keep with next" mengirim dua baris terakhirnya', beside(12) + lines(17) + set('s', 46, '<w:keepNext/>') + words('t', 30),
+      's1kata@1,231.5,284.4 s12kata@1,231.5,295.9 s21kata@1,231.5,307.4 s30kata@2,72.0,54.4 s44kata@2,72.0,65.9 t1kata@2,72.0,77.3 t17kata@2,72.0,88.8',
+      's1kata@1,225.9,284.4 s12kata@1,225.9,295.9 s22kata@1,225.9,307.4 s32kata@1,225.9,318.9 s42kata@1,225.9,330.5 t1kata@1,225.9,341.9 t12kata@2,72.0,54.4 t27kata@2,72.0,65.9'],
+    ['paragraf berlanjut di samping objek halaman berikutnya', beside(4, 400) + lines(20) + words('s', 60) + beside(4, 300) + words('t', 20),
+      's1kata@1,72.0,318.9 s17kata@1,72.0,330.5 s31kata@1,72.0,341.9 s45kata@2,72.0,54.4 s59kata@2,231.5,65.9 t1kata@2,231.5,77.3 t12kata@2,231.5,88.8',
+      's1kata@1,72.0,318.9 s17kata@1,72.0,330.5 s31kata@1,72.0,341.9 s45kata@2,72.0,54.4 s59kata@2,225.9,65.9 t1kata@2,225.9,77.3 t12kata@2,225.9,88.8'],
+    ['jarak sesudah paragraf ikut dihitung sebelum Word 2013', beside(12) + lines(20) + set('s', 28, '<w:spacing w:before="20" w:after="240"/>') + z,
+      's1kata@1,231.5,319.9 s12kata@1,231.5,331.4 s21kata@1,231.5,342.9 z@2,72.0,54.4',
+      's1kata@1,225.9,319.9 s12kata@1,225.9,331.4 s22kata@2,72.0,54.4 z@2,72.0,77.9'],
+    ['gambar yang melewati kaki halaman ditarik naik', lines(19) + withPicture(24, 24) + z,
+      's1kata@1,72.0,307.4 s17kata@1,231.1,318.9 z@1,231.1,330.5',
+      's1kata@1,72.0,307.4 s17kata@1,72.0,318.9 z@1,231.1,330.5'],
+    ['gambar yang akan mengenai baris pertama membawa paragrafnya', lines(20) + withPicture(12, 24) + z,
+      's1kata@2,72.0,54.4 s17kata@2,231.1,65.9 z@2,231.1,77.3',
+      's1kata@1,72.0,318.9 s17kata@1,231.1,330.5 z@1,231.1,341.9'],
+  ];
   const chrome = [
     ['di kepala halaman tidak mendorong isi', table(`${PAGE} tblpX=3000 tblpY=500`, 2) + p('kepala'), '',
       'a1@1,155.7,34.8 kepala@1,72.0,24.4 atas1@1,72.0,65.9 s1kata@1,72.0,88.9 s17kata@1,72.0,100.4 s31kata@1,72.0,111.9'],
@@ -3123,6 +3173,8 @@ console.log('\nWord -> PDF — tabel mengambang');
     const list = cases.filter((entry) => entry[column]);
     const pages = grouped(await read(documentOf(opened(list), mode)));
     list.forEach((entry, index) => checkPlaces(`tabel mengambang (${name}): ${entry[0]}`, pages[index], entry[column]));
+    const others = grouped(await read(documentOf(opened(alongside), mode)));
+    alongside.forEach((entry, index) => checkPlaces(`di samping objek (${name}): ${entry[0]}`, others[index], entry[column]));
   }
   // Nothing gets lost where a floating table in a cell, text before and after it, and the page's end meet.
   const upright = 'vertAnchor=text horzAnchor=text tblpX=273 tblpYSpec=top';

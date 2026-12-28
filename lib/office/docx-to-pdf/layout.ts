@@ -1137,6 +1137,19 @@ function nextTry(y: number, line: Line, { clearAt, tight }: Free): number {
   return tight ? y + Math.max(1, line.height - line.hang) : Math.max(y + 0.01, clearAt);
 }
 
+/** A line at `y`: the full one, or as many shorter ones as fit in the free stretches beside what is in its way. */
+function setLine(breaker: LineBreaker, full: Attempt, exclusions: Exclusion[], y: number, left: number, width: number): { free: Free | null; placed: Line[] } {
+  const free = freeRanges(exclusions, y, y + full.line.height - full.line.hang, left, left + width);
+  if (!free) return { free, placed: [breaker.commit(full)] };
+  const placed: Line[] = [];
+  for (const range of free.ranges) {
+    if (breaker.done()) break;
+    const attempt = breaker.attempt({ from: range.from - left, to: range.to - left });
+    if (attempt) placed.push(breaker.commit(attempt));
+  }
+  return { free, placed };
+}
+
 /** Where lines start and end that keep clear of objects at the column's edges; undefined at an edge they reach. */
 function clearOf(free: Free | null, left: number, right: number): [number | undefined, number | undefined] {
   if (!free || free.ranges.length === 0) return [undefined, undefined];
@@ -1220,6 +1233,25 @@ interface RowBox {
   inner: number;
   /** Its upright borders, by the column edge they stand on. */
   upright: { at: number; border: BorderLine }[];
+}
+
+/** What a paragraph among floating objects has on one page. */
+interface Share {
+  lines: number;
+  /** It starts here, at the top of the page. */
+  opens: boolean;
+  /** Its last line here ends in a page break. */
+  broken: boolean;
+  /** Word asks how many lines may stand alone here. */
+  guarded: boolean;
+}
+
+/** How a paragraph among floating objects is to be set, once a first try has shown where its lines land. */
+interface Terms {
+  /** It starts on the next page. */
+  over: boolean;
+  /** The most lines one of its pages may have, the first being 0. */
+  most: { page: number; lines: number } | null;
 }
 
 interface RowRule {
@@ -1683,7 +1715,7 @@ export class Typesetter {
     // Word drops the space above a paragraph that starts a page.
     if (this.atPageTop()) before = 0;
     const after = this.spaceAfter(paragraph);
-    const box = new ParagraphBox(paragraph, siblings[index - 1], next, after);
+    const newBox = () => new ParagraphBox(paragraph, siblings[index - 1], next, after);
 
     /* ---------------------------------------------- keep with next */
     if (!props.keepNext) this.adrift = false;
@@ -1697,8 +1729,11 @@ export class Typesetter {
     }
 
     // Around floating objects lines are set one at a time, each where it fits.
-    if (this.page.exclusions.some((e) => e.y1 > this.y) || items.some((item) => item.t === 'anchor' && wraps(item.anchor))) {
-      this.flowWrapped(paragraph, left, width, before, after, box);
+    const obstructed = () => this.page.exclusions.some((e) => e.y1 > this.y);
+    const from = this.place();
+    const goAround = () => this.flowAround(paragraph, siblings, index, left, width, before, after, newBox);
+    if (obstructed() || items.some((item) => item.t === 'anchor' && wraps(item.anchor))) {
+      goAround();
       return;
     }
 
@@ -1709,6 +1744,7 @@ export class Typesetter {
     let paraPage: PageState | undefined;
     let opensPage = this.atPageTop();
     let start = this.y;
+    const box = newBox();
     this.y = box.open(start, before, opensPage);
 
     /* -------------------------------------- lines, page by page */
@@ -1722,6 +1758,8 @@ export class Typesetter {
     };
 
     while (lineIndex < lines.length) {
+      // The page it goes on to may have objects standing already.
+      if (lineIndex > 0 && obstructed()) break;
       const room = this.page.bodyBottom - this.y;
       let { fit } = linesWithin(lines, lineIndex, room, box.foot);
       const remaining = lines.length - lineIndex;
@@ -1752,6 +1790,7 @@ export class Typesetter {
           if (lineIndex > 0) turnPage();
           else {
             this.breakPage();
+            if (obstructed()) break;
             opensPage = true;
             start = this.y;
             this.y = box.open(start, 0, true);
@@ -1780,9 +1819,97 @@ export class Typesetter {
       if (lineIndex < lines.length && !this.pendingPageBreak && !lines[lineIndex - 1]?.pageBreak) turnPage();
     }
 
+    if (lineIndex < lines.length) {
+      this.goBack(from);
+      goAround();
+      return;
+    }
+
     box.close(this.y, true, left, width, this.page.ops);
     this.y += box.foot + after;
     this.previous = { after };
+  }
+
+  /**
+   * A paragraph among floating objects, set again where Word would not leave
+   * its lines as they fall. How many go on to the next page shows only there:
+   * they are broken anew at the width they find. Measured: of 32 words the
+   * last two lines beside a table made a single one below, and Word sent a
+   * line more over.
+   */
+  private flowAround(paragraph: Paragraph, siblings: Block[], index: number, left: number, width: number, before: number, after: number, newBox: () => ParagraphBox) {
+    const { props } = paragraph;
+    const from = this.place();
+    const widow = props.widowControl !== false;
+    const terms: Terms = { over: false, most: null };
+    for (;;) {
+      const shares = this.flowWrapped(paragraph, left, width, before, after, newBox(), terms);
+      const [first] = shares;
+      const last = shares[shares.length - 1];
+      const previous = shares[shares.length - 2];
+      const pulls = previous && widow && !terms.most && last.lines === 1 && previous.guarded && !previous.broken;
+      const alone = widow && first.guarded && first.lines - (pulls && previous === first ? 1 : 0) <= 1;
+      if (previous && !terms.over && !first.opens && !first.broken && (props.keepLines || alone)) Object.assign(terms, { over: true, most: null });
+      else if (pulls && previous.lines > 1) terms.most = { page: shares.length - 2, lines: previous.lines - 1 };
+      else if (!terms.most && this.sendsOver(paragraph, siblings, index, width, shares, after)) terms.most = { page: shares.length - 1, lines: last.lines - (widow ? 2 : 1) };
+      else return;
+      this.goBack(from);
+    }
+  }
+
+  /** Whether the last lines of a paragraph just set go over to the page the next one starts on. */
+  private sendsOver({ props }: Paragraph, siblings: Block[], index: number, width: number, shares: Share[], after: number): boolean {
+    if (!props.keepNext || this.adrift || this.doc.settings.compatibility < 15 || shares.some((share) => share.broken)) return false;
+    return parts(props, shares[shares.length - 1].lines) && !this.startsWithin(siblings, index + 1, width, this.page.bodyBottom - this.y, after);
+  }
+
+  /** Floating objects the text of a column has not got past at `y`, but for a paragraph's `own`. */
+  private standing(y: number, left: number, width: number, own: Exclusion[] = []): boolean {
+    return this.page.exclusions.some((e) => e.y1 > y + 0.01 && e.x0 < left + width && e.x1 > left && !own.includes(e));
+  }
+
+  /**
+   * What a line at `y` must have below it on its page: the border under the
+   * last one, or less than nothing where spacing may hang over. Before Word
+   * 2013 nothing hangs over beside a floating object, and the last line needs
+   * the space after its paragraph as well. Measured.
+   */
+  private below({ line, next, rest }: Attempt, items: Item[], y: number, left: number, width: number, foot: number, after: number): number {
+    const last = next >= items.length && !rest;
+    if (this.doc.settings.compatibility < 15 && this.standing(y, left, width)) return last ? foot + after : 0;
+    return last && foot > 0 ? foot : -line.hang;
+  }
+
+  /**
+   * A paragraph's lines from `y` on beside the objects on this page: how many
+   * fit, what they take, and how many there are with those left for the next
+   * page, of which it counts no more than two.
+   */
+  private linesBeside(paragraph: Paragraph, items: Item[], y: number, left: number, width: number, foot: number, after: number): { fit: number; used: number; count: number; broken: boolean; guarded: boolean } {
+    const breaker = new LineBreaker(paragraph, items, width, this.context);
+    const top = y;
+    let fit = 0;
+    let guarded = true;
+    while (!breaker.done()) {
+      const full = breaker.attempt()!;
+      const below = this.below(full, items, y, left, width, foot, after);
+      if (y + full.line.height + below > this.page.bodyBottom + 0.01) break;
+      const { free, placed } = setLine(breaker, full, this.page.exclusions, y, left, width);
+      if (placed.length === 0) {
+        y = nextTry(y, full.line, free!);
+        continue;
+      }
+      guarded = this.doc.settings.compatibility >= 15 || !this.standing(y, left, width);
+      y += Math.max(...placed.map((line) => line.height));
+      fit++;
+      if (placed.some((line) => line.pageBreak)) return { fit, used: y - top, count: fit, broken: true, guarded };
+    }
+    let count = fit;
+    while (!breaker.done() && count < fit + 2) {
+      breaker.commit(breaker.attempt()!);
+      count++;
+    }
+    return { fit, used: y - top, count, broken: false, guarded };
   }
 
   /**
@@ -1791,25 +1918,35 @@ export class Typesetter {
    * the free stretches beside it — left, then right, on the same line, as
    * Word does — or, when not even its first word fits there, below it. The
    * objects of the paragraph itself are in place before its first line is.
+   * Returns what each page got of it.
    */
-  private flowWrapped(paragraph: Paragraph, left: number, width: number, before: number, after: number, box: ParagraphBox) {
+  private flowWrapped(paragraph: Paragraph, left: number, width: number, before: number, after: number, box: ParagraphBox, { over, most }: Terms): Share[] {
     const props = paragraph.props;
+    if (over) {
+      this.breakPage();
+      before = 0;
+    }
     const items = itemsOf(paragraph, { ...this.context, pageNumber: this.page.number });
 
-    // Word keeps a wrapped object on its page: when one would run past the
-    // bottom margin, its paragraph moves to the next page with it. Measured:
-    // a 150pt picture 10pt below a paragraph at 628pt (margin at 770pt)
-    // took its paragraph over; at 578pt it stayed.
-    if (!this.atPageTop()) {
+    // Word keeps a wrapped object on its page: one that would run past the
+    // bottom margin is pulled up to it, or where it would then stand beside
+    // the paragraph's first line, the paragraph moves to the next page with
+    // it. Measured: with 11.5pt lines, a picture 12pt above the margin's edge
+    // was pulled up beside the second line; one 11.4pt above moved. Before
+    // Word 2013 only the edge of the paper holds it.
+    const modern = this.doc.settings.compatibility >= 15;
+    const firstLine = new LineBreaker(paragraph, items, width, this.context).attempt()?.line.height ?? 0;
+    const pulledUp = (anchor: Anchor) => (modern ? this.page.bodyBottom : this.page.section.height) - anchor.height;
+    if (modern && !this.atPageTop()) {
       for (const item of items) {
         if (item.t !== 'anchor' || !wraps(item.anchor)) continue;
-        const v = item.anchor.v;
+        const { v, height } = item.anchor;
         if (v.from !== 'paragraph' && v.from !== 'line') continue;
-        if (this.y + (v.offset ?? 0) + item.anchor.height > this.page.bodyBottom + 0.01) {
-          this.breakPage();
-          before = 0;
-          break;
-        }
+        if (this.y + (v.offset ?? 0) + height <= this.page.bodyBottom + 0.01) continue;
+        if (v.from === 'paragraph' && pulledUp(item.anchor) >= this.y + before + firstLine - 0.01) continue;
+        this.breakPage();
+        before = 0;
+        break;
       }
     }
 
@@ -1828,10 +1965,13 @@ export class Typesetter {
     };
     open();
     const breaker = new LineBreaker(paragraph, items, width, this.context);
+    const shares: Share[] = [];
+    let share: Share | null = null;
 
     let held = new Map<Anchor, { at: { x: number; y: number }; area: Exclusion }>();
     const hold = (anchor: Anchor, lineTop: number) => {
       const at = this.anchorPosition({ anchor, paraTop, lineTop, columnLeft: left }, this.page.section);
+      if (anchor.v.from === 'paragraph' && pulledUp(anchor) >= (modern ? paraTop + before + firstLine - 0.01 : 0)) at.y = Math.min(at.y, pulledUp(anchor));
       const area = exclusionFor(anchor, at.x, at.y);
       held.set(anchor, { at, area });
       this.page.exclusions.push(area);
@@ -1848,8 +1988,10 @@ export class Typesetter {
 
     while (!breaker.done()) {
       const full = breaker.attempt()!;
-      const below = box.foot > 0 && full.next >= items.length && !full.rest ? box.foot : -full.line.hang;
-      if (this.y + full.line.height + below > this.page.bodyBottom + 0.01 && this.y - (started ? 0 : head) > this.page.bodyTop + 0.01) {
+      const below = this.below(full, items, this.y, left, width, box.foot, after);
+      const enough = share !== null && most?.page === shares.length - 1 && share.lines >= most.lines;
+      if (enough || (this.y + full.line.height + below > this.page.bodyBottom + 0.01 && this.y - (started ? 0 : head) > this.page.bodyTop + 0.01)) {
+        share = null;
         if (started) box.close(this.y, false, left, width, this.page.ops);
         this.breakPage();
         if (started) box.resume(this.y);
@@ -1867,16 +2009,7 @@ export class Typesetter {
       const lineTop = started ? this.y : this.y - head;
       for (const { item } of full.line.placed) if (item.t === 'anchor' && wraps(item.anchor) && !held.has(item.anchor)) hold(item.anchor, lineTop);
 
-      const free = freeRanges(this.page.exclusions, this.y, this.y + full.line.height - full.line.hang, left, left + width);
-      const placed: Line[] = [];
-      if (!free) placed.push(breaker.commit(full));
-      else {
-        for (const range of free.ranges) {
-          if (breaker.done()) break;
-          const attempt = breaker.attempt({ from: range.from - left, to: range.to - left });
-          if (attempt) placed.push(breaker.commit(attempt));
-        }
-      }
+      const { free, placed } = setLine(breaker, full, this.page.exclusions, this.y, left, width);
       if (placed.length === 0) {
         // Nothing fits beside the object: continue below it.
         this.y = nextTry(this.y, full.line, free!);
@@ -1888,6 +2021,10 @@ export class Typesetter {
         continue;
       }
 
+      if (!share) shares.push((share = { lines: 0, opens: !started && this.y - head <= this.page.bodyTop + 0.01, broken: false, guarded: true }));
+      share.lines++;
+      share.broken = placed.some((line) => line.pageBreak);
+      share.guarded = modern || !this.standing(this.y, left, width, [...held.values()].map(({ area }) => area));
       box.lane(this.y, ...clearOf(free, left, left + width));
       if (!started) {
         started = true;
@@ -1915,7 +2052,8 @@ export class Typesetter {
       }
       this.y += Math.max(...placed.map((line) => line.height));
 
-      if (placed.some((line) => line.pageBreak)) {
+      if (share.broken) {
+        share = null;
         if (breaker.done()) this.pendingPageBreak = true;
         else {
           box.close(this.y, false, left, width, this.page.ops);
@@ -1928,6 +2066,7 @@ export class Typesetter {
     box.close(this.y, true, left, width, this.page.ops);
     this.y += box.foot + after;
     this.previous = { after };
+    return shares;
   }
 
   /**
@@ -1947,10 +2086,20 @@ export class Typesetter {
     }
     const { props } = block;
     if (props.pageBreakBefore) return true;
-    const lines = breakLines(block, itemsOf(block, { ...this.context, pageNumber: this.page.number }), width, this.context);
+    const items = itemsOf(block, { ...this.context, pageNumber: this.page.number });
     const own = this.spaceAfter(block);
     const box = new ParagraphBox(block, blocks[index - 1], blocks[index + 1], own);
     const top = box.open(0, Math.max(0, (props.beforeAuto ? 14 : (props.before ?? 0)) - after), false);
+    const left = this.page.section.margins.left;
+    const y = this.page.bodyBottom - room + top;
+    if (this.standing(y, left, width) && !items.some((item) => item.t === 'anchor' && wraps(item.anchor))) {
+      const { fit, used, count, broken, guarded } = this.linesBeside(block, items, y, left, width, box.foot, own);
+      if (broken) return true;
+      if (fit < count) return fit >= leastLines(guarded ? props : { ...props, widowControl: false }, count);
+      if (!props.keepNext || this.startsWithin(blocks, index + 1, width, room - top - used - box.foot - own, own)) return true;
+      return this.doc.settings.compatibility >= 15 && parts(props, count);
+    }
+    const lines = breakLines(block, items, width, this.context);
     const { fit, used } = linesWithin(lines, 0, room - top, box.foot);
     if (fit > 0 && lines[fit - 1].pageBreak) return true;
     if (fit < lines.length) return fit >= leastLines(props, lines.length);
@@ -2302,16 +2451,7 @@ export class Typesetter {
         while (!breaker.done()) {
           const full = breaker.attempt()!;
           for (const { item } of full.line.placed) if (item.t === 'anchor' && wraps(item.anchor) && !held.has(item.anchor)) place(request(item.anchor, started ? y : y - head));
-          const free = freeRanges(exclusions, y, y + full.line.height - full.line.hang, 0, width);
-          const placed: Line[] = [];
-          if (!free) placed.push(breaker.commit(full));
-          else {
-            for (const range of free.ranges) {
-              if (breaker.done()) break;
-              const attempt = breaker.attempt(range);
-              if (attempt) placed.push(breaker.commit(attempt));
-            }
-          }
+          const { free, placed } = setLine(breaker, full, exclusions, y, 0, width);
           if (placed.length === 0) {
             y = nextTry(y, full.line, free!);
             if (!started) y = box.open(free!.tight ? y - head : y, before, false);
