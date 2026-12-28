@@ -591,7 +591,7 @@ class MathSetter {
     let shown = '';
     let width = 0;
     for (const character of text) {
-      shown += face.has(character.codePointAt(0)!) ? character : this.drawable(character, face).text;
+      shown += face.shows(character.codePointAt(0)!) ? character : this.drawable(character, face).text;
       width += (resolved.font === 'Cambria Math' && !resolved.bold && !resolved.italic ? glyphFor(character.codePointAt(0)!)?.width : undefined) ?? face.width(character, 1);
     }
     width *= size;

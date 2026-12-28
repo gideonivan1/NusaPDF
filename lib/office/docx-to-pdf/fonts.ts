@@ -27,9 +27,12 @@
  * on Google Fonts since 2020 was redrawn: hardly a letter of it is still as
  * wide as Cambria's. It has no Greek or Cyrillic, and its arrows are stunted;
  * Liberation Serif draws those, at Cambria's widths.
+ *
+ * Signs no bundled font has (⇒, ✓, ☐, ℃, …) are drawn as signs.ts says.
  */
 
 import { StandardFonts, type PDFDocument, type PDFFont } from 'pdf-lib';
+import { drawSign, signHabits, signOf, type Sign, type SignPart } from './signs';
 import { APTOS, APTOS_DISPLAY, APTOS_NARROW, CAMBRIA, GILL_SANS, ruleMetrics, type RuleMetrics, type ScriptMetrics, type WidthTable } from './metrics';
 
 export type FontLoader = (file: string) => Promise<Uint8Array>;
@@ -169,6 +172,8 @@ export function mapSymbols(text: string, fontName: string | undefined): string {
   let out = '';
   for (const character of text) {
     const code = character.codePointAt(0) ?? 0;
+    // "Drawn as text" and "drawn as an emoji" show nothing themselves.
+    if (code === 0xfe0e || code === 0xfe0f) continue;
     if (wingdings2 && code >= 0xf000 && code <= 0xf0ff) out += WINGDINGS2_MAP[code] ?? '▪';
     else if (code >= 0xf000 && code <= 0xf0ff) out += SYMBOL_MAP[code] ?? (symbolic ? '•' : String.fromCharCode(code - 0xf000));
     else out += character;
@@ -230,10 +235,20 @@ export class Face {
   /** Draws the characters this font does not have. */
   private readonly spare?: Face;
   private readonly spared = new Map<number, boolean>();
+  /** The PDF's own symbol fonts, taken in when a sign first needs them. */
+  private readonly signSets?: () => Face[];
+  private readonly ownSigns: Map<number, number>;
+  private readonly borrowedSigns: Set<number>;
+  private readonly signs = new Map<number, SignPart[] | null>();
+  /** Sized by a symbol font's metrics, whatever draws it. */
+  private readonly symbolic: boolean;
 
-  constructor(file: string, pdf: PDFFont, font: FontkitFont, metrics?: { ascent: number; descent: number }, table?: WidthTable, rules?: RuleMetrics, spare?: Face) {
+  constructor(file: string, pdf: PDFFont, font: FontkitFont, metrics?: { ascent: number; descent: number }, table?: WidthTable, rules?: RuleMetrics, spare?: Face, name = '', signSets?: () => Face[]) {
     this.file = file;
     this.spare = spare;
+    this.signSets = signSets;
+    this.symbolic = metrics !== undefined;
+    ({ own: this.ownSigns, borrowed: this.borrowedSigns } = signHabits(file, name.trim().toLowerCase(), table !== undefined));
     this.pdf = pdf;
     this.font = font;
     this.proxied = table !== undefined;
@@ -291,6 +306,43 @@ export class Face {
     return this.font.hasGlyphForCodePoint(code) || (this.spare?.has(code) ?? false);
   }
 
+  /** The sign Word borrows from another font for a character the original of this one lacks. */
+  private borrowed(code: number): Sign | undefined {
+    if (code < 0x2000 || this.ownSigns.has(code) || (this.has(code) && !this.borrowedSigns.has(code))) return undefined;
+    return signOf(code);
+  }
+
+  /** How to draw a character neither this font nor its spare has a glyph for. */
+  private sign(code: number): SignPart[] | null {
+    // The open fonts' ⇔ is a stunted one.
+    if (code < 0x2000 || !this.signSets || (this.has(code) && !(code === 0x21d4 && this.borrowedSigns.has(code)))) return null;
+    let parts = this.signs.get(code);
+    if (parts === undefined) {
+      const width = this.ownSigns.get(code) ?? signOf(code)?.width;
+      parts = (width !== undefined && drawSign(code, width, this, this.signSets())) || null;
+      this.signs.set(code, parts);
+    }
+    return parts;
+  }
+
+  /** Whether the character can be shown at all: as a glyph or as a sign. */
+  shows(code: number): boolean {
+    return this.has(code) || this.sign(code) !== null;
+  }
+
+  /** How far text reaches above and below its baseline as its line sees it, per em: signs count as their lender's. */
+  reach(text: string): { ascent: number; descent: number } {
+    let ascent = this.ascent + this.leading;
+    let descent = this.descent;
+    if (!this.symbolic && /[^\0-\u1fff]/.test(text)) {
+      for (const character of text) {
+        const lender = this.borrowed(character.codePointAt(0)!)?.lender;
+        if (lender) [ascent, descent] = [Math.max(ascent, lender.ascent), Math.max(descent, lender.descent)];
+      }
+    }
+    return { ascent, descent };
+  }
+
   /**
    * The font that draws a character: this one, or the spare for a character
    * it lacks or draws poorly.
@@ -305,8 +357,27 @@ export class Face {
     return spared ? this.spare : this;
   }
 
-  /** Text in pieces, each with the font that draws it. An accent keeps its letter with it. */
-  pieces(text: string): { text: string; face: Face }[] {
+  /** Text in pieces, each with the font that draws it, or the parts of a sign. An accent keeps its letter with it. */
+  pieces(text: string): { text: string; face: Face; parts?: SignPart[] }[] {
+    if (this.signSets && /[^\0-\u1fff]/.test(text)) {
+      const out: { text: string; face: Face; parts?: SignPart[] }[] = [];
+      let plain = '';
+      for (const character of text) {
+        const parts = this.sign(character.codePointAt(0)!);
+        if (!parts) {
+          plain += character;
+          continue;
+        }
+        if (plain) out.push(...this.glyphPieces(plain));
+        plain = '';
+        out.push({ text: character, face: this, parts });
+      }
+      if (out.length > 0) return plain ? [...out, ...this.glyphPieces(plain)] : out;
+    }
+    return this.glyphPieces(text);
+  }
+
+  private glyphPieces(text: string): { text: string; face: Face }[] {
     if (!this.spare) return [{ text, face: this }];
     const out: { text: string; face: Face }[] = [];
     for (const cluster of text.match(/\P{M}\p{M}*|\p{M}+/gu) ?? []) {
@@ -358,15 +429,12 @@ export class Face {
       for (let index = 1; index < characters.length; index++) adjust += this.kern(characters[index - 1], characters[index]);
       return this.width(text, size) + adjust * size;
     }
-    if (this.table) {
-      let ems = 0;
-      for (const character of text) {
-        const code = character.codePointAt(0) ?? 0;
-        ems += this.table.get(code) ?? this.drawnWidth(character, 1);
-      }
-      return ems * size;
+    let ems = 0;
+    for (const character of text) {
+      const code = character.codePointAt(0) ?? 0;
+      ems += this.ownSigns.get(code) ?? this.table?.get(code) ?? this.borrowed(code)?.width ?? this.drawer(code).advance(code);
     }
-    return this.drawnWidth(text, size);
+    return ems * size;
   }
 
   /** Width of the glyphs actually drawn: differs from width() for a look-alike. */
@@ -374,7 +442,7 @@ export class Face {
     let ems = 0;
     for (const character of text) {
       const code = character.codePointAt(0) ?? 0;
-      ems += this.drawer(code).advance(code);
+      ems += this.sign(code) ? this.width(character, 1) : this.drawer(code).advance(code);
     }
     return ems * size;
   }
@@ -396,6 +464,7 @@ export class FontSet {
   private readonly files = new Map<string, Promise<{ data: Uint8Array; font: FontkitFont; pdf: PDFFont }>>();
 
   private symbolFace?: Face;
+  private signSets?: Face[];
 
   private readonly pdf: PDFDocument;
   private readonly load: FontLoader;
@@ -412,22 +481,24 @@ export class FontSet {
    * the bundled fonts lack (∈, ∀, ⇒, …). Nothing is downloaded or embedded.
    */
   symbols(): Face {
-    if (!this.symbolFace) {
-      const pdf = this.pdf.embedStandardFont(StandardFonts.Symbol);
-      const known = new Set(pdf.getCharacterSet());
-      this.symbolFace = new Face(StandardFonts.Symbol, pdf, {
-        unitsPerEm: 1000,
-        ascent: 1010,
-        descent: -293,
-        lineGap: 0,
-        underlinePosition: -100,
-        underlineThickness: 50,
-        hasGlyphForCodePoint: (code) => known.has(code),
-        glyphForCodePoint: (code) => ({ id: code, advanceWidth: known.has(code) ? pdf.widthOfTextAtSize(String.fromCodePoint(code), 1000) : 0 }),
-        layout: () => ({ positions: [], glyphs: [] }),
-      });
-    }
+    this.symbolFace ??= this.standard(StandardFonts.Symbol);
     return this.symbolFace;
+  }
+
+  private standard(name: StandardFonts): Face {
+    const pdf = this.pdf.embedStandardFont(name);
+    const known = new Set(pdf.getCharacterSet());
+    return new Face(name, pdf, {
+      unitsPerEm: 1000,
+      ascent: 1010,
+      descent: -293,
+      lineGap: 0,
+      underlinePosition: -100,
+      underlineThickness: 50,
+      hasGlyphForCodePoint: (code) => known.has(code),
+      glyphForCodePoint: (code) => ({ id: code, advanceWidth: known.has(code) ? pdf.widthOfTextAtSize(String.fromCodePoint(code), 1000) : 0 }),
+      layout: () => ({ positions: [], glyphs: [] }),
+    });
   }
 
   get(name: string | undefined, bold: boolean, italic: boolean): Promise<Face> {
@@ -440,7 +511,7 @@ export class FontSet {
       face = (async () => {
         const spareFile = spareFor(file);
         const [{ font, pdf }, spare] = await Promise.all([this.open(file), spareFile ? this.open(spareFile) : undefined]);
-        return new Face(file, pdf, font, metrics, table, ruleMetrics(name, file, bold, italic), spare && new Face(spareFile!, spare.pdf, spare.font));
+        return new Face(file, pdf, font, metrics, table, ruleMetrics(name, file, bold, italic), spare && new Face(spareFile!, spare.pdf, spare.font), name, () => (this.signSets ??= [this.symbols(), this.standard(StandardFonts.ZapfDingbats)]));
       })();
       this.faces.set(key, face);
     }

@@ -1853,6 +1853,107 @@ console.log('\nWord dan PowerPoint -> PDF — tanda hubung');
   check('PowerPoint: U+00AD hanya tampak di ujung baris', slides[3], 'kata satu lima-/enambelas/nnmm');
 }
 
+/* ====================================== Word and PowerPoint -> PDF: signs the font lacks */
+console.log('\nWord dan PowerPoint -> PDF — tanda yang tidak dimiliki hurufnya');
+{
+  const { zipSync, strToU8 } = await import('fflate');
+  const pdfjs = await import('pdfjs-dist/legacy/build/pdf.mjs');
+  const PptxGenJS = (await import('pptxgenjs')).default;
+  const { convertDocxToPdf } = await import('../lib/office/docx-to-pdf/index.ts');
+  const { convertPptxToPdf } = await import('../lib/office/pptx-to-pdf/index.ts');
+
+  const W = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"';
+  const REL = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
+  const MIME = 'application/vnd.openxmlformats-officedocument.wordprocessingml';
+  const PACK = 'http://schemas.openxmlformats.org/package/2006';
+  const loadFont = async (file) => new Uint8Array(readFileSync(new URL(`../public/fonts/${file}`, import.meta.url)));
+  const wordPdf = (body) => {
+    const docx = zipSync({
+      '[Content_Types].xml': strToU8(`<Types xmlns="${PACK}/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="${MIME}.document.main+xml"/><Override PartName="/word/settings.xml" ContentType="${MIME}.settings+xml"/><Override PartName="/word/styles.xml" ContentType="${MIME}.styles+xml"/></Types>`),
+      '_rels/.rels': strToU8(`<Relationships xmlns="${PACK}/relationships"><Relationship Id="doc" Type="${REL}/officeDocument" Target="word/document.xml"/></Relationships>`),
+      'word/_rels/document.xml.rels': strToU8(`<Relationships xmlns="${PACK}/relationships"><Relationship Id="t" Type="${REL}/settings" Target="settings.xml"/><Relationship Id="s" Type="${REL}/styles" Target="styles.xml"/></Relationships>`),
+      'word/styles.xml': strToU8(`<w:styles ${W}><w:docDefaults><w:rPrDefault><w:rPr><w:sz w:val="24"/></w:rPr></w:rPrDefault><w:pPrDefault/></w:docDefaults><w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/></w:style></w:styles>`),
+      'word/settings.xml': strToU8(`<w:settings ${W}><w:compat><w:compatSetting w:name="compatibilityMode" w:uri="http://schemas.microsoft.com/office/word" w:val="15"/></w:compat></w:settings>`),
+      'word/document.xml': strToU8(`<w:document ${W}><w:body>${body}<w:sectPr><w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="1000" w:right="1440" w:bottom="1000" w:left="1440" w:header="300" w:footer="300" w:gutter="0"/></w:sectPr></w:body></w:document>`),
+    });
+    return convertDocxToPdf(docx.buffer.slice(docx.byteOffset, docx.byteOffset + docx.byteLength), { loadFont });
+  };
+  const p = (text, font, line = 240) => `<w:p><w:pPr><w:spacing w:after="0" w:line="${line}" w:lineRule="auto"/></w:pPr><w:r><w:rPr><w:rFonts w:ascii="${font}" w:hAnsi="${font}" w:cs="${font}"/><w:sz w:val="24"/></w:rPr><w:t xml:space="preserve">${text}</w:t></w:r></w:p>`;
+  const textOf = async (bytes) => {
+    const pdf = await pdfjs.getDocument({ data: new Uint8Array(bytes), verbosity: 0 }).promise;
+    const pages = [];
+    for (let number = 1; number <= pdf.numPages; number++) pages.push((await (await pdf.getPage(number)).getTextContent()).items);
+    return pages;
+  };
+  /** Lines "nn…mm": how far the last letter ends from the first, and the baseline. */
+  const measured = (items) => {
+    const lines = [];
+    for (const { str, transform, width } of items) {
+      if (!/nn|mm$/.test(str)) continue;
+      let line = lines.find((other) => Math.abs(other.y + transform[5]) < 1.2);
+      if (!line) lines.push((line = { y: -transform[5], from: transform[4], to: 0 }));
+      line.to = Math.max(line.to, transform[4] + width);
+    }
+    return lines.map(({ y, from, to }) => ({ y, wide: to - from }));
+  };
+
+  // How wide Word 2019 and PowerPoint set each sign, per em.
+  const SIGNS = '⇒⇔⇑⟹℃℉✓✗☐☑☒■★►∈➢①₂';
+  const WIDTHS = {
+    Arial: [0.862, 1.032, 0.582, 1.182, 0.902, 0.882, 0.752, 0.822, 0.862, 0.862, 0.862, 0.6, 0.832, 0.99, 0.622, 0.962, 1.202, 0.412],
+    'Times New Roman': [0.872, 1.042, 0.592, 1.182, 1.02, 0.913, 0.752, 0.822, 0.862, 0.862, 0.862, 0.609, 0.832, 0.99, 0.622, 0.962, 1.202, 0.3],
+    Calibri: [0.863, 1.033, 0.583, 1.183, 0.903, 0.883, 0.753, 0.823, 0.863, 0.863, 0.863, 0.603, 0.833, 0.993, 0.623, 0.963, 1.33, 0.33],
+    Cambria: [0.869, 1.039, 0.589, 1.179, 0.9, 0.878, 0.749, 0.819, 0.859, 0.859, 0.859, 0.849, 0.829, 0.839, 0.62, 0.959, 1.198, 0.407],
+    Aptos: [0.87, 1.04, 0.59, 1.18, 0.9, 0.88, 0.75, 0.82, 0.75, 0.75, 0.86, 0.6, 0.83, 0.99, 0.62, 0.96, 0.75, 0.34],
+    'Arial Narrow': [0.872, 1.042, 0.592, 1.182, 0.902, 0.882, 0.752, 0.822, 0.862, 0.862, 0.862, 0.6, 0.832, 0.99, 0.622, 0.962, 1.202, 0.412],
+    'Courier New': [0.87, 1.04, 0.59, 1.18, 0.9, 0.88, 0.75, 0.82, 0.86, 0.86, 0.86, 0.6, 0.83, 0.6, 0.62, 0.96, 1.2, 0.41],
+  };
+  const off = (lines, widths) => [...SIGNS].flatMap((sign, at) => {
+    const wide = ((lines[at]?.wide ?? 0) - (lines[[...SIGNS].length]?.wide ?? 0)) / 12;
+    return Math.abs(wide - widths[at]) <= 0.016 ? [] : [`${sign} ${wide.toFixed(3)} bukan ${widths[at]}`];
+  });
+  const PAGE = '<w:p><w:r><w:br w:type="page"/></w:r></w:p>';
+  const fonts = Object.keys(WIDTHS);
+  const all = await textOf(await wordPdf(fonts.map((font) => [...SIGNS, ''].map((sign) => p(`nn${sign}mm`, font)).join('')).join(PAGE)));
+  fonts.forEach((font, at) => {
+    const wrong = off(measured(all[at]), WIDTHS[font]);
+    checkThat(`Word: tanda ⇒ ℃ ✓ ☐ dan lainnya selebar di Word, huruf ${font}`, wrong.length === 0, wrong.join(', '));
+  });
+  const shown = all[0].map((item) => item.str).join('');
+  checkThat('tanda panah tersalin sebagai panah, ℃ sebagai °C', shown.includes('⇒') && shown.includes('⇔') && shown.includes('°C') && shown.includes('°F'), shown);
+
+  // The line grows to the font a sign is borrowed from: Word's own pitches.
+  const PITCH = {
+    Arial: [[240, [15.48, 14.28, 13.92, 13.92]], [360, [22.32, 22.32, 20.76, 21]]],
+    Calibri: [[240, [16.2, 14.64, 14.64, 14.64]], [360, [23.64, 22.56, 21.96, 21.96]]],
+    'Courier New': [[240, [16.56, 13.56, 15, 13.56]], [360, [23.28, 21.63, 21.84, 20.64]]],
+  };
+  for (const [font, cases] of Object.entries(PITCH)) {
+    const pages = await textOf(await wordPdf(cases.map(([line]) => ['', ' ✓ ', '', ' ⇒ ', ''].map((sign) => p(`nn${sign}mm`, font, line)).join('')).join(PAGE)));
+    const pitches = pages.map((items) => measured(items).map(({ y }, at, lines) => (at ? y - lines[at - 1].y : 0)).slice(1));
+    checkThat(`Word: baris bertanda setinggi di Word, spasi 1 dan 1,5, huruf ${font}`, cases.every(([, expected], at) => pitches[at].length === 4 && expected.every((pitch, index) => Math.abs(pitch - pitches[at][index]) <= 0.5)), pitches.map((row) => row.map((pitch) => pitch.toFixed(2)).join(' ')).join(' | '));
+  }
+
+  const used = async (body) => {
+    const page = await (await pdfjs.getDocument({ data: new Uint8Array(await wordPdf(body)), verbosity: 0 }).promise).getPage(1);
+    await page.getOperatorList();
+    const { items } = await page.getTextContent();
+    return [...new Set(items.filter((item) => item.str.trim()).map((item) => page.commonObjs.get(item.fontName).name.replace(/^.*\+|-\d+$/g, '')))].sort();
+  };
+  check('huruf tanda hanya ikut bila ada tandanya', [await used(p('Suhu 27 °C', 'Arial')), (await used(p('A ⇒ B', 'Arial'))).includes('Symbol'), (await used(p('A ✓', 'Arial'))).includes('ZapfDingbats')], [['LiberationSans'], true, true]);
+  check('penanda emoji (U+FE0F) tidak ikut tergambar', measured((await textOf(await wordPdf(p('nn✔mm', 'Arial') + p('nn✔\ufe0fmm', 'Arial'))))[0]).map(({ wide }, _, [first]) => Math.abs(wide - first.wide) < 0.01), [true, true]);
+
+  const deck = new PptxGenJS();
+  deck.defineLayout({ name: 'uji', width: 10, height: 7.5 });
+  deck.layout = 'uji';
+  for (const font of fonts) deck.addSlide().addText([...SIGNS, ''].map((sign) => ({ text: `nn${sign}mm`, options: { breakLine: true } })), { x: 0.5, y: 0.5, w: 6, h: 6.5, fontFace: font, fontSize: 12, valign: 'top', margin: 0 });
+  const pptx = await deck.write({ outputType: 'nodebuffer' });
+  const slides = (await textOf(await convertPptxToPdf(pptx.buffer.slice(pptx.byteOffset, pptx.byteOffset + pptx.byteLength), { loadFont }))).map(measured);
+  const wrong = fonts.flatMap((font, at) => off(slides[at], WIDTHS[font]).map((text) => `${font}: ${text}`));
+  checkThat('PowerPoint: tanda selebar aslinya di tujuh huruf', wrong.length === 0, wrong.join(', '));
+  checkThat('PowerPoint: tinggi barisnya tetap', slides.every((lines) => lines.every(({ y }, at) => at === 0 || Math.abs(y - lines[at - 1].y - 14.4) < 0.05)));
+}
+
 /* ====================================== Word and PowerPoint -> PDF: Aptos kerning */
 console.log('\nWord dan PowerPoint -> PDF — kerning Aptos');
 {

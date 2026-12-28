@@ -10,6 +10,7 @@
 import {
   clip,
   concatTransformationMatrix,
+  degrees,
   endPath,
   popGraphicsState,
   pushGraphicsState,
@@ -150,7 +151,7 @@ async function draw(
       // A look-alike font is stretched to the widths the text was set with.
       // So is kerned text, to the width it was set at.
       const spacing = op.spacing ?? 0;
-      const target = op.width !== undefined ? op.width - spacing * [...op.text].length : op.face.proxied ? op.face.width(op.text, op.size) : undefined;
+      const target = op.width !== undefined ? op.width - spacing * [...op.text].length : op.face.proxied || /[^\0-\u1fff]/.test(op.text) ? op.face.width(op.text, op.size) : undefined;
       const whole = target !== undefined ? op.face.width(op.text, op.size) : 0;
       let x = op.x;
       for (const piece of op.face.pieces(op.text)) {
@@ -158,6 +159,26 @@ async function draw(
         const width = target === undefined ? drawn : piece.text === op.text ? target : whole > 0 ? (op.face.width(piece.text, op.size) * target) / whole : 0;
         const squeeze = drawn > 0 && target !== undefined ? (width / drawn) * 100 : 100;
         const adjusted = Math.abs(squeeze - 100) > 0.01 || spacing !== 0;
+        if (piece.parts) {
+          const stretch = squeeze / 100;
+          for (const part of piece.parts) {
+            const natural = part.face.drawnWidth(part.text, part.size);
+            const pressed = ((natural > 0 ? part.width / natural : 1) * (part.turn ? 1 : stretch)) * 100;
+            page.pushOperators(pushGraphicsState(), setCharacterSqueeze(pressed));
+            page.drawText(part.text, {
+              x: x + part.x * op.size * stretch,
+              y: height - op.y + part.y * op.size,
+              size: op.size * part.size,
+              font: part.face.pdf,
+              color: colour(op.color),
+              opacity: op.opacity,
+              rotate: part.turn ? degrees(part.turn) : undefined,
+            });
+            page.pushOperators(popGraphicsState());
+          }
+          x += width + spacing;
+          continue;
+        }
         // The squeeze also takes in the spacing, which was measured without it.
         if (adjusted) page.pushOperators(pushGraphicsState(), setCharacterSqueeze(squeeze), setCharacterSpacing((spacing * 100) / squeeze));
         page.drawText(piece.text, { x, y: height - op.y, size: op.size, font: piece.face.pdf, color: colour(op.color), opacity: op.opacity });

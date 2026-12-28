@@ -864,15 +864,16 @@ class LineBreaker {
         // Spaces never size their line, whatever their own size: not among
         // words, nor on a line of nothing else.
         if (item.space) continue;
-        if (!item.label) base = Math.max(base, item.face.lineHeight(item.full));
+        const reach = item.face.reach(item.text);
+        if (!item.label) base = Math.max(base, (reach.ascent + reach.descent) * item.full);
         end = Math.max(end, entry.x + entry.width);
         // A font's external leading sits above its ascent, so the line's top
         // part is the tallest ascent-plus-leading, not the two maxima added.
         // Superscripts and small capitals take the room of full-sized text;
         // only text raised or lowered by hand reaches further.
         const raised = item.props.position ?? 0;
-        ascent = Math.max(ascent, (item.face.ascent + item.face.leading) * item.full + raised);
-        descent = Math.max(descent, item.face.descent * item.full - raised);
+        ascent = Math.max(ascent, reach.ascent * item.full + raised);
+        descent = Math.max(descent, reach.descent * item.full - raised);
         visible = true;
       } else if (item.t === 'drawing') {
         end = Math.max(end, entry.x + entry.width);
