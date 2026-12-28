@@ -129,8 +129,8 @@ export interface TableProps {
   cellSpacing?: number;
   /** Which of its style's parts (tblLook) the table shows. */
   look?: TableLook;
-  /** A floating table's offset from where it is anchored in the text, points. */
-  float?: { x: number; y: number; xAlign?: string; horzAnchor: string; vertAnchor: string; distance: { top: number; right: number; bottom: number; left: number } };
+  /** Where a floating table goes: offset or alignment, from the text, the margins or the page. Points. */
+  float?: { x: number; y: number; xAlign?: string; yAlign?: string; apart: boolean; horzAnchor: string; vertAnchor: string; distance: { top: number; right: number; bottom: number; left: number } };
 }
 
 export interface TableLook {
@@ -566,11 +566,14 @@ export function parseTableProps(tblPr: Element | undefined): TableProps | undefi
   const spacing = child(tblPr, 'tblCellSpacing');
   if (spacing && (attr(spacing, 'type') ?? 'dxa') === 'dxa') props.cellSpacing = twips(num(attr(spacing, 'w')));
   const floating = child(tblPr, 'tblpPr');
-  if (floating) {
+  // Word takes one that says nothing for a table in the text.
+  if (floating && floating.attributes.length > 0) {
     props.float = {
       x: (num(attr(floating, 'tblpX')) ?? 0) / 20,
       y: (num(attr(floating, 'tblpY')) ?? 0) / 20,
       xAlign: attr(floating, 'tblpXSpec') ?? undefined,
+      yAlign: attr(floating, 'tblpYSpec') ?? undefined,
+      apart: val(child(tblPr, 'tblOverlap')) === 'never',
       horzAnchor: attr(floating, 'horzAnchor') ?? 'text',
       vertAnchor: attr(floating, 'vertAnchor') ?? 'margin',
       distance: {

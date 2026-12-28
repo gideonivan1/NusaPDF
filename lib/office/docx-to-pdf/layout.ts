@@ -238,6 +238,10 @@ export interface LayoutContext {
   backdrop?: string;
   /** Set inside a table cell: whether that table's columns are fixed, or make room for what is in them. */
   within?: 'fixed' | 'fitted';
+  /** Set inside a floating table: since Word 2013 a paragraph there does not keep its lines together. */
+  loose?: boolean;
+  /** Set in the page's own text, for the tables that go by the page or its margins. */
+  reach?: Reach;
   /** Reports where each body paragraph's first line landed (page index, top). */
   onParagraph?: (paragraph: Paragraph, page: number, top: number, heights: number[]) => void;
 }
@@ -970,6 +974,8 @@ interface Exclusion {
   full: boolean;
   /** A floating table. */
   table?: boolean;
+  /** One that may not overlap another. */
+  apart?: boolean;
   /** Tight wrapping follows this outline (page coordinates), kept `gap` away from it. */
   polygon?: { x: number; y: number }[];
   gap?: { left: number; right: number };
@@ -1002,6 +1008,37 @@ function reach(e: Exclusion, top: number, bottom: number): { x0: number; x1: num
   return { x0: low - e.gap.left, x1: high + e.gap.right };
 }
 
+/** Where a floating table lands, for the text above it on its page to flow around it. */
+interface Foreseen {
+  page: number;
+  top: number;
+  area: Exclusion;
+}
+
+/** Where the text stood before a block, to go back to. */
+interface Place {
+  pages: number;
+  page: PageState;
+  ops: number;
+  anchors: number;
+  exclusions: Exclusion[];
+  y: number;
+  counter: number;
+  previous: { after: number } | null;
+  pendingPageBreak: boolean;
+  adrift: boolean;
+}
+
+/** From where to where the page and its margins reach across, seen from the text's own origin. */
+interface Reach {
+  page: Range;
+  margin: Range;
+  /** A table does not get out: those in a cell. */
+  closed?: boolean;
+  /** The same downwards, in a header or footer. */
+  down?: { page: Range; margin: Range };
+}
+
 interface PageState {
   index: number;
   section: Section;
@@ -1016,6 +1053,12 @@ interface PageState {
   exclusions: Exclusion[];
   bodyTop: number;
   bodyBottom: number;
+}
+
+/** A frame set in part before: the rest of a floating table to begin with, and those known to stand beside text above them. */
+interface Given {
+  rest?: { table: Table; area: Exclusion; result: FrameResult };
+  foreseen?: Map<Table, { top: number; area: Exclusion }>;
 }
 
 interface FrameResult {
@@ -1040,6 +1083,8 @@ interface FrameResult {
   starts: number[];
   /** The tables in it, which divide by their own rows and lines. */
   tables: InnerTable[];
+  /** What the floating tables of a header or footer keep clear on the page. */
+  areas?: Exclusion[];
 }
 
 interface Free {
@@ -1206,9 +1251,6 @@ function leastLines({ keepLines, widowControl }: ParaProps, count: number): numb
 /** Whether a paragraph may be set on two pages. */
 const parts = (props: ParaProps, count: number): boolean => leastLines(props, count) < count;
 
-/** Word lets a row break across pages unless told not to. */
-const maySplit = (table: Table, index: number): boolean => !table.rows[index]?.cantSplit && !table.rows[index]?.header;
-
 /** What a cell's margins above and below its text take. */
 const padding = ({ cell }: CellBox, margins: CellMargins): number => (cell.margins?.top ?? margins.top ?? 0) + (cell.margins?.bottom ?? margins.bottom ?? 0);
 
@@ -1232,6 +1274,13 @@ function firstParagraph(row: Row | undefined): Paragraph | undefined {
   return block?.kind === 'table' ? firstParagraph(block.rows[0]) : block;
 }
 
+/** Room for what a row takes around the text of its cells, points. */
+const TALL_ROW_MARGIN = 40;
+
+const heightOf = ({ rows }: RowLayout) => rows.reduce((sum, row) => sum + row.height, 0);
+
+type Float = NonNullable<Table['props']['float']>;
+
 const thicknessOf = (border: BorderLine | null | undefined) => (border ? thickness(border) : 0);
 
 /**
@@ -1253,6 +1302,8 @@ interface HeldCell {
 interface InnerTable {
   top: number;
   bottom: number;
+  /** Set for a floating one: the top of the text it is anchored in. What it leaves for the next page has the text from there on in it. */
+  owner?: number;
   divide: (limit: number, anywhere: boolean) => { head: FrameResult; tail: FrameResult } | null;
 }
 
@@ -1296,7 +1347,11 @@ function cutFrame(frame: FrameResult, limit: number, anywhere = false): Cut {
     best = { cut: at, height: Math.max(at, ...pictures) };
   }
   // The table that does not fit, where all above it does.
-  const table = frame.tables.find(({ top, bottom }) => top <= limit && bottom > limit + 0.01 && bottom > best.cut);
+  // A floating one waits until the text it is anchored in is reached, and
+  // stays by itself where it fits and none of that text does.
+  const table =
+    frame.tables.find((table) => Math.max(table.top, tableOwner(table)) <= limit && table.bottom > limit + 0.01 && table.bottom > best.cut) ??
+    frame.tables.findLast((table) => table.owner !== undefined && table.owner >= best.cut - 0.01 && Math.max(table.owner, table.bottom) <= limit);
   const divided = table?.divide(limit - table.top, anywhere);
   if (table && divided) {
     const cut = table.top + divided.head.height;
@@ -1306,13 +1361,18 @@ function cutFrame(frame: FrameResult, limit: number, anywhere = false): Cut {
 }
 
 /** Which paragraph an object belongs to decides the part it goes with. */
+const tableOwner = (table: InnerTable) => table.owner ?? table.top;
+
+const loweredTable = (table: InnerTable, dy: number): InnerTable => ({ ...table, top: table.top + dy, bottom: table.bottom + dy, owner: table.owner === undefined ? undefined : table.owner + dy });
+
 const requestOwner = (request: AnchorRequest) => request.paraTop;
 
 /** What of a frame lies above `cut`: its lines, and the objects anchored in them. */
 function frameHead(frame: FrameResult, cut: Cut): FrameResult {
   if (cut.through) {
     const { table, head } = cut.through;
-    const above = frameHead(frame, { cut: table.top, height: table.top });
+    const owner = tableOwner(table);
+    const above = frameHead(frame, { cut: owner, height: owner });
     return stacked(above, head, table.top);
   }
   const keep = frame.ops.map((_, index) => (frame.bands[index] ?? 0) < cut.cut - 0.01);
@@ -1324,7 +1384,7 @@ function frameHead(frame: FrameResult, cut: Cut): FrameResult {
     marks: frame.marks.filter((mark) => mark.at <= cut.cut + 0.01),
     spans: frame.spans.filter((span) => span.owner < cut.cut - 0.01),
     starts: frame.starts.filter((start) => start < cut.cut - 0.01),
-    tables: frame.tables.filter((table) => table.top < cut.cut - 0.01),
+    tables: frame.tables.filter((table) => tableOwner(table) < cut.cut - 0.01),
   };
 }
 
@@ -1335,12 +1395,14 @@ function frameHead(frame: FrameResult, cut: Cut): FrameResult {
 function frameTail(frame: FrameResult, cut: Cut): FrameResult {
   if (cut.through) {
     const { table, tail } = cut.through;
+    if (table.owner !== undefined) return tail;
     return stacked(tail, frameBelow(frame, table.bottom, table.bottom), tail.height);
   }
   const anchors = frame.anchors.filter((request) => requestOwner(request) >= cut.cut - 0.01);
   const tops = [
     ...frame.starts.filter((start) => start >= cut.cut - 0.01),
     ...anchors.map((request) => Math.min(request.paraTop, request.fixed?.y ?? request.paraTop)),
+    ...frame.tables.filter((table) => tableOwner(table) >= cut.cut - 0.01).map((table) => table.top),
   ];
   return frameBelow(frame, cut.cut, tops.length > 0 ? Math.min(...tops) : cut.cut);
 }
@@ -1358,7 +1420,7 @@ function frameBelow(frame: FrameResult, cut: number, shift: number): FrameResult
       .filter((span) => span.owner >= cut - 0.01)
       .map((span) => ({ top: span.top - shift, bottom: span.bottom - shift, owner: span.owner - shift })),
     starts: frame.starts.filter((start) => start >= cut - 0.01).map((start) => start - shift),
-    tables: frame.tables.filter((table) => table.top >= cut - 0.01).map((table) => ({ ...table, top: table.top - shift, bottom: table.bottom - shift })),
+    tables: frame.tables.filter((table) => tableOwner(table) >= cut - 0.01).map((table) => loweredTable(table, -shift)),
   };
 }
 
@@ -1366,7 +1428,7 @@ function frameBelow(frame: FrameResult, cut: number, shift: number): FrameResult
 function stacked(upper: FrameResult, lower: FrameResult, top: number): FrameResult {
   const below = frameBelow(lower, -Infinity, -top);
   return {
-    height: top + lower.height,
+    height: Math.max(upper.height, top + lower.height),
     ops: [...upper.ops, ...below.ops],
     bands: [...upper.bands, ...below.bands],
     anchors: [...upper.anchors, ...below.anchors],
@@ -1417,6 +1479,14 @@ export class Typesetter {
   private pendingPageBreak = false;
   /** Inside a run of blocks kept together that is taller than a page: it breaks where it must. */
   private adrift = false;
+  /** Floating tables standing beside text set before them: the page is set again around them. */
+  private readonly foreseen = new Map<Table, Foreseen>();
+  /** Those whose page changed when it was: they only have text after them beside them. */
+  private readonly unforeseen = new Set<Table>();
+  /** Where the last floating table ends, and what text keeps clear of around it. */
+  private lastFloat: { end: number; area: Exclusion } | null = null;
+  /** The page to set again. */
+  private again: number | null = null;
 
   private readonly context: LayoutContext;
 
@@ -1463,8 +1533,17 @@ export class Typesetter {
     // A header or footer taller than its margin pushes the text away.
     if (!section.exactTop) page.bodyTop = Math.max(page.bodyTop, section.margins.header + this.chromeHeight(page, section.headers));
     if (!section.exactBottom) page.bodyBottom = Math.min(page.bodyBottom, section.height - section.margins.footer - this.chromeHeight(page, section.footers));
+    for (const [part, foot] of [
+      [section.headers, false],
+      [section.footers, true],
+    ] as const) {
+      if (!this.chrome(page, part)?.some((block) => block.kind === 'table' && block.props.float)) continue;
+      const { frame, top } = this.chromeFrame(page, part, foot, { pageNumber: page.number })!;
+      for (const area of frame.areas ?? []) page.exclusions.push({ ...area, x0: area.x0 + section.margins.left, x1: area.x1 + section.margins.left, y0: area.y0 + top, y1: area.y1 + top });
+    }
     this.pages.push(page);
     this.page = page;
+    this.foresee();
     this.y = page.bodyTop;
     this.previous = null;
     this.pendingPageBreak = false;
@@ -1478,6 +1557,20 @@ export class Typesetter {
     return set.default;
   }
 
+  /** What a page has for a header or footer (`foot`), and where on it that starts. */
+  private chromeFrame(page: PageState, set: Section['headers'], foot: boolean, extra: Partial<LayoutContext>): { frame: FrameResult; top: number } | null {
+    const blocks = this.chrome(page, set);
+    if (!blocks) return null;
+    const { width, height, margins } = page.section;
+    const inner = width - margins.left - margins.right;
+    // Word stacks the footer upward from its distance to the page edge.
+    const top = foot ? height - margins.footer - this.chromeHeight(page, set) : margins.header;
+    const down = { page: { from: -top, to: height - top }, margin: { from: page.bodyTop - top, to: page.bodyBottom - top } };
+    const reach = { page: { from: -margins.left, to: width - margins.left }, margin: { from: 0, to: inner }, down };
+    const frame = this.frame(blocks, inner, { ...extra, reach });
+    return { frame, top: foot ? height - margins.footer - frame.height : top };
+  }
+
   private chromeHeight(page: PageState, set: Section['headers']): number {
     const blocks = this.chrome(page, set);
     if (!blocks) return 0;
@@ -1486,7 +1579,9 @@ export class Typesetter {
     this.chromeHeights.set(blocks, heights);
     let height = heights.get(width);
     if (height === undefined) {
-      height = this.frame(blocks, width, { pageNumber: page.number }).height;
+      // Where its floating tables stand hardly matters to it, if only they are not in line.
+      const all = { from: 0, to: page.section.height };
+      height = this.frame(blocks, width, { pageNumber: page.number, reach: { page: { from: 0, to: page.section.width }, margin: { from: 0, to: width }, down: { page: all, margin: all } } }).height;
       heights.set(width, height);
     }
     return height;
@@ -1517,12 +1612,46 @@ export class Typesetter {
   /* ---------------------------------------------------------- blocks */
 
   private flowBlocks(blocks: Block[], left: number, width: number) {
+    const places: Place[] = [];
     for (let index = 0; index < blocks.length; index++) {
       const block = blocks[index];
+      places[index] = this.place();
       if (this.pendingPageBreak) this.breakPage();
       if (block.kind === 'paragraph') this.flowParagraph(block, blocks, index, left, width);
       else this.flowTable(block, left, width, blocks, index);
+      if (this.again === null) continue;
+
+      // The block before the first one to start on that page may reach into it.
+      const first = places.findIndex((place, at) => at <= index && place.page.index >= this.again!);
+      index = Math.max(0, first - 1);
+      // What stood further on is placed anew as well.
+      for (const [table, { page }] of this.foreseen) if (page > this.again) this.foreseen.delete(table);
+      this.goBack(places[index]);
+      this.again = null;
+      index--;
     }
+  }
+
+  private place(): Place {
+    const { page, y, previous, pendingPageBreak, adrift } = this;
+    return { pages: this.pages.length, page, ops: page.ops.length, anchors: page.anchors.length, exclusions: [...page.exclusions], y, counter: this.pageNumberCounter, previous, pendingPageBreak, adrift };
+  }
+
+  private goBack(place: Place) {
+    const { page, y, previous, pendingPageBreak, adrift } = place;
+    this.pages.length = place.pages;
+    page.ops.length = place.ops;
+    page.anchors.length = place.anchors;
+    page.exclusions = [...place.exclusions];
+    Object.assign(this, { page, y, previous, pendingPageBreak, adrift });
+    this.pageNumberCounter = place.counter;
+    this.foresee();
+  }
+
+  /** Clears the way for the tables known to land on this page. */
+  private foresee() {
+    const { index, exclusions } = this.page;
+    for (const { page, area } of this.foreseen.values()) if (page === index && !exclusions.includes(area)) exclusions.push(area);
   }
 
   /**
@@ -1843,7 +1972,7 @@ export class Typesetter {
       if (at > from && this.startsPage(table, at)) return true;
       const keeps = this.keepsNext(table, at);
       const free = room - this.closing(table, at);
-      if (!keeps && maySplit(table, at)) {
+      if (!keeps && this.maySplit(table, at)) {
         return row.least <= free + 0.01 || this.splitRow({ ...row, height: row.least }, free, layout.margins) !== null;
       }
       const whole = row.height <= free + 0.01;
@@ -1851,6 +1980,12 @@ export class Typesetter {
       room -= row.height;
     }
     return !this.keepsNext(table, layout.rows.length - 1) || this.startsWithin(blocks, index + 1, width, room);
+  }
+
+  /** Word lets a row break across pages unless told not to. Since Word 2013 a floating table is not asked. */
+  private maySplit(table: Table, index: number): boolean {
+    const row = table.rows[index];
+    return !row?.header && (!row?.cantSplit || (table.props.float !== undefined && this.doc.settings.compatibility >= 15));
   }
 
   /**
@@ -2021,8 +2156,10 @@ export class Typesetter {
    * placed right away, inside the cell; the text flows around it and the
    * cell grows to hold it.
    */
-  frame(blocks: Block[], width: number, extra: Partial<LayoutContext> = {}, cell = false): FrameResult {
-    const guarded = !cell || this.doc.settings.compatibility >= 15;
+  frame(blocks: Block[], width: number, extra: Partial<LayoutContext> = {}, cell = false, given: Given = {}): FrameResult {
+    const context = { ...this.context, ...extra };
+    const modern = this.doc.settings.compatibility >= 15;
+    const guarded = !cell || modern;
     const ops: Layered[] = [];
     const bands: number[] = [];
     const anchors: AnchorRequest[] = [];
@@ -2031,7 +2168,8 @@ export class Typesetter {
     const spans: FrameResult['spans'] = [];
     const tables: InnerTable[] = [];
     const exclusions: Exclusion[] = [];
-    const context = { ...this.context, ...extra };
+    const down = context.reach?.down;
+    const tall = this.page ? this.page.bodyBottom - this.page.bodyTop : Infinity;
     let y = 0;
     /** The lowest wrapped object: the cell reaches at least this far. */
     let reach = 0;
@@ -2051,19 +2189,74 @@ export class Typesetter {
       reach = Math.max(reach, at.y + request.anchor.height + request.anchor.distance.bottom);
     };
 
-    blocks.forEach((block, blockIndex) => {
+    /** Puts what a table looks like in the frame, all of it on the line at `line`. */
+    const put = (result: FrameResult, top: number, line: number, floats: boolean) => {
+      for (const layered of result.ops) ops.push(moved(layered, 0, top));
+      tag(line, !floats);
+      for (const request of result.anchors) anchors.push({ ...shiftRequest(request, 0, top), ...(floats && { paraTop: line }) });
+    };
+    /** A floating table: what comes after it, from block `next` on, goes beside it. */
+    const float = (table: Table, area: Exclusion, result: FrameResult, top: number, next: number) => {
+      put(result, top, y, true);
+      const bottom = top + result.height;
+      if (!exclusions.includes(area)) exclusions.push(area);
+      spans.push({ top, bottom, owner: y });
+      for (const inner of result.tables) {
+        tables.push({
+          top,
+          bottom,
+          owner: y,
+          divide: (limit, anywhere) => {
+            const parts = inner.divide(limit, anywhere);
+            const rest = parts ? { table, area, result: parts.tail } : undefined;
+            if (!parts && result.height > limit + 0.01) return null;
+            return { head: parts?.head ?? result, tail: this.frame(blocks.slice(next), width, extra, cell, { rest }) };
+          },
+        });
+      }
+      // Of two anchored in the same text, the first belongs to what is above the second.
+      y += 0.02;
+      // A header or footer does not grow with it: it stands on the page.
+      if (!down) reach = Math.max(reach, bottom + (modern ? (table.props.float?.distance.bottom ?? 0) : 0));
+    };
+    if (given.rest) {
+      const { table, area, result } = given.rest;
+      float(table, { ...area, y0: 0, y1: result.height + (table.props.float?.distance.bottom ?? 0) }, result, 0, 0);
+    }
+    for (const { area } of given.foreseen?.values() ?? []) exclusions.push(area);
+
+    for (const [blockIndex, block] of blocks.entries()) {
+      if (block.kind === 'table' && block.props.float && (cell || down)) {
+        const layout = this.layoutRows(block, 0, width, context);
+        const { frame: result } = this.innerRows(block, layout, { index: 0 }, Infinity, true);
+        const planned = given.foreseen?.get(block);
+        // The page and its margins stand for the cell here, and there is no lining up with its height.
+        const { props } = block;
+        const own = () => Math.max(0, (this.placedByText(props.float!) ? y : 0) + (props.float!.yAlign ? 0 : props.float!.y));
+        let top = planned?.top ?? (down ? Math.min(this.floatTop(props.float!, layout, y, down), down.page.to - result.height) : own());
+        // One that a page may not hold divides, which takes all text before it out of its way.
+        if (!planned && !down && top + result.height > tall - TALL_ROW_MARGIN) top = Math.max(y, Math.min(top, tall - TALL_ROW_MARGIN - result.height));
+        const area = planned?.area ?? this.floatArea(block, layout.edges, top, top + result.height);
+        // Text is already set where it stands: the cell is set again around it.
+        if (!planned && y > 0.01 && area.y0 < y - 0.01 && area.x0 < width && area.x1 > 0) {
+          const foreseen = new Map(given.foreseen).set(block, { top, area });
+          return this.frame(blocks, width, extra, cell, { ...given, foreseen });
+        }
+        float(block, area, result, top, blockIndex + 1);
+        continue;
+      }
       if (block.kind === 'table') {
-        const result = this.tableFrame(block, 0, width, context);
-        for (const layered of result.ops) ops.push(moved(layered, 0, y));
-        tag(y);
-        for (const request of result.anchors) anchors.push(shiftRequest(request, 0, y));
-        for (const table of result.tables) tables.push({ ...table, top: y + table.top, bottom: y + table.bottom });
+        const placed = this.besideFloats(block, this.layoutRows(block, 0, width, context), exclusions, y, Infinity, 0, width, context);
+        const { frame: result } = this.innerRows(block, placed.layout, { index: 0 }, Infinity, true);
+        y = placed.y;
+        put(result, y, y, false);
+        for (const table of result.tables) tables.push(loweredTable(table, y));
         y += result.height;
         // Since Word 2013 its last row may be kept with the text below it.
         const followed = cell && guarded && blockIndex < blocks.length - 1 && this.keepsNext(block, block.rows.length - 1);
         marks.push({ at: y, fit: y, inside: followed });
         previousAfter = 0;
-        return;
+        continue;
       }
 
       const props = block.props;
@@ -2079,10 +2272,10 @@ export class Typesetter {
       const head = y - paraTop;
       const items = itemsOf(block, context);
       // Since Word 2013 a paragraph whose lines are kept together is so in a cell too.
-      const joined = cell && guarded && props.keepLines === true;
+      const joined = cell && guarded && !context.loose && props.keepLines === true;
       // So is one kept with the next, which then follows on the same page.
       const followed = cell && guarded && props.keepNext === true && block !== blocks[blocks.length - 1];
-      const wrapped = cell && (exclusions.some((e) => e.y1 > y) || items.some((item) => item.t === 'anchor' && wraps(item.anchor)));
+      const wrapped = (cell || exclusions.some((e) => e.table)) && (exclusions.some((e) => e.y1 > y) || items.some((item) => item.t === 'anchor' && wraps(item.anchor)));
 
       if (!wrapped) {
         const lines = breakLines(block, items, width, context);
@@ -2096,9 +2289,8 @@ export class Typesetter {
           tag(y);
           y += line.height;
           const count = lineIndex + 1;
-          if (!widow || count === lines.length || (count >= 2 && lines.length - count >= 2)) {
-            marks.push({ at: y, fit: count === lines.length && box.foot > 0 ? y + box.foot : y - line.hang, inside: count < lines.length ? joined : followed });
-          }
+          const apart = widow && count < lines.length && (count < 2 || lines.length - count < 2);
+          marks.push({ at: y, fit: count === lines.length && box.foot > 0 ? y + box.foot : y - line.hang, inside: count < lines.length ? joined || apart : followed });
         }
       } else {
         // As on the page: each line where it fits beside the objects.
@@ -2144,7 +2336,8 @@ export class Typesetter {
         const widow = guarded && props.widowControl !== false && bottoms.length > 1;
         bottoms.forEach((bottom, index) => {
           const count = index + 1;
-          if (!widow || count === bottoms.length || (count >= 2 && bottoms.length - count >= 2)) marks.push({ ...bottom, inside: count < bottoms.length ? joined : followed });
+          const apart = widow && count < bottoms.length && (count < 2 || bottoms.length - count < 2);
+          marks.push({ ...bottom, inside: count < bottoms.length ? joined || apart : followed });
         });
       }
 
@@ -2152,9 +2345,9 @@ export class Typesetter {
       tag(top, false);
       y += box.foot + after;
       previousAfter = after;
-    });
+    }
 
-    return { height: Math.max(y, reach), ops, anchors, marks, spans, bands, starts, tables };
+    return { height: Math.max(y, reach), ops, anchors, marks, spans, bands, starts, tables, areas: down && exclusions.filter((e) => e.table) };
   }
 
   /* ---------------------------------------------------------- tables */
@@ -2261,7 +2454,7 @@ export class Typesetter {
     return fittedGrid(table.grid, this.cellWidths(table), table.props.width, room);
   }
 
-  private tableGeometry(table: Table, left: number, width: number, within: LayoutContext['within']) {
+  private tableGeometry(table: Table, left: number, width: number, { within, reach }: LayoutContext) {
     const grid = this.columnGrid(table, width, within);
     const total = grid.reduce((sum, value) => sum + value, 0);
     const { indent, align, borders, cellSpacing = 0, cellMargins = {} } = table.props;
@@ -2292,11 +2485,19 @@ export class Typesetter {
     }
     const float = table.props.float;
     if (float) {
-      // A floating table sits relative to the margin (or text column): by
-      // offset, or aligned within it.
-      if (float.xAlign === 'center') x0 = left + (width - total) / 2;
-      else if (float.xAlign === 'right') x0 = left + width - total;
-      else x0 = left + float.x;
+      // A floating table lines up like any other, with the text, the margins
+      // or the page. The table's own alignment outdoes its place.
+      const { from, to } = (float.horzAnchor === 'page' ? reach?.page : float.horzAnchor === 'margin' ? reach?.margin : undefined) ?? { from: left, to: left + width };
+      const [before, after] = !modern ? [0, 0] : cellSpacing > 0 ? [rim, rim] : this.outerHalves(table);
+      const spec = align === 'center' || align === 'right' ? align : float.xAlign;
+      const margin = modern ? 0 : (corner?.margins?.left ?? cellMargins.left ?? 0);
+      if (spec === 'center') x0 = (from + to - total + before - after) / 2;
+      else if (spec === 'right') x0 = to - total - after + margin;
+      else {
+        x0 = from + (spec ? 0 : float.x) + before - margin;
+        if (!modern && corner && cellSpacing > 0) x0 -= 2 * cellSpacing + thicknessOf(this.edge(table, corner, 'left', true));
+      }
+      if (reach?.closed) x0 = Math.max(reach.page.from + before, Math.min(x0, reach.page.to - total - after));
     }
     const edges = [x0];
     for (const column of grid) edges.push(edges[edges.length - 1] + column);
@@ -2417,7 +2618,7 @@ export class Typesetter {
   }
 
   private layoutRows(table: Table, left: number, width: number, context: LayoutContext): RowLayout {
-    const edges = this.tableGeometry(table, left, width, context.within);
+    const edges = this.tableGeometry(table, left, width, context);
     const within = this.isFixed(table, context.within) ? 'fixed' : 'fitted';
     const margins = table.props.cellMargins ?? {};
     const spacing = table.props.cellSpacing ?? 0;
@@ -2456,7 +2657,7 @@ export class Typesetter {
           span,
           x0,
           x1,
-          frame: this.frame(cell.blocks, inner, { ...context, backdrop: cell.shading ?? context.backdrop, within }, true),
+          frame: this.frame(cell.blocks, inner, { ...context, backdrop: cell.shading ?? context.backdrop, within, loose: context.loose || table.props.float !== undefined, reach: { page: { from: -sides.left, to: inner + sides.right }, margin: { from: 0, to: inner }, closed: true } }, true),
           rowSpan: 1,
         };
         boxes.push(box);
@@ -2712,10 +2913,6 @@ export class Typesetter {
     for (const { from, to, border } of rules) drawBorder(border, false, bottom - row.below, layout.edges[from], layout.edges[to], !isLast, ops);
   }
 
-  private tableFrame(table: Table, left: number, width: number, context: LayoutContext): FrameResult {
-    return this.innerRows(table, this.layoutRows(table, left, width, context), { index: 0 }, Infinity, true).frame;
-  }
-
   /**
    * Sets the rows of a table inside a cell from row `from` on, as many as
    * `room` holds. There, Word repeats no header rows, and passes over what
@@ -2732,7 +2929,7 @@ export class Typesetter {
     const first = rows.findIndex((row) => !row.header);
     if (!anywhere && from.index === 0 && first > 0 && this.doc.settings.compatibility >= 15) {
       const left = room - this.closing(table, first) - rows.slice(0, first).reduce((sum, row) => sum + row.height, 0);
-      const fits = rows[first].least <= left + 0.01 || (maySplit(table, first) && this.splitRow({ ...rows[first], height: rows[first].least }, left, layout.margins) !== null);
+      const fits = rows[first].least <= left + 0.01 || (this.maySplit(table, first) && this.splitRow({ ...rows[first], height: rows[first].least }, left, layout.margins) !== null);
       if (!fits) rest = from;
     }
 
@@ -2743,7 +2940,7 @@ export class Typesetter {
       const alone = anywhere && index === from.index;
       const free = room - sheet.y - this.closing(table, index);
       if (height > free + 0.01) {
-        if (alone || maySplit(table, index)) {
+        if (alone || this.maySplit(table, index)) {
           const tail = stack.split(current, index, free, false) ?? (alone ? stack.split(current, index, free, true) : null);
           if (tail) rest = { index, current: tail };
         }
@@ -2964,14 +3161,27 @@ export class Typesetter {
     const modern = this.doc.settings.compatibility >= 15;
     const starts = table.rows.flatMap((_, index) => (this.startsPage(table, index) ? [index] : []));
     if (starts[0] === 0 && !this.atPageTop()) this.breakPage();
-    const layout = this.layoutRows(table, left, width, { ...this.context, pageNumber: this.page.number });
-    // A table has no room beside a floating one: it goes below.
-    for (const e of this.page.exclusions) if (e.table && e.y1 > this.y) this.y = e.y1;
-    // A floating table anchored to the text sits its offset below where the
-    // paragraph after it starts.
-    const float = table.props.float;
-    const offset = float?.vertAnchor === 'text' ? Math.max(0, float.y) : 0;
-    const headers = layout.rows.filter((row) => row.header);
+    const { section } = this.page;
+    const reach = { page: { from: 0, to: section.width }, margin: { from: section.margins.left, to: section.width - section.margins.right } };
+    const context = { ...this.context, pageNumber: this.page.number, reach };
+    let layout = this.layoutRows(table, left, width, context);
+    let headers = layout.rows.filter((row) => row.header);
+    const { float } = table.props;
+    const planned = this.foreseen.get(table);
+    if (planned && planned.page !== this.page.index) {
+      // The text around it moved it on to another page.
+      this.foreseen.delete(table);
+      this.unforeseen.add(table);
+      this.again = planned.page;
+      return;
+    }
+    /** Straight after one with the very same place, a floating table goes on where that one ends. */
+    const before = siblings[place - 1];
+    const joined = float !== undefined && before?.kind === 'table' && JSON.stringify(before.props.float) === JSON.stringify(float) ? this.lastFloat : null;
+    const top = () => planned?.top ?? (joined ? joined.end : float ? this.floatTop(float, layout, this.y, { page: { from: 0, to: section.height }, margin: { from: this.page.bodyTop, to: this.page.bodyBottom } }) : this.y);
+
+    const beside = () => this.besideFloats(table, layout, this.page.exclusions, this.y, this.page.bodyBottom, left, width, context);
+    if (!float) this.y = beside().y;
 
     // Since Word 2013 a table does not start with its header rows alone at
     // the foot of a page, not even where the row that follows them starts a
@@ -2979,11 +3189,25 @@ export class Typesetter {
     // overflows its page takes the table's rows in as they come.
     const parted = modern && headers.length > 0 && starts.includes(headers.length);
     let adrift = !modern && this.adrift;
-    const holds = () => this.tableStartsWithin(table, layout, this.page.bodyBottom - this.y - offset, siblings, place, width);
-    if (!this.atPageTop() && (parted || (!adrift && !holds()))) this.breakPage();
+    const holds = () => this.tableStartsWithin(table, layout, this.page.bodyBottom - top(), siblings, place, width);
+    // Placed by the page or its margins, a table stays whole before Word 2013,
+    // down in the margin if need be.
+    const whole = !modern && float !== undefined && !this.placedByText(float) && heightOf(layout) <= section.height;
+    if (!planned && !whole && !this.atPageTop() && (parted || (!adrift && !holds()))) this.breakPage();
+    const foot = () => (whole ? Infinity : this.page.bodyBottom);
+    // Where not even the first row of a floating table fits, it goes there on the next page.
+    const forced = float !== undefined && this.atPageTop();
     const start = this.y;
     const page = this.page;
-    this.y += offset;
+    const placed = !float
+      ? beside()
+      : joined
+        ? { layout, y: top() }
+        : this.apartFrom(table, layout, page.exclusions.filter((e) => e.table && e !== planned?.area), top(), left, width, context);
+    const from = whole ? Math.min(placed.y, section.height - heightOf(layout)) : placed.y;
+    layout = placed.layout;
+    headers = layout.rows.filter((row) => row.header);
+    this.y = from;
 
     const { margins, edges } = layout;
     const layouter = this;
@@ -3005,13 +3229,13 @@ export class Typesetter {
       },
     });
     /** On a page this table just broke to: nothing better to wait for. */
-    let fresh = false;
+    let fresh = forced;
     /** Whether the row `next` sits below the repeated header rows as it would without them. */
     const sitsBelow = (next: RowBox, index: number) => {
       const last = headers[headers.length - 1];
       const taken = headers.reduce((sum, row) => sum + row.height, 0) + (table.props.cellSpacing ? 0 : next.inner - last.below);
-      const room = this.page.bodyBottom - this.y - taken - this.closing(table, index);
-      return next.height <= room + 0.01 || (maySplit(table, index) && !this.keepsNext(table, index) && this.splitRow(next, room, margins) !== null);
+      const room = foot() - this.y - taken - this.closing(table, index);
+      return next.height <= room + 0.01 || (this.maySplit(table, index) && !this.keepsNext(table, index) && this.splitRow(next, room, margins) !== null);
     };
     const newPage = (header: boolean, next: RowBox, index: number) => {
       stack.closeRow();
@@ -3040,14 +3264,14 @@ export class Typesetter {
       const top = () => fresh || settled || this.atPageTop();
       if (!keeps) adrift = false;
       else if (!adrift) {
-        const stays = () => this.rowStartsWithin(table, layout, index, this.page.bodyBottom - this.y, siblings, place, width);
+        const stays = () => this.rowStartsWithin(table, layout, index, foot() - this.y, siblings, place, width);
         if (!top() && !stays()) moveOn();
         adrift = top() && !stays();
       }
 
       for (;;) {
         current = stack.opening(current, index);
-        const room = this.page.bodyBottom - this.y - this.closing(table, index);
+        const room = foot() - this.y - this.closing(table, index);
         const height = stack.grown(current, index);
         if (height <= room + 0.01) {
           current = { ...current, height };
@@ -3057,7 +3281,7 @@ export class Typesetter {
         // high for it splits, whatever keeps it in one piece.
         const alone = fresh || this.atPageTop();
         // Since Word 2013 a row kept with the next only splits when a page is not enough for it.
-        if (alone ? !row.header : maySplit(table, index) && !(keeps && modern && !top())) {
+        if (alone ? !row.header : this.maySplit(table, index) && !(keeps && modern && !top())) {
           const tail = stack.split(current, index, room, false) ?? (alone ? stack.split(current, index, room, true) : null);
           if (tail) {
             newPage(row.header, tail, index);
@@ -3065,8 +3289,10 @@ export class Typesetter {
             continue;
           }
         }
-        // Taller than a page and unsplittable: it goes where it is.
-        if (alone) {
+        // Taller than a page and unsplittable: it goes where it is. A floating
+        // table may only just have begun, low on a page: not beyond its edge.
+        const lost = forced && this.page === page && !this.atPageTop() && this.y + height > this.page.section.height;
+        if (alone && !lost) {
           current = { ...current, height };
           break;
         }
@@ -3077,7 +3303,7 @@ export class Typesetter {
       // page of its own, or is taken there by the one after it.
       if (!modern && !isLast && !adrift) {
         const height = stack.filled(current, index);
-        const room = this.page.bodyBottom - this.y - this.closing(table, index);
+        const room = foot() - this.y - this.closing(table, index);
         const taken = () => this.keepsNext(table, index + 1) && !this.rowStartsWithin(table, layout, index + 1, room - current.height, siblings, place, width);
         if (height > current.height && height <= room + 0.01 && (starts.includes(index + 1) || taken())) current = { ...current, height };
       }
@@ -3088,16 +3314,108 @@ export class Typesetter {
     stack.closeRow();
     this.adrift = adrift;
 
-    // On one page, the text goes on from where the table is anchored: above
-    // it as long as lines fit there, then beside it, then below.
-    if (float?.vertAnchor === 'text' && this.page === page && next?.kind === 'paragraph') {
-      const { top, right, bottom, left: near } = float.distance;
-      page.exclusions.push({ x0: edges[0] - near, x1: edges[edges.length - 1] + right, y0: start + offset - top, y1: this.y + bottom, side: 'bothSides', full: false, table: true });
-      this.y = start;
+    if (!float) {
+      this.previous = null;
       return;
     }
 
+    // The text goes on from where the table is anchored: above it as long as
+    // lines fit there, then beside it, then below. If it ran over to another
+    // page, from the top of that one.
+    const areaFrom = (y0: number, y1: number): Exclusion => {
+      const area = this.floatArea(table, edges, y0, y1);
+      return joined ? { ...area, x0: Math.min(area.x0, joined.area.x0), x1: Math.max(area.x1, joined.area.x1) } : area;
+    };
+    const around = areaFrom(from, this.page === page ? this.y : page.bodyBottom);
+    const end = this.y - (layout.rows[layout.rows.length - 1]?.below ?? 0);
+    // Text is already set where it stands: the page is set again around it.
+    if (!planned && !this.unforeseen.has(table) && start > page.bodyTop + 0.01 && around.y0 < start - 0.01 && around.x0 < left + width && around.x1 > left) {
+      this.foreseen.set(table, { page: page.index, top: from, area: around });
+      this.again = page.index;
+      return;
+    }
+    this.lastFloat = { end, area: around };
+    if (this.page === page) {
+      if (!planned) page.exclusions.push(around);
+      this.y = start;
+      return;
+    }
+    this.page.exclusions.push(areaFrom(this.page.bodyTop, this.y));
+    this.y = this.page.bodyTop;
     this.previous = null;
+  }
+
+  /** What text keeps clear of around a floating table that stands from `top` to `bottom`. */
+  private floatArea(table: Table, edges: number[], top: number, bottom: number): Exclusion {
+    const { distance, apart } = table.props.float!;
+    const [before, after] = this.outerHalves(table);
+    return {
+      x0: edges[0] - before - distance.left,
+      x1: edges[edges.length - 1] + after + distance.right,
+      y0: top - distance.top,
+      y1: bottom + distance.bottom,
+      side: 'bothSides',
+      full: false,
+      table: true,
+      apart,
+    };
+  }
+
+  /** The same table further to the right. */
+  private aside(table: Table, left: number, width: number, context: LayoutContext, dx: number): RowLayout {
+    const by = ({ from, to }: Range) => ({ from: from + dx, to: to + dx });
+    return this.layoutRows(table, left + dx, width, { ...context, reach: context.reach && { page: by(context.reach.page), margin: by(context.reach.margin) } });
+  }
+
+  /** Where a table goes that has floating ones in its way: beside them as text would, if it has room there for its whole height, or else below. */
+  private besideFloats(table: Table, layout: RowLayout, exclusions: Exclusion[], y: number, foot: number, left: number, width: number, context: LayoutContext): { layout: RowLayout; y: number } {
+    const floats = exclusions.filter((e) => e.table);
+    const { edges } = layout;
+    const [before, after] = this.outerHalves(table);
+    // Before Word 2013 it reaches out of the text by its left cell margin.
+    const out = this.doc.settings.compatibility >= 15 ? 0 : (table.rows[0]?.cells[0]?.margins?.left ?? table.props.cellMargins?.left ?? 0);
+    const total = edges[edges.length - 1] - edges[0] + before + after - out;
+    for (;;) {
+      const free = freeRanges(floats, y, Math.max(y + 1, Math.min(foot, y + heightOf(layout))), left, left + width);
+      if (!free) return { layout, y };
+      const room = free.ranges.find((range) => range.to - range.from >= total - 0.01);
+      if (room) {
+        const { align } = table.props;
+        const [fromLeft, fromRight] = [room.from - left, room.to - left - width];
+        const dx = align === 'center' ? (fromLeft + fromRight) / 2 : align === 'right' ? fromRight : fromLeft;
+        return { layout: Math.abs(dx) < 0.01 ? layout : this.aside(table, left, width, context, dx), y };
+      }
+      y = Math.max(y + 0.01, free.clearAt);
+    }
+  }
+
+  /** Where a floating table goes that may not overlap another: to the side it leans to, if it has room there, or else below. */
+  private apartFrom(table: Table, layout: RowLayout, others: Exclusion[], y: number, left: number, width: number, context: LayoutContext): { layout: RowLayout; y: number } {
+    const { distance, apart } = table.props.float!;
+    for (const other of others) {
+      if (!apart && !other.apart) continue;
+      const area = this.floatArea(table, layout.edges, y, y + heightOf(layout));
+      if (area.x0 > other.x1 - 0.01 || area.x1 < other.x0 + 0.01 || area.y0 > other.y1 - 0.01 || area.y1 < other.y0 + 0.01) continue;
+      const dx = area.x0 < other.x0 - 0.01 ? other.x0 - area.x1 : other.x1 - area.x0;
+      const fits = dx < 0 ? area.x0 + distance.left + dx > left - 0.01 : area.x1 - distance.right + dx < left + width + 0.01;
+      if (fits) layout = this.aside(table, left, width, context, dx);
+      else y = other.y1 + distance.top;
+    }
+    return { layout, y };
+  }
+
+  /** Whether a floating table goes by the paragraph after it. Before Word 2013, also where nothing is said of its height. */
+  private placedByText({ vertAnchor, y, yAlign }: Float): boolean {
+    return vertAnchor === 'text' || (this.doc.settings.compatibility < 15 && y === 0 && !yAlign);
+  }
+
+  /** Where the top of a floating table goes on a page whose text has come to `y`. Placed by the page, it does not run off its lower edge. */
+  private floatTop(float: Float, layout: RowLayout, y: number, { page, margin }: { page: Range; margin: Range }): number {
+    if (this.placedByText(float)) return y + float.y;
+    const { from: upper, to: lower } = float.vertAnchor === 'page' ? page : margin;
+    const height = heightOf(layout);
+    const top = float.yAlign === 'center' ? Math.max(upper, (upper + lower - height) / 2) : float.yAlign === 'bottom' ? Math.max(upper, lower - height) : upper + (float.yAlign ? 0 : float.y);
+    return height > page.to - page.from ? top : Math.min(top, page.to - height);
   }
 
   /* ------------------------------------------------ floating objects */
@@ -3227,13 +3545,10 @@ export class Typesetter {
     for (const page of this.pages) {
       const section = page.section;
       const context = { pageNumber: page.number, totalPages: total, pageFormat: section.pageNumberFormat };
-      const width = section.width - section.margins.left - section.margins.right;
 
-      const footer = this.chrome(page, section.footers);
+      const footer = this.chromeFrame(page, section.footers, true, context);
       if (footer) {
-        const frame = this.frame(footer, width, context);
-        // Word stacks the footer upward from its distance to the page edge.
-        const top = section.height - section.margins.footer - frame.height;
+        const { frame, top } = footer;
         // Headers and footers sit beneath everything in the body, even
         // pictures set behind the text — a full-page cover image hides them.
         for (const layered of frame.ops) page.ops.push({ ...moved(layered, section.margins.left, top), layer: 0, order: CHROME_ORDER + layered.order });
@@ -3242,10 +3557,9 @@ export class Typesetter {
         }
       }
 
-      const header = this.chrome(page, section.headers);
+      const header = this.chromeFrame(page, section.headers, false, context);
       if (header) {
-        const frame = this.frame(header, width, context);
-        const top = section.margins.header;
+        const { frame, top } = header;
         for (const layered of frame.ops) page.ops.push({ ...moved(layered, section.margins.left, top), layer: 0, order: CHROME_ORDER + layered.order });
         for (const request of frame.anchors) {
           page.anchors.push(shiftRequest(request, section.margins.left, top));

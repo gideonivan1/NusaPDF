@@ -2959,6 +2959,186 @@ console.log('\nWord -> PDF — persamaan');
   checkThat('bentuk yang belum dikenal tetap tampil isinya, yang dihapus tidak', kept.at('W') && !kept.all.includes('Z'), kept.all);
 }
 
+/* ==================================== Word -> PDF: floating tables */
+console.log('\nWord -> PDF — tabel mengambang');
+{
+  const { zipSync, strToU8 } = await import('fflate');
+  const pdfjs = await import('pdfjs-dist/legacy/build/pdf.mjs');
+  const { convertDocxToPdf } = await import('../lib/office/docx-to-pdf/index.ts');
+
+  const xmlns = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"';
+  const pack = 'http://schemas.openxmlformats.org/package/2006';
+  const rel = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
+  const mime = 'application/vnd.openxmlformats-officedocument.wordprocessingml';
+  /** Low pages, 400 points: the text runs from 72 to 559.3 across and from 45 to 350 down. */
+  const documentOf = (body, mode, header = '', footer = '') => {
+    const parts = [['styles', 's'], ['settings', 't'], ['header', 'h'], ['footer', 'f']];
+    return zipSync({
+      '[Content_Types].xml': strToU8(`<Types xmlns="${pack}/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="${mime}.document.main+xml"/>${parts.map(([name]) => `<Override PartName="/word/${name}.xml" ContentType="${mime}.${name}+xml"/>`).join('')}</Types>`),
+      '_rels/.rels': strToU8(`<Relationships xmlns="${pack}/relationships"><Relationship Id="d" Type="${rel}/officeDocument" Target="word/document.xml"/></Relationships>`),
+      'word/_rels/document.xml.rels': strToU8(`<Relationships xmlns="${pack}/relationships">${parts.map(([name, id]) => `<Relationship Id="${id}" Type="${rel}/${name}" Target="${name}.xml"/>`).join('')}</Relationships>`),
+      'word/styles.xml': strToU8(`<w:styles ${xmlns}><w:docDefaults><w:rPrDefault><w:rPr><w:rFonts w:ascii="Times New Roman" w:hAnsi="Times New Roman"/><w:sz w:val="20"/></w:rPr></w:rPrDefault><w:pPrDefault/></w:docDefaults><w:style w:type="table" w:default="1" w:styleId="T"><w:name w:val="Normal Table"/><w:tblPr><w:tblInd w:w="0" w:type="dxa"/><w:tblCellMar><w:left w:w="108" w:type="dxa"/><w:right w:w="108" w:type="dxa"/></w:tblCellMar></w:tblPr></w:style></w:styles>`),
+      'word/settings.xml': strToU8(`<w:settings ${xmlns}><w:compat><w:compatSetting w:name="compatibilityMode" w:uri="http://schemas.microsoft.com/office/word" w:val="${mode}"/></w:compat></w:settings>`),
+      'word/header.xml': strToU8(`<w:hdr ${xmlns}>${header || '<w:p/>'}</w:hdr>`),
+      'word/footer.xml': strToU8(`<w:ftr ${xmlns}>${footer || '<w:p/>'}</w:ftr>`),
+      'word/document.xml': strToU8(`<w:document ${xmlns}><w:body>${body}<w:sectPr>${header && '<w:headerReference w:type="default" r:id="h"/>'}${footer && '<w:footerReference w:type="default" r:id="f"/>'}<w:pgSz w:w="11906" w:h="8000"/><w:pgMar w:top="900" w:right="720" w:bottom="1000" w:left="1440" w:header="300" w:footer="300" w:gutter="0"/></w:sectPr></w:body></w:document>`),
+    });
+  };
+  const p = (text, props = '') => `<w:p><w:pPr>${props}</w:pPr><w:r><w:t xml:space="preserve">${text}</w:t></w:r></w:p>`;
+  /** `count` words that tell where each of them went. */
+  const words = (name, count) => p(Array.from({ length: count }, (_, index) => `${name}${index + 1}kata`).join(' '));
+  const lines = (count) => Array.from({ length: count }, () => p('i')).join('');
+  /** A table of two columns, its cells named: a1 b1, a2 b2, ... */
+  const table = (place, count, { name = 'a', width = 3000, props = '', row = '', cells = null } = {}) => {
+    const half = width / 2;
+    const second = String.fromCharCode(name.charCodeAt(0) + 1);
+    const content = cells ?? Array.from({ length: count }, (_, index) => [p(`${name}${index + 1}`), p(`${second}${index + 1}`)]);
+    const borders = ['top', 'left', 'bottom', 'right', 'insideH', 'insideV'].map((side) => `<w:${side} w:val="single" w:sz="4" w:space="0" w:color="000000"/>`).join('');
+    const float = place && `<w:tblpPr w:leftFromText="180" w:rightFromText="180" ${place.replace(/(\w+)=(\S+)/g, 'w:$1="$2"')}/>`;
+    return `<w:tbl><w:tblPr>${float}${props.includes('tblOverlap') ? props : ''}<w:tblW w:w="${width}" w:type="dxa"/>${props.includes('tblOverlap') ? '' : props}<w:tblBorders>${borders}</w:tblBorders><w:tblLayout w:type="fixed"/></w:tblPr><w:tblGrid><w:gridCol w:w="${half}"/><w:gridCol w:w="${half}"/></w:tblGrid>${content.map((texts) => `<w:tr><w:trPr>${row}</w:trPr>${texts.map((text) => `<w:tc><w:tcPr><w:tcW w:w="${half}" w:type="dxa"/></w:tcPr>${text}</w:tc>`).join('')}</w:tr>`).join('')}</w:tbl>`;
+  };
+  const inCell = (content) => table('', 0, { width: 9000, cells: [[p('L1'), p('R1')], [content, p('R2')], [p('L3'), p('R3')]] });
+  const TEXT = 'vertAnchor=text horzAnchor=margin';
+  const PAGE = 'vertAnchor=page horzAnchor=page';
+  const MARGIN = 'vertAnchor=margin horzAnchor=margin';
+  const centred = '<w:jc w:val="center"/>';
+  const alone = '<w:tblOverlap w:val="never"/>';
+  const s = words('s', 40);
+
+  // What each is about, what stands on the page, and where Word puts some of
+  // its words, first in a document of Word 2013+, then in one of Word 2010:
+  // page, x, baseline. All read from Word's own PDF of these documents.
+  const cases = [
+    ['letak mendatar dihitung dari tepi halaman', table('vertAnchor=text horzAnchor=page tblpX=2500 tblpY=100', 2) + s,
+      'a1@1,130.6,94.4 s1kata@1,72.0,88.9 s2kata@1,284.4,88.9 s11kata@1,72.0,100.4 s12kata@1,284.4,100.4 s20kata@1,72.0,111.9',
+      'a1@1,124.9,94.4 s1kata@1,72.0,88.9 s2kata@1,278.8,88.9 s11kata@1,72.0,100.4 s12kata@1,278.8,100.4 s20kata@1,72.0,111.9'],
+    ['rata kanan ke tepi halaman dan ke margin', table('vertAnchor=text horzAnchor=page tblpXSpec=right tblpY=100', 2) + p('x') + table(`${TEXT} tblpXSpec=right tblpY=900`, 2, { name: 'c' }) + s,
+      'a1@1,450.6,94.4 c1@1,414.6,145.9 s1kata@1,72.0,100.4 s13kata@1,72.0,111.9 s24kata@1,72.0,123.4 s38kata@1,72.0,135.0',
+      'a1@1,456.2,94.4 c1@1,420.2,145.9 s1kata@1,72.0,100.4 s13kata@1,72.0,111.9 s24kata@1,72.0,123.4 s38kata@1,72.0,135.0'],
+    ['perataan tabelnya sendiri mengalahkan letaknya', table(`${TEXT} tblpX=300 tblpY=100`, 2, { props: centred }) + s,
+      'a1@1,246.1,94.4 s1kata@1,72.0,88.9 s6kata@1,399.9,88.9 s11kata@1,72.0,100.4 s15kata@1,399.9,100.4 s19kata@1,72.0,111.9',
+      'a1@1,246.1,94.4 s1kata@1,72.0,88.9 s6kata@1,400.0,88.9 s11kata@1,72.0,100.4 s15kata@1,400.0,100.4 s19kata@1,72.0,111.9'],
+    ['letak tegak dari margin, teks di atasnya ikut menyingkir', table(`${MARGIN} tblpX=3000 tblpY=200`, 2) + s,
+      'a1@1,227.7,64.9 atas1@1,72.0,65.9 atas2@1,72.0,77.3 s1kata@1,72.0,88.9 s17kata@1,72.0,100.4 s31kata@1,72.0,111.9',
+      'a1@1,222.1,64.9 atas1@1,72.0,65.9 atas2@1,72.0,77.3 s1kata@1,72.0,88.9 s17kata@1,72.0,100.4 s31kata@1,72.0,111.9'],
+    ['letak tegak dari tepi halaman', table(`${PAGE} tblpX=3000 tblpY=3000`, 2) + s,
+      'a1@1,155.7,159.9 s1kata@1,72.0,88.9 s17kata@1,72.0,100.4 s31kata@1,72.0,111.9',
+      'a1@1,150.0,159.9 s1kata@1,72.0,88.9 s17kata@1,72.0,100.4 s31kata@1,72.0,111.9'],
+    ['di tengah dan di dasar margin', table(`${MARGIN} tblpX=1 tblpYSpec=center`, 2) + table(`${MARGIN} tblpX=1 tblpYSpec=bottom`, 2, { name: 'c' }) + s,
+      'a1@1,77.7,195.2 c1@1,77.7,335.4 s1kata@1,72.0,88.9 s17kata@1,72.0,100.4 s31kata@1,72.0,111.9',
+      'a1@1,72.0,195.2 c1@1,72.0,335.4 s1kata@1,72.0,88.9 s17kata@1,72.0,100.4 s31kata@1,72.0,111.9'],
+    ['naik ke atas paragraf jangkarnya', words('m', 30) + table(`${TEXT} tblpX=1 tblpY=-400`, 2) + s,
+      'a1@1,77.7,103.9 m1kata@1,72.0,88.9 m15kata@1,231.5,100.4 m23kata@1,231.5,111.9 s1kata@1,231.5,123.4 s12kata@1,72.0,135.0',
+      'a1@1,72.0,103.9 m1kata@1,72.0,88.9 m15kata@1,225.9,100.4 m24kata@1,225.9,111.9 s1kata@1,225.9,123.4 s12kata@1,72.0,135.0'],
+    ['yang melewati kaki halaman terbelah, teks lanjut di samping sisanya', lines(19) + table(`${TEXT} tblpX=1 tblpY=100`, 5, { row: '<w:cantSplit/>' }) + s,
+      'a1@1,77.7,313.0 a3@1,77.7,337.0 a4@2,77.7,54.9 a5@2,77.7,66.9 s1kata@2,231.5,54.4 s12kata@2,231.5,65.9 s21kata@2,231.5,77.3 s30kata@2,72.0,88.9',
+      'a1@1,72.0,313.0 a3@1,72.0,337.0 a4@2,72.0,54.9 a5@2,72.0,66.9 s1kata@2,225.9,54.4 s12kata@2,225.9,65.9 s22kata@2,225.9,77.3 s32kata@2,72.0,88.9'],
+    ['yang diletakkan dari margin melewati kaki halaman', table(`${MARGIN} tblpX=1 tblpY=5500`, 5) + s,
+      'a1@1,77.7,329.9 a2@1,77.7,341.9 a3@2,77.7,54.9 a5@2,77.7,78.9 s1kata@2,231.5,54.4 s12kata@2,231.5,65.9 s21kata@2,231.5,77.3 s30kata@2,231.5,88.9 s39kata@2,72.0,100.4',
+      'a1@1,72.0,329.9 a2@1,72.0,341.9 a3@1,72.0,353.9 a5@1,72.0,377.9 s1kata@1,72.0,88.9 s17kata@1,72.0,100.4 s31kata@1,72.0,111.9'],
+    ['dua yang letaknya sama persis bersambung', table(`${TEXT} tblpX=1 tblpY=100`, 2) + table(`${TEXT} tblpX=1 tblpY=100`, 2, { name: 'c' }) + s,
+      'a1@1,77.7,94.4 c1@1,77.7,118.4 c2@1,77.7,130.4 s1kata@1,231.5,88.9 s12kata@1,231.5,100.4 s21kata@1,231.5,111.9 s30kata@1,231.5,123.4 s39kata@1,231.5,135.0',
+      'a1@1,72.0,94.4 c1@1,72.0,118.4 c2@1,72.0,130.4 s1kata@1,225.9,88.9 s12kata@1,225.9,100.4 s22kata@1,225.9,111.9 s32kata@1,225.9,123.4'],
+    ['dua di tempat berbeda tidak saling mendorong', table(`${TEXT} tblpX=1 tblpY=100`, 2) + p('x') + table(`${TEXT} tblpX=4500 tblpY=100`, 3, { name: 'c' }) + s,
+      'a1@1,77.7,94.4 c1@1,302.7,105.9 x@1,231.5,88.9 s1kata@1,231.5,100.4 s3kata@1,456.6,100.4 s6kata@1,231.5,111.9 s8kata@1,456.6,111.9 s11kata@1,72.0,123.4',
+      'a1@1,72.0,94.4 c1@1,297.1,105.9 x@1,225.9,88.9 s1kata@1,225.9,100.4 s3kata@1,450.9,100.4 s6kata@1,225.9,111.9 s8kata@1,450.9,111.9 s11kata@1,72.0,123.4'],
+    ['yang tidak boleh bertumpuk bergeser ke sampingnya', table(`${TEXT} tblpX=1 tblpY=100`, 2) + p('x') + table(`${TEXT} tblpX=1500 tblpY=100`, 3, { name: 'c', props: alone }) + s,
+      'a1@1,77.7,94.4 c1@1,246.2,105.9 x@1,231.5,88.9 s1kata@1,400.0,100.4 s6kata@1,400.0,111.9 s11kata@1,72.0,123.4 s15kata@1,400.0,123.4 s19kata@1,72.0,135.0',
+      'a1@1,72.0,94.4 c1@1,240.5,105.9 x@1,225.9,88.9 s1kata@1,394.4,100.4 s6kata@1,394.4,111.9 s11kata@1,72.0,123.4 s15kata@1,394.4,123.4 s20kata@1,72.0,135.0'],
+    ['yang tidak boleh bertumpuk turun bila sampingnya sempit', table(`${TEXT} tblpX=1 tblpY=100`, 2, { width: 6000 }) + p('x') + table(`${TEXT} tblpX=1500 tblpY=100`, 3, { name: 'c', width: 6000, props: alone }) + s,
+      'a1@1,77.7,94.4 c1@1,152.7,118.9 x@1,381.6,88.9 s1kata@1,381.6,100.4 s7kata@1,456.6,111.9 s10kata@1,72.0,123.4 s12kata@1,456.6,123.4 s15kata@1,72.0,135.0',
+      'a1@1,72.0,94.4 c1@1,147.0,118.9 x@1,375.9,88.9 s1kata@1,375.9,100.4 s7kata@1,450.9,111.9 s10kata@1,72.0,123.4 s11kata@1,450.9,123.4 s14kata@1,72.0,135.0'],
+    ['tabel biasa mengisi tempat di sampingnya', table(`${TEXT} tblpX=1`, 5) + p('x') + table('', 2, { name: 'c' }) + s,
+      'a1@1,77.7,89.3 x@1,231.5,88.9 c1@1,237.2,100.9 s1kata@1,231.5,124.9 s12kata@1,231.5,136.4 s21kata@1,231.5,147.9 s30kata@1,72.0,159.4',
+      'a1@1,72.0,89.3 x@1,225.9,88.9 c1@1,225.9,100.9 s1kata@1,225.9,124.9 s12kata@1,225.9,136.4 s22kata@1,225.9,147.9 s32kata@1,72.0,159.4'],
+    ['tabel biasa yang terlalu lebar turun ke bawahnya', table(`${TEXT} tblpX=1`, 5) + p('x') + table('', 2, { name: 'c', width: 9000 }) + s,
+      'a1@1,77.7,89.3 x@1,231.5,88.9 c1@1,77.7,150.0 s1kata@1,72.0,174.0 s17kata@1,72.0,185.4 s31kata@1,72.0,196.9',
+      'a1@1,72.0,89.3 x@1,225.9,88.9 c1@1,72.0,150.0 s1kata@1,72.0,174.0 s17kata@1,72.0,185.4 s31kata@1,72.0,196.9'],
+    ['tabel biasa tidak menabrak yang ada di bawahnya', table(`${MARGIN} tblpX=1 tblpY=3000`, 3) + p('x') + table('', 12, { name: 'c', width: 9000 }) + s,
+      'a1@1,77.7,204.9 x@1,72.0,88.9 c1@1,77.7,241.4 c9@1,77.7,337.5 c10@2,77.7,54.9 s1kata@2,72.0,90.9 s17kata@2,72.0,102.4 s31kata@2,72.0,113.9',
+      null],
+    ['di dalam sel, teks mengalir di sampingnya', inCell(table('vertAnchor=text horzAnchor=text tblpX=700 tblpY=100', 2, { width: 1800 }) + words('k', 14)),
+      'a1@1,118.2,106.9 L3@1,77.7,159.4 k1kata@1,212.1,101.3 k3kata@1,212.1,112.9 k5kata@1,212.1,124.4 k7kata@1,77.7,135.9 k13kata@1,77.7,147.4',
+      null],
+    ['di dalam sel, letaknya dihitung dari sel dan tidak keluar darinya', inCell(table(`${PAGE} tblpX=3000 tblpY=1000`, 2, { width: 1800 }) + words('k', 14)),
+      'a1@1,212.2,151.9 L3@1,77.7,176.4 k1kata@1,77.7,101.3 k8kata@1,77.7,112.9 k14kata@1,77.7,124.4',
+      'a1@1,206.6,151.9 L3@1,72.0,176.4 k1kata@1,72.0,101.3 k8kata@1,72.0,112.9 k14kata@1,72.0,124.4'],
+    ['di dalam sel, sel tumbuh setinggi tabelnya', inCell(table('vertAnchor=text horzAnchor=text tblpX=1', 4, { width: 1800 }) + p('q')),
+      'a1@1,83.3,101.9 q@1,177.1,101.3 L3@1,77.7,150.4',
+      'a1@1,77.7,101.9 q@1,171.5,101.3 L3@1,72.0,150.4'],
+    ['di dalam sel yang terbelah, teks di samping sisanya', lines(19) + inCell(table('vertAnchor=text horzAnchor=text tblpX=1', 5, { width: 1800 }) + words('k', 20)),
+      'a1@1,83.3,320.4 a3@1,83.3,344.4 a4@2,83.3,55.4 a5@2,83.3,67.4 L3@2,77.7,112.9 k1kata@2,177.1,54.9 k5kata@2,177.1,66.4 k9kata@2,177.1,77.9 k12kata@2,77.7,89.3 k18kata@2,77.7,100.9',
+      'a1@1,77.7,320.4 a3@1,77.7,344.4 a4@2,77.7,55.4 a5@2,77.7,67.4 L3@2,72.0,112.9 k1kata@2,171.5,54.9 k5kata@2,171.5,66.4 k9kata@2,171.5,77.9 k12kata@2,72.0,89.3 k18kata@2,72.0,100.9'],
+    ['"Keep lines together" di dalamnya tidak berlaku sejak Word 2013', table(`${TEXT} tblpX=1 tblpY=4000`, 0, { width: 2000, cells: [[words('w', 8).replace('<w:pPr>', '<w:pPr><w:keepLines/>'), p('r1')], [p('a2'), p('r2')]] }) + s,
+      'w1kata@1,77.7,289.5 r1@1,127.7,289.5 a2@2,77.7,78.4 s1kata@2,181.6,54.4 s13kata@2,181.6,65.9 s24kata@2,181.6,77.3 s35kata@2,181.6,88.9',
+      'w1kata@1,72.0,289.5 r1@1,122.1,289.5 a2@2,72.0,78.4 s1kata@2,175.8,54.4 s14kata@2,175.8,65.9 s25kata@2,175.8,77.3 s36kata@2,175.8,88.9'],
+  ];
+  const chrome = [
+    ['di kepala halaman tidak mendorong isi', table(`${PAGE} tblpX=3000 tblpY=500`, 2) + p('kepala'), '',
+      'a1@1,155.7,34.8 kepala@1,72.0,24.4 atas1@1,72.0,65.9 s1kata@1,72.0,88.9 s17kata@1,72.0,100.4 s31kata@1,72.0,111.9'],
+    ['di kepala halaman, isi mengalir di sampingnya', table(`${PAGE} tblpX=1000 tblpY=1500`, 3) + p('kepala'), '',
+      'a1@1,55.6,84.9 kepala@1,72.0,24.4 atas1@1,72.0,65.9 atas2@1,209.4,77.3 s1kata@1,209.4,88.9 s13kata@1,209.4,100.4 s23kata@1,209.4,111.9 s33kata@1,72.0,123.4'],
+    ['di kaki halaman, naik sampai muat di halaman', '', table(`${TEXT} tblpX=1 tblpY=1`, 5) + p('kaki'),
+      'a1@1,77.7,349.5 a5@1,77.7,397.5 kaki@1,231.5,383.0 atas1@1,72.0,65.9 s1kata@1,72.0,88.9 s17kata@1,72.0,100.4 s31kata@1,72.0,111.9'],
+  ];
+
+  const loadFont = async (file) => new Uint8Array(readFileSync(new URL(`../public/fonts/${file}`, import.meta.url)));
+  const pagesOf = async (docx) => {
+    const bytes = await convertDocxToPdf(docx.buffer.slice(docx.byteOffset, docx.byteOffset + docx.byteLength), { loadFont });
+    const pdf = await pdfjs.getDocument({ data: bytes, verbosity: 0 }).promise;
+    return Promise.all(Array.from({ length: pdf.numPages }, async (_, index) => (await (await pdf.getPage(index + 1)).getTextContent()).items.filter((item) => item.str.trim())));
+  };
+  const textOf = async (docx) => (await pagesOf(docx)).flat().map((item) => item.str).join('');
+  /** Every page's words, y downwards: the first of each run of text. */
+  const read = async (docx) =>
+    (await pagesOf(docx)).map((items) => {
+      const found = new Map();
+      for (const { str, transform } of items) {
+        const name = str.trim().split(' ')[0];
+        if (!found.has(name)) found.set(name, [transform[4], 400 - transform[5]]);
+      }
+      return found;
+    });
+  /** The pages of each case: every one starts with its number. */
+  const grouped = (pages) => {
+    const groups = [];
+    for (const page of pages) {
+      if ([...page.keys()].some((name) => /^U\d+$/.test(name))) groups.push([]);
+      groups[groups.length - 1].push(page);
+    }
+    return groups;
+  };
+  const checkPlaces = (label, pages, expected) => {
+    const shown = expected.split(' ').map((entry) => {
+      const [name, at] = entry.split('@');
+      const [page, x, y] = at.split(',').map(Number);
+      const found = pages?.[page - 1]?.get(name);
+      return found && Math.abs(found[0] - x) <= 0.6 && Math.abs(found[1] - y) <= 0.6 ? '' : `${entry} -> ${found?.map((value) => value.toFixed(1)) ?? 'tidak ada'}`;
+    });
+    checkThat(label, shown.every((entry) => entry === ''), shown.filter(Boolean).join('; '));
+  };
+
+  const opened = (list) => list.map(([, body], index) => p(`U${index + 1}`, index > 0 ? '<w:pageBreakBefore/>' : '') + p('atas1') + p('atas2') + body).join('');
+  for (const [mode, name, column] of [[15, 'Word 2013+', 2], [14, 'Word 2010', 3]]) {
+    const list = cases.filter((entry) => entry[column]);
+    const pages = grouped(await read(documentOf(opened(list), mode)));
+    list.forEach((entry, index) => checkPlaces(`tabel mengambang (${name}): ${entry[0]}`, pages[index], entry[column]));
+  }
+  // Nothing gets lost where a floating table in a cell, text before and after it, and the page's end meet.
+  const upright = 'vertAnchor=text horzAnchor=text tblpX=273 tblpYSpec=top';
+  const narrow = (count) => table(upright, 0, { width: 1500, cells: Array.from({ length: count }, (_, index) => [words(`n${index}q`, 3), words(`m${index}q`, 5)]) });
+  const crowded = table(`${TEXT} tblpX=1895 tblpY=3685`, 0, { width: 4500, cells: [[words('u', 12), words('v', 6)], [words('w', 3) + narrow(3) + words('x', 9), words('y', 5)], [narrow(1) + narrow(2) + words('z', 40), p('z')]] }) + s;
+  for (const mode of [15, 14]) {
+    const letters = (text) => text.replace(/\s/g, '').length;
+    const found = letters(await textOf(documentOf(crowded, mode)));
+    const meant = letters([...crowded.matchAll(/<w:t [^>]*>([^<]*)/g)].map(([, text]) => text).join(''));
+    check(`tabel mengambang di sel yang terbelah tidak menghilangkan teks (mode ${mode})`, found, meant);
+  }
+  for (const [label, header, footer, expected] of chrome) {
+    checkPlaces(`tabel mengambang ${label}`, await read(documentOf(opened([['', s]]), 15, header, footer)), expected);
+  }
+}
+
 /* ==================================== Word -> PDF: equations and tables in detail */
 console.log('\nWord -> PDF — jarak di rumus, tabel mengambang, tab');
 {
