@@ -672,7 +672,8 @@ class Parser {
 
       switch (name) {
         case 't':
-          if (item.textContent) out.push({ kind: 'text', text: item.textContent, props });
+          // Typed as a character, Word draws a soft hyphen always, and never breaks at it.
+          if (item.textContent) out.push({ kind: 'text', text: item.textContent.replace(/\u00ad/g, '\u2011'), props });
           break;
         case 'tab':
           out.push({ kind: 'tab', props });
@@ -699,7 +700,10 @@ class Parser {
           out.push({ kind: 'break', type: 'line', props });
           break;
         case 'noBreakHyphen':
-          out.push({ kind: 'text', text: '-', props });
+          out.push({ kind: 'text', text: '\u2011', props });
+          break;
+        case 'softHyphen':
+          out.push({ kind: 'text', text: '\u00ad', props });
           break;
         case 'sym': {
           const code = parseInt(attr(item, 'char') ?? '', 16);

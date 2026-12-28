@@ -128,6 +128,8 @@ interface Word {
   glue?: boolean;
   /** A no-break space: stretches like a space, measures like a letter. */
   noBreak?: boolean;
+  /** An optional hyphen, drawn, this wide, only where the line breaks at it. */
+  hyphen?: number;
   kerning?: boolean;
   tab?: boolean;
   br?: boolean;
@@ -225,8 +227,7 @@ export class SlideTypesetter {
         out.push({ text: '', run, face, size, width: 0, space: false, tab: true });
         continue;
       }
-      // A no-break hyphen is drawn as a hyphen: the fonts here lack U+2011.
-      const text = mapSymbols(run.text, run.font).replace(/\u2011/g, '-');
+      const text = mapSymbols(run.text, run.font);
       // PowerPoint kerns text from the run's threshold size up (kern="1200").
       const kerning = run.kern > 0 && size >= run.kern;
       // Words split into spaces and words, and a word again after a hyphen,
@@ -236,9 +237,13 @@ export class SlideTypesetter {
       // does not hang past the line's end. Measured: PowerPoint moved
       // "sektor." plus a trailing no-break space to the next line, where
       // "sektor." alone fitted.
-      const parts = (text.match(/[ \u00a0]+|[^ \u00a0]+/g) ?? []).flatMap((part) => (/^[ \u00a0]/.test(part) ? [part] : part.split(/(?<=[-‐–—](?=[^ \u00a0]))/)));
-      parts.forEach((part, index) => {
-        const space = /^[ \u00a0]/.test(part);
+      const parts = (text.match(/[ \u00a0]+|[^ \u00a0]+/g) ?? []).flatMap((part) => (/^[ \u00a0]/.test(part) ? [part] : part.split(/(?<=[-–—](?=[^ \u00a0]))|(?=\u00ad)|(?<=\u00ad)/)));
+      parts.forEach((whole, index) => {
+        const space = /^[ \u00a0]/.test(whole);
+        const optional = whole === '\u00ad';
+        // Drawn as plain hyphens, which not every font has them besides; but
+        // PowerPoint breaks no line after U+2010 or U+2011. Measured.
+        const part = optional ? '' : whole.replace(/[\u2010\u2011]/g, '-');
         let width = face.width(part, size, kerning);
         // Kerning reaches across spaces too (Gill Sans pairs " A", "T ").
         if (space && kerning) {
@@ -248,13 +253,13 @@ export class SlideTypesetter {
           if (after) width += face.kern(' ', after[0]) * size;
         }
         const previous = out[out.length - 1];
-        const afterHyphen = index > 0 && /[-‐–—]$/.test(parts[index - 1]);
+        const afterHyphen = index > 0 && /[-–—]$/.test(parts[index - 1]);
         const noBreak = space && !part.includes(' ');
         const afterNoBreak = previous !== undefined && previous.noBreak === true;
         const glue =
           (noBreak && previous !== undefined && !previous.space) ||
-          (!space && (afterNoBreak || (!afterHyphen && previous !== undefined && !previous.space && !previous.br && !previous.tab && previous.text !== '')));
-        out.push({ text: part, run, face, size, width, space, noBreak, glue, kerning });
+          (!space && (afterNoBreak || (!afterHyphen && previous !== undefined && !previous.space && !previous.br && !previous.tab && (previous.text !== '' || previous.hyphen !== undefined))));
+        out.push({ text: part, run, face, size, width, space, noBreak, glue, kerning, hyphen: optional ? face.width('-', size) : undefined });
       });
     }
     return out;
@@ -298,7 +303,13 @@ export class SlideTypesetter {
       if ((!word.space || word.noBreak) && x + word.width > width + WRAP_TOLERANCE && line.words.some((entry) => !entry.word.space)) {
         // Wrap: trailing spaces stay on the line they end, and a word split
         // across runs goes over whole.
-        const carried = word.glue && wordStart > 0 && line.words.slice(0, wordStart).some((entry) => !entry.word.space) ? line.words.splice(wordStart) : [];
+        const optional = word.glue ? line.words.findLastIndex((entry, at) => at >= wordStart && entry.word.hyphen !== undefined && entry.x + entry.word.hyphen <= width + WRAP_TOLERANCE) : -1;
+        let carried: LineOut['words'] = [];
+        if (optional > 0) {
+          carried = line.words.splice(optional + 1);
+          const entry = line.words[optional];
+          entry.word = { ...entry.word, text: '-', width: entry.word.hyphen! };
+        } else if (word.glue && wordStart > 0 && line.words.slice(0, wordStart).some((entry) => !entry.word.space)) carried = line.words.splice(wordStart);
         open(false);
         for (const entry of carried) {
           current!.words.push({ word: entry.word, x });

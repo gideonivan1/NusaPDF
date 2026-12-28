@@ -135,6 +135,10 @@ interface TextItem {
   space: boolean;
   /** No break opportunity before this item (it continues a word). */
   glue: boolean;
+  /** The line may break after it though no space follows: it ends in a hyphen or dash. */
+  open?: boolean;
+  /** An optional hyphen, drawn, this wide, only where the line breaks at it. */
+  hyphen?: number;
   rise: number;
   /** Part of a list label — sized by, but not the basis of, line spacing. */
   label?: boolean;
@@ -326,18 +330,21 @@ function itemsOf(paragraph: Paragraph, context: LayoutContext): Item[] {
     const kerning = kerned(props);
     for (const part of parts) {
       const isSpace = /^[ 　]+$/.test(part);
-      const pieces = isSpace ? [part] : part.split(/(?<=[-‐–—](?=\S))/);
-      pieces.forEach((piece, index) => {
+      const pieces = isSpace ? [part] : part.split(/(?<=[-‐‒–—](?=\S))|(?=\u00ad)|(?<=\u00ad)/);
+      pieces.forEach((whole, index) => {
+        const open = /[-‐‒–—]$/.test(whole);
+        const optional = whole === '\u00ad';
+        // Not every font has the hyphens that are not a minus sign too.
+        const piece = optional ? '' : whole.replace(/[\u2010\u2011]/g, '-').replace(/\u2012/g, face.has(0x2012) ? '\u2012' : '–');
         const previous = items[items.length - 1];
         const glue =
           !isSpace &&
-          index === 0 &&
           previous !== undefined &&
-          ((previous.t === 'text' && !previous.space && !/[-‐–—]$/.test(previous.text)) || previous.t === 'drawing' || previous.t === 'math');
+          ((previous.t === 'text' && !previous.space && !previous.open) || previous.t === 'drawing' || previous.t === 'math');
         // Kerned against what stands before it, in another run too; a new font
         // or size starts afresh.
         const follows = kerning && previous?.t === 'text' && previous.face === face && previous.size === size && kerned(previous.props);
-        const closer = follows ? face.kern(previous.text[previous.text.length - 1], piece[0]) * size : 0;
+        const closer = follows && previous.text && piece ? face.kern(previous.text[previous.text.length - 1], piece[0]) * size : 0;
         items.push({
           t: 'text',
           text: piece,
@@ -349,7 +356,9 @@ function itemsOf(paragraph: Paragraph, context: LayoutContext): Item[] {
           width: runWidth(piece, face, size, props),
           closer,
           space: isSpace,
-          glue: glue || (!isSpace && index > 0 ? false : glue),
+          glue,
+          open,
+          hyphen: optional ? runWidth('-', face, size, props) : undefined,
           rise,
           label,
         });
@@ -471,6 +480,11 @@ function paragraphWidths({ props }: Paragraph, items: Item[], modern: boolean, d
     }
     if (!item.glue && !tabbed && word > 0) [start, word] = [left, 0];
     tabbed = false;
+    if (item.t === 'text' && item.hyphen !== undefined) {
+      min = Math.max(min, start + word + item.hyphen + right);
+      [start, word] = [left, 0];
+      continue;
+    }
     if (item.t === 'text' && UNSPACED.test(item.text)) {
       word = Math.max(...item.text.split(new RegExp(`(${UNSPACED.source})`, 'u')).map((part) => runWidth(part, item.face, item.size, item.props)));
     } else word += item.width;
@@ -787,7 +801,14 @@ class LineBreaker {
       placed.push({ item, x, width: itemWidth });
       x += itemWidth;
       hasContent = true;
-      if ((item.t === 'text' && /[-‐–—]$/.test(item.text)) || (item.t === 'math' && item.open)) lastBreak = placed.length - 1;
+      if (item.t !== 'drawing' && item.open) lastBreak = placed.length - 1;
+      if (item.t === 'text' && item.hyphen !== undefined && x + item.hyphen <= reach + 0.01) lastBreak = placed.length - 1;
+    }
+
+    const last = placed[placed.length - 1];
+    if (!endsWithBreak && j < items.length && last?.item.t === 'text' && last.item.hyphen !== undefined) {
+      last.width = last.item.hyphen;
+      last.item = { ...last.item, text: '-', width: last.width };
     }
 
     // Beside an object, a list label does not go on a line of its own: the

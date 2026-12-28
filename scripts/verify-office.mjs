@@ -1759,6 +1759,100 @@ console.log('\nWord dan PowerPoint -> PDF — huruf Cambria dan kerning');
   checkThat('PowerPoint: Cambria dengan kerning, baris berakhir di tempat yang sama', ends.length === 3 && [632.6, 628, 667.7].every((end, index) => Math.abs(end - ends[index]) <= 0.6), show([ends]));
 }
 
+/* ====================================== Word and PowerPoint -> PDF: hyphens */
+console.log('\nWord dan PowerPoint -> PDF — tanda hubung');
+{
+  const { zipSync, strToU8 } = await import('fflate');
+  const pdfjs = await import('pdfjs-dist/legacy/build/pdf.mjs');
+  const PptxGenJS = (await import('pptxgenjs')).default;
+  const { convertDocxToPdf } = await import('../lib/office/docx-to-pdf/index.ts');
+  const { convertPptxToPdf } = await import('../lib/office/pptx-to-pdf/index.ts');
+
+  const W = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"';
+  const REL = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
+  const MIME = 'application/vnd.openxmlformats-officedocument.wordprocessingml';
+  const PACK = 'http://schemas.openxmlformats.org/package/2006';
+  const loadFont = async (file) => new Uint8Array(readFileSync(new URL(`../public/fonts/${file}`, import.meta.url)));
+  const wordPdf = (body) => {
+    const docx = zipSync({
+      '[Content_Types].xml': strToU8(`<Types xmlns="${PACK}/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="${MIME}.document.main+xml"/><Override PartName="/word/settings.xml" ContentType="${MIME}.settings+xml"/></Types>`),
+      '_rels/.rels': strToU8(`<Relationships xmlns="${PACK}/relationships"><Relationship Id="doc" Type="${REL}/officeDocument" Target="word/document.xml"/></Relationships>`),
+      'word/_rels/document.xml.rels': strToU8(`<Relationships xmlns="${PACK}/relationships"><Relationship Id="t" Type="${REL}/settings" Target="settings.xml"/></Relationships>`),
+      'word/settings.xml': strToU8(`<w:settings ${W}><w:compat><w:compatSetting w:name="compatibilityMode" w:uri="http://schemas.microsoft.com/office/word" w:val="15"/></w:compat></w:settings>`),
+      'word/document.xml': strToU8(`<w:document ${W}><w:body>${body}<w:sectPr><w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="1000" w:right="1440" w:bottom="1000" w:left="1440" w:header="300" w:footer="300" w:gutter="0"/></w:sectPr></w:body></w:document>`),
+    });
+    return convertDocxToPdf(docx.buffer.slice(docx.byteOffset, docx.byteOffset + docx.byteLength), { loadFont });
+  };
+  /** Each page's lines, top down: { text, end }. */
+  const linesOf = async (bytes) => {
+    const pdf = await pdfjs.getDocument({ data: new Uint8Array(bytes), verbosity: 0 }).promise;
+    const pages = [];
+    for (let number = 1; number <= pdf.numPages; number++) {
+      const lines = [];
+      const { items } = await (await pdf.getPage(number)).getTextContent();
+      for (const { str, transform, width } of items) {
+        if (!str) continue;
+        const line = lines.find((other) => Math.abs(other.y - transform[5]) < 0.6);
+        if (line) [line.text, line.end] = [line.text + str, Math.max(line.end, transform[4] + width)];
+        else lines.push({ y: transform[5], text: str, end: transform[4] + width });
+      }
+      pages.push(lines.map((line) => ({ ...line, text: line.text.trim() })));
+    }
+    return pages;
+  };
+
+  const text = (value) => `<w:t xml:space="preserve">${value}</w:t>`;
+  const run = (inner, font = 'Arial') => `<w:r><w:rPr><w:rFonts w:ascii="${font}" w:hAnsi="${font}" w:cs="${font}"/><w:sz w:val="24"/></w:rPr>${inner}</w:r>`;
+  const p = (inner) => `<w:p><w:pPr><w:spacing w:after="0"/><w:ind w:right="6900"/></w:pPr>${inner}</w:p>`;
+  const MARK = '<w:p><w:r><w:t>#</w:t></w:r></w:p>';
+  // Where Word 2019 ends the lines, whether the hyphen shares its run or not.
+  const kinds = [
+    ['tanda hubung biasa', text('-'), 'kata satu lima-/enambelas'],
+    ['tanda hubung tak putus (Ctrl+Shift+-) tidak memutus baris', '<w:noBreakHyphen/>', 'kata satu/lima-enambelas'],
+    ['U+2011 digambar sebagai tanda hubung, tidak memutus baris', text('\u2011'), 'kata satu/lima-enambelas'],
+    ['U+2010 digambar sebagai tanda hubung, boleh memutus baris', text('\u2010'), 'kata satu lima-/enambelas'],
+    ['U+00AD yang diketik selalu tampak, tidak memutus baris', text('\u00ad'), 'kata satu/lima-enambelas'],
+    ['tanda hubung opsional (Ctrl+-) tampak di ujung baris', '<w:softHyphen/>', 'kata satu lima-/enambelas'],
+    ['U+2012 boleh memutus baris', text('\u2012'), 'kata satu lima\u2012/enambelas'],
+    ['U+2015 tidak memutus baris', text('\u2015'), 'kata satu/lima\u2015enambelas'],
+  ];
+  const body = kinds.map(([, sign]) => p(run(text('kata satu lima') + sign + text('enambelas'))) + MARK + p(run(text('kata satu lima')) + run(sign) + run(text('enambelas'))) + MARK).join('');
+  const broken = (await linesOf(await wordPdf(body))).flat().map((line) => line.text).join('/').split('/#').map((part) => part.replace(/^\//, ''));
+  kinds.forEach(([label, , expected], index) => check(`Word: ${label}`, broken.slice(2 * index, 2 * index + 2), [expected, expected]));
+
+  // The same signs in the middle of a line, in fonts that lack some of them.
+  const FONTS = ['Arial', 'Times New Roman', 'Calibri', 'Cambria', 'Arial Narrow'];
+  const middle = (await linesOf(await wordPdf(FONTS.map((font) => ['-', '\u2010', '\u2011', '\u00ad'].map((sign) => p(run(text(`nn${sign}mm`), font))).join('') + p(run(`${text('nn')}<w:softHyphen/>${text('mm')}`, font))).join('')))).flat();
+  const blank = FONTS.filter((font, at) => middle.slice(5 * at, 5 * at + 4).some((line) => line.text !== 'nn-mm' || Math.abs(line.end - middle[5 * at].end) > 0.01));
+  check('Word: semua ragam tanda hubung tampak di setiap huruf', blank, []);
+  check('Word: tanda hubung opsional di tengah baris tidak tampak', FONTS.map((font, at) => middle[5 * at + 4].text), FONTS.map(() => 'nnmm'));
+
+  // A column is as narrow as its longest unbreakable part: Word's own edges.
+  const cell = (width, inner) => `<w:tc><w:tcPr><w:tcW w:w="${width}" w:type="dxa"/></w:tcPr><w:p>${inner}</w:p></w:tc>`;
+  const narrow = async (sign) => {
+    const table = `<w:tbl><w:tblPr><w:tblW w:w="0" w:type="auto"/><w:tblLayout w:type="autofit"/></w:tblPr><w:tblGrid><w:gridCol w:w="600"/><w:gridCol w:w="8000"/></w:tblGrid><w:tr>${cell(600, run(text('abcdefgh') + sign + text('ijklmnop')).replace('"24"', '"22"'))}${cell(8000, run(text('panjang sekali isinya '.repeat(8))).replace('"24"', '"22"'))}</w:tr></w:tbl><w:p/>`;
+    return (await linesOf(await wordPdf(table)))[0][0];
+  };
+  const ends = [];
+  for (const sign of [text('-'), '<w:noBreakHyphen/>', '<w:softHyphen/>', text('\u00ad')]) ends.push((await narrow(sign)).end);
+  checkThat('Word: kolom tabel cukup lebar untuk kata bertanda hubung tak putus', [506.4, 515.8, 506.4, 515.8].every((end, index) => Math.abs(end - ends[index]) <= 0.4), ends.map((end) => end.toFixed(1)).join(' '));
+
+  const deck = new PptxGenJS();
+  deck.defineLayout({ name: 'uji', width: 10, height: 7.5 });
+  deck.layout = 'uji';
+  const signs = ['-', '\u2011', '\u2010', '\u00ad'];
+  for (const sign of signs) {
+    const slide = deck.addSlide();
+    slide.addText(`kata satu lima${sign}enambelas`, { x: 0.5, y: 0.5, w: 1.9, h: 2, fontFace: 'Arial', fontSize: 18, valign: 'top', margin: 0 });
+    slide.addText(`nn${sign}mm`, { x: 5, y: 3, w: 3, h: 1, fontFace: 'Calibri', fontSize: 18, valign: 'top', margin: 0 });
+  }
+  const pptx = await deck.write({ outputType: 'nodebuffer' });
+  const slides = (await linesOf(await convertPptxToPdf(pptx.buffer.slice(pptx.byteOffset, pptx.byteOffset + pptx.byteLength), { loadFont }))).map((lines) => lines.map((line) => line.text).join('/'));
+  check('PowerPoint: tanda hubung biasa', slides[0], 'kata satu lima-/enambelas/nn-mm');
+  check('PowerPoint: U+2011 dan U+2010 tampak, tidak memutus baris', slides.slice(1, 3), Array(2).fill('kata satu/lima-enambelas/nn-mm'));
+  check('PowerPoint: U+00AD hanya tampak di ujung baris', slides[3], 'kata satu lima-/enambelas/nnmm');
+}
+
 /* ====================================== Word and PowerPoint -> PDF: Aptos kerning */
 console.log('\nWord dan PowerPoint -> PDF — kerning Aptos');
 {
