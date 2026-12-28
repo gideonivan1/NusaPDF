@@ -11,6 +11,7 @@
  *   Times New Roman  → Liberation Serif        (identical)
  *   Courier New      → Liberation Mono         (identical)
  *   Calibri          → Carlito                 (identical)
+ *   Cambria          → Caladea                 (identical; 2013 release, see below)
  *
  * Verified glyph by glyph against the Windows originals. Files load on first
  * use only, and pdf-lib subsets them into the PDF.
@@ -21,7 +22,11 @@
  *
  *   Gill Sans MT     → Carlito, at Gill Sans widths
  *   Aptos            → Carlito, at Aptos widths (its small letters are as tall)
- *   Cambria          → Liberation Serif, at Cambria widths
+ *
+ * Caladea must be the release of 2013 (version 1.002, from ChromeOS). The one
+ * on Google Fonts since 2020 was redrawn: hardly a letter of it is still as
+ * wide as Cambria's. It has no Greek or Cyrillic, and its arrows are stunted;
+ * Liberation Serif draws those, at Cambria's widths.
  */
 
 import { StandardFonts, type PDFDocument, type PDFFont } from 'pdf-lib';
@@ -48,6 +53,7 @@ const NARROW = face('LiberationSansNarrow');
 const SERIF = face('LiberationSerif');
 const MONO = face('LiberationMono');
 const CARLITO = face('Carlito');
+const CALADEA = face('Caladea');
 
 const FAMILIES: Record<string, Family> = {
   arial: SANS,
@@ -59,8 +65,9 @@ const FAMILIES: Record<string, Family> = {
   'times new roman': SERIF,
   times: SERIF,
   'liberation serif': SERIF,
-  cambria: SERIF,
-  'cambria math': SERIF,
+  cambria: CALADEA,
+  'cambria math': CALADEA,
+  caladea: CALADEA,
   'courier new': MONO,
   courier: MONO,
   consolas: MONO,
@@ -75,7 +82,7 @@ const FAMILIES: Record<string, Family> = {
   'aptos narrow': CARLITO,
 };
 
-/** Width tables of fonts drawn by a look-alike, by family. */
+/** Width tables of fonts drawn by a look-alike, or by a twin that lacks some characters, by family. */
 const PROXIED: Record<string, Record<'regular' | 'bold' | 'italic' | 'boldItalic', WidthTable>> = {
   'gill sans mt': GILL_SANS,
   'gill sans': GILL_SANS,
@@ -83,6 +90,7 @@ const PROXIED: Record<string, Record<'regular' | 'bold' | 'italic' | 'boldItalic
   'aptos display': APTOS_DISPLAY,
   'aptos narrow': APTOS_NARROW,
   cambria: CAMBRIA,
+  caladea: CAMBRIA,
   // Ordinary text; equations measure their own characters. It comes in one
   // style only, so bold and italic are as wide.
   'cambria math': { regular: CAMBRIA.regular, bold: CAMBRIA.regular, italic: CAMBRIA.regular, boldItalic: CAMBRIA.regular },
@@ -111,7 +119,8 @@ const SYMBOL_MAP: Record<number, string> = {
 export function familyFor(name: string | undefined): Family {
   const key = (name ?? '').trim().toLowerCase();
   if (FAMILIES[key]) return FAMILIES[key];
-  if (/serif|roman|times|georgia|garamond|book|century|cambria|palatino|constantia/.test(key) && !/sans/.test(key)) return SERIF;
+  if (/cambria/.test(key)) return CALADEA;
+  if (/serif|roman|times|georgia|garamond|book|century|palatino|constantia/.test(key) && !/sans/.test(key)) return SERIF;
   if (/mono|courier|consol/.test(key)) return MONO;
   if (/narrow|condensed/.test(key)) return NARROW;
   if (/calibri|candara|corbel|aptos/.test(key)) return CARLITO;
@@ -138,6 +147,9 @@ export function fileFor(name: string | undefined, bold: boolean, italic: boolean
   const family = familyFor(name);
   return bold && italic ? family.boldItalic : bold ? family.bold : italic ? family.italic : family.regular;
 }
+
+/** The file that draws what a font's own file has no glyph for. */
+const spareFor = (file: string) => (file.startsWith('Caladea') ? file.replace('Caladea', 'LiberationSerif') : undefined);
 
 /** Wingdings 2 lays its glyphs out differently from Wingdings. */
 const WINGDINGS2_MAP: Record<number, string> = {
@@ -187,6 +199,9 @@ interface Fontkit {
   create(data: Uint8Array): FontkitFont;
 }
 
+/** Signs Caladea has, but so small or narrow that Liberation Serif's look more like Cambria's. */
+const SPARE_SIGNS = new Set('ⁿ•℅←↑→↓↔↕∏∑∞∟∩≡');
+
 /** Word sizes and moves scripts and small capitals in half points. */
 export const halfPoint = (value: number) => Math.round(value * 2) / 2;
 
@@ -212,9 +227,13 @@ export class Face {
   readonly file: string;
   readonly pdf: PDFFont;
   private readonly font: FontkitFont;
+  /** Draws the characters this font does not have. */
+  private readonly spare?: Face;
+  private readonly spared = new Map<number, boolean>();
 
-  constructor(file: string, pdf: PDFFont, font: FontkitFont, metrics?: { ascent: number; descent: number }, table?: WidthTable, rules?: RuleMetrics) {
+  constructor(file: string, pdf: PDFFont, font: FontkitFont, metrics?: { ascent: number; descent: number }, table?: WidthTable, rules?: RuleMetrics, spare?: Face) {
     this.file = file;
+    this.spare = spare;
     this.pdf = pdf;
     this.font = font;
     this.proxied = table !== undefined;
@@ -269,11 +288,41 @@ export class Face {
   }
 
   has(code: number): boolean {
-    return this.font.hasGlyphForCodePoint(code);
+    return this.font.hasGlyphForCodePoint(code) || (this.spare?.has(code) ?? false);
+  }
+
+  /**
+   * The font that draws a character: this one, or the spare for a character
+   * it lacks or draws poorly.
+   */
+  private drawer(code: number): Face {
+    if (!this.spare) return this;
+    let spared = this.spared.get(code);
+    if (spared === undefined) {
+      spared = this.spare.has(code) && (!this.font.hasGlyphForCodePoint(code) || SPARE_SIGNS.has(String.fromCodePoint(code)));
+      this.spared.set(code, spared);
+    }
+    return spared ? this.spare : this;
+  }
+
+  /** Text in pieces, each with the font that draws it. An accent keeps its letter with it. */
+  pieces(text: string): { text: string; face: Face }[] {
+    if (!this.spare) return [{ text, face: this }];
+    const out: { text: string; face: Face }[] = [];
+    for (const cluster of text.match(/\P{M}\p{M}*|\p{M}+/gu) ?? []) {
+      const codes = [...cluster].map((character) => character.codePointAt(0)!);
+      const face = codes.some((code) => this.drawer(code) !== this) && codes.every((code) => this.spare!.has(code)) ? this.spare : this;
+      const last = out[out.length - 1];
+      if (last?.face === face) last.text += cluster;
+      else out.push({ text: cluster, face });
+    }
+    return out;
   }
 
   /** The box a character's ink fills around its origin, per em. */
   extent(code: number): { left: number; right: number; top: number; bottom: number } {
+    const drawer = this.drawer(code);
+    if (drawer !== this) return drawer.extent(code);
     const box = this.font.glyphForCodePoint(code).bbox ?? { minX: 0, minY: -0.21 * this.font.unitsPerEm, maxX: 0.7 * this.font.unitsPerEm, maxY: 0.7 * this.font.unitsPerEm };
     const unit = this.font.unitsPerEm;
     return { left: box.minX / unit, right: box.maxX / unit, top: box.maxY / unit, bottom: box.minY / unit };
@@ -322,17 +371,22 @@ export class Face {
 
   /** Width of the glyphs actually drawn: differs from width() for a look-alike. */
   drawnWidth(text: string, size: number): number {
-    let units = 0;
+    let ems = 0;
     for (const character of text) {
       const code = character.codePointAt(0) ?? 0;
-      let advance = this.widths.get(code);
-      if (advance === undefined) {
-        advance = this.font.hasGlyphForCodePoint(code) ? this.font.glyphForCodePoint(code).advanceWidth : this.font.glyphForCodePoint(0x3f).advanceWidth;
-        this.widths.set(code, advance);
-      }
-      units += advance;
+      ems += this.drawer(code).advance(code);
     }
-    return (units / this.font.unitsPerEm) * size;
+    return ems * size;
+  }
+
+  /** Advance width of this font's own glyph, per em. */
+  private advance(code: number): number {
+    let advance = this.widths.get(code);
+    if (advance === undefined) {
+      advance = this.font.glyphForCodePoint(this.font.hasGlyphForCodePoint(code) ? code : 0x3f).advanceWidth / this.font.unitsPerEm;
+      this.widths.set(code, advance);
+    }
+    return advance;
   }
 }
 
@@ -384,28 +438,33 @@ export class FontSet {
     let face = this.faces.get(key);
     if (!face) {
       face = (async () => {
-        let loaded = this.files.get(file);
-        if (!loaded) {
-          loaded = (async () => {
-            const data = await this.load(file);
-            const font = this.fontkit.create(data);
-            // Ligatures off: the widths above are per character, and a ligature
-            // glyph would make the drawn text narrower than the measured text.
-            const pdf = await this.pdf.embedFont(data, {
-              // pdf-lib's subsetter drops Carlito's composite glyphs — whole words
-              // render as blanks — so it is embedded whole. The others subset fine.
-              subset: !file.startsWith('Carlito'),
-              features: { liga: false, clig: false, calt: false, dlig: false, kern: false },
-            });
-            return { data, font, pdf };
-          })();
-          this.files.set(file, loaded);
-        }
-        const { font, pdf } = await loaded;
-        return new Face(file, pdf, font, metrics, table, ruleMetrics(name, file, bold, italic));
+        const spareFile = spareFor(file);
+        const [{ font, pdf }, spare] = await Promise.all([this.open(file), spareFile ? this.open(spareFile) : undefined]);
+        return new Face(file, pdf, font, metrics, table, ruleMetrics(name, file, bold, italic), spare && new Face(spareFile!, spare.pdf, spare.font));
       })();
       this.faces.set(key, face);
     }
     return face;
+  }
+
+  private open(file: string) {
+    let loaded = this.files.get(file);
+    if (!loaded) {
+      loaded = (async () => {
+        const data = await this.load(file);
+        const font = this.fontkit.create(data);
+        // Ligatures off: the widths above are per character, and a ligature
+        // glyph would make the drawn text narrower than the measured text.
+        const pdf = await this.pdf.embedFont(data, {
+          // pdf-lib's subsetter drops Carlito's composite glyphs — whole words
+          // render as blanks — so it is embedded whole. The others subset fine.
+          subset: !file.startsWith('Carlito'),
+          features: { liga: false, clig: false, calt: false, dlig: false, kern: false },
+        });
+        return { data, font, pdf };
+      })();
+      this.files.set(file, loaded);
+    }
+    return loaded;
   }
 }

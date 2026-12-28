@@ -1634,7 +1634,7 @@ console.log('\nWord dan PowerPoint -> PDF — bentuk yang diputar');
 /* ====================================== Word and PowerPoint -> PDF: Cambria and kerning */
 console.log('\nWord dan PowerPoint -> PDF — huruf Cambria dan kerning');
 {
-  const { zipSync, strToU8 } = await import('fflate');
+  const { zipSync, unzipSync, strToU8 } = await import('fflate');
   const pdfjs = await import('pdfjs-dist/legacy/build/pdf.mjs');
   const PptxGenJS = (await import('pptxgenjs')).default;
   const { convertDocxToPdf } = await import('../lib/office/docx-to-pdf/index.ts');
@@ -1699,6 +1699,55 @@ console.log('\nWord dan PowerPoint -> PDF — huruf Cambria dan kerning');
   word('jarak antarhuruf ikut digambar', 13, [[283, 140.7]]);
   word('Cambria Math sebagai teks biasa: tebalnya selebar yang biasa', 14, [[297.2, 199.6]]);
   word('Cambria: huruf Yunani, Kiril, dan indeks', 15, [[311.2, 185.9], [325.3, 99]]);
+
+  // Caladea draws it. Only the release of 2013 is as wide as Cambria: the one
+  // on Google Fonts, put in its place by mistake, would be stretched instead.
+  const fontkit = (await import('@pdf-lib/fontkit')).default;
+  const { CAMBRIA } = await import('../lib/office/docx-to-pdf/metrics.ts');
+  const off = [];
+  for (const [style, file] of [['regular', 'Regular'], ['bold', 'Bold'], ['italic', 'Italic'], ['boldItalic', 'BoldItalic']]) {
+    const font = fontkit.create(await loadFont(`Caladea-${file}.ttf`));
+    const widths = new Map(CAMBRIA[style].widths.split(' ').map((pair) => pair.split(':').map((value) => parseInt(value, 36))));
+    for (const character of 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789 .,;:()-–“”éç') {
+      const code = character.codePointAt(0);
+      if (Math.abs(font.glyphForCodePoint(code).advanceWidth / font.unitsPerEm - widths.get(code) / 2048) > 0.001) off.push(style + ' ' + character);
+    }
+  }
+  checkThat('Caladea selebar Cambria, huruf demi huruf, di keempat gaya', off.length === 0, off.join(', '));
+
+  /** What each font draws, over a whole PDF: { Caladea-Bold: 'text', … } */
+  const drawnBy = async (bytes) => {
+    const pdf = await pdfjs.getDocument({ data: new Uint8Array(bytes), verbosity: 0 }).promise;
+    const out = {};
+    for (let number = 1; number <= pdf.numPages; number++) {
+      const page = await pdf.getPage(number);
+      await page.getOperatorList();
+      for (const { str, fontName } of (await page.getTextContent()).items) {
+        const name = page.commonObjs.get(fontName).name.replace(/^[A-Z]{6}\+/, '').replace(/-\d+$/, '');
+        out[name] = (out[name] ?? '') + str;
+      }
+    }
+    return out;
+  };
+  const files = unzipSync(docx);
+  const wordPdf = (content) => {
+    const packed = zipSync({ ...files, 'word/document.xml': strToU8(`<w:document ${W} xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math"><w:body>${content}<w:sectPr><w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440" w:header="708" w:footer="708" w:gutter="0"/></w:sectPr></w:body></w:document>`) });
+    return convertDocxToPdf(packed.buffer.slice(packed.byteOffset, packed.byteOffset + packed.byteLength), { loadFont });
+  };
+  const styled = await drawnBy(await wordPdf(['', '<w:b/>', '<w:i/>', '<w:b/><w:i/>'].map((style) => p('Judul', 'Cambria', 12, style)).join('')));
+  checkThat('Cambria digambar dengan Caladea, di keempat gaya', ['Regular', 'Bold', 'Italic', 'BoldItalic'].every((style) => styled[`Caladea-${style}`]?.trim() === 'Judul'), JSON.stringify(styled));
+
+  const mixed = await drawnBy(await wordPdf(p('Kadar αβ Кир → x≤5 • ⁿ', 'Cambria', 12)));
+  const letters = (text) => (text ?? '').replace(/\s/g, '');
+  checkThat('huruf Yunani, Kiril, dan panah yang tidak dimiliki Caladea digambar Liberation Serif', letters(mixed['Caladea-Regular']) === 'Kadarx≤5' && letters(mixed.LiberationSerif ?? mixed['LiberationSerif-Regular']) === 'αβКир→•ⁿ', JSON.stringify(mixed));
+
+  const formula = (text) => `<m:r><w:rPr><w:rFonts w:ascii="Cambria Math" w:hAnsi="Cambria Math"/><w:i/></w:rPr><m:t>${text}</m:t></m:r>`;
+  const equation = await drawnBy(await wordPdf(`<w:p><m:oMath>${formula('abσ=2')}</m:oMath></w:p>`));
+  checkThat('huruf rumus memakai Caladea, huruf Yunaninya Liberation Serif', letters(equation['Caladea-Italic']) === 'ab' && letters(equation['Caladea-Regular']) === '=2' && letters(equation['LiberationSerif-Italic']) === 'σ', JSON.stringify(equation));
+
+  // A word whose letters come from two fonts still ends where Word ends it.
+  const split = await linesOf(await wordPdf(p('αβγ ΣΩ Кириллица', 'Cambria', 12) + p('abcαβγdef', 'Cambria', 12, '<w:spacing w:val="40"/>')));
+  checkThat('potongan dua huruf berbeda tersambung tanpa celah', split.length === 2 && same(split, [[83.4, 173.6], [97.5, 141.6]], 0.3), show(split));
 
   const deck = new PptxGenJS();
   deck.defineLayout({ name: 'uji', width: 10, height: 7.5 });

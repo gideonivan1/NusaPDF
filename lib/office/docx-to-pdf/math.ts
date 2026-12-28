@@ -8,9 +8,10 @@
  * the font and checked against Word's own PDF export of some fifty kinds of
  * equation: baselines, rules, and limits land within a fraction of a point.
  *
- * Cambria Math cannot ship with NusaPDF. Letters are drawn with Liberation
- * Serif at Cambria's widths (math-metrics.ts), so an equation is real,
- * searchable text; rules, roots, and tall brackets are drawn as shapes.
+ * Cambria Math cannot ship with NusaPDF. Letters are drawn with Caladea,
+ * Cambria's open twin, and Greek with Liberation Serif, at Cambria Math's
+ * widths (math-metrics.ts), so an equation is real, searchable text;
+ * rules, roots, and tall brackets are drawn as shapes.
  */
 
 import type { Face } from './fonts';
@@ -231,7 +232,7 @@ export function mathFonts(nodes: MathNode[]): RunProps[] {
 
 /** What an equation's characters are drawn with; their widths are in math-metrics.ts. */
 const faceProps = (letters: Letters): RunProps => ({
-  font: 'Liberation Serif',
+  font: 'Cambria',
   bold: letters === 'bold' || letters === 'boldItalic',
   italic: letters === 'italic' || letters === 'boldItalic',
 });
@@ -550,7 +551,7 @@ class MathSetter {
     const known = glyphFor(slanted ? italicCode(character) : character.codePointAt(0)!, style.level);
     const { text, face } = this.drawable(character, this.context.face(faceProps(slanted ? (bold ? 'boldItalic' : 'italic') : bold ? 'bold' : 'upright')));
     const width = (known?.width ?? face.width(text, 1)) * size;
-    const natural = face.width(text, size);
+    const natural = face.drawnWidth(text, size);
     // Scripts are cut wider: only what the letter itself is stretched counts.
     const wider = known && style.level > 1 ? known.width / (glyphFor(slanted ? italicCode(character) : character.codePointAt(0)!)?.width || known.width) : 1;
     const inset = kind === 'plain' && width > natural * MAX_STRETCH * wider ? (width - natural) / 2 : 0;
@@ -1024,7 +1025,7 @@ class MathSetter {
     const depth = size.depth * em;
     const scale = (height + depth) / Math.max(0.1, ink.top - ink.bottom);
     // An integral keeps its own proportions; a sum is fitted to its width.
-    const natural = face.width(text, scale);
+    const natural = face.drawnWidth(text, scale);
     const drawn = integral ? Math.min(natural, size.width * em) : size.width * em;
     const inset = (size.width * em - drawn) / 2;
     const step = size.width * em * 0.55;
