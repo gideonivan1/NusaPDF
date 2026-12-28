@@ -31,8 +31,9 @@
  * Signs no bundled font has (⇒, ✓, ☐, ℃, …) are drawn as signs.ts says.
  */
 
-import { StandardFonts, type PDFDocument, type PDFFont } from 'pdf-lib';
+import { PDFDict, PDFName, StandardFonts, type PDFDocument, type PDFFont } from 'pdf-lib';
 import { drawSign, signHabits, signOf, type Sign, type SignPart } from './signs';
+import { symbolCode, symbolFont, type SymbolFont } from './symbol-fonts';
 import { APTOS, APTOS_DISPLAY, APTOS_NARROW, CAMBRIA, GILL_SANS, ruleMetrics, type RuleMetrics, type ScriptMetrics, type WidthTable } from './metrics';
 
 export type FontLoader = (file: string) => Promise<Uint8Array>;
@@ -105,7 +106,7 @@ export function widthTable(name: string | undefined, bold: boolean, italic: bool
   return family[bold && italic ? 'boldItalic' : bold ? 'bold' : italic ? 'italic' : 'regular'];
 }
 
-/** Symbol-font code points Word uses for bullets, and what they look like. */
+/** Symbol-font code points Word uses for bullets, in text that names another font, and what they look like. */
 const SYMBOL_MAP: Record<number, string> = {
   0xf0b7: '•',
   0xf0a7: '▪',
@@ -131,19 +132,11 @@ export function familyFor(name: string | undefined): Family {
 }
 
 /**
- * Symbol and Wingdings glyphs are drawn from Liberation Sans, but Word sizes
- * the line from the symbol font's own metrics — taller than Arial's — so a
- * bulleted line is taller than a plain one. These are the Windows fonts'
- * OS/2 values (winAscent, winDescent per em).
+ * Word sizes a line from the symbol font's own metrics — Symbol's are taller
+ * than Arial's — so a bulleted line can be taller than a plain one.
  */
-const SYMBOL_METRICS: Record<string, { ascent: number; descent: number }> = {
-  symbol: { ascent: 2059 / 2048, descent: 450 / 2048 },
-  wingdings: { ascent: 1841 / 2048, descent: 432 / 2048 },
-};
-
-export function symbolMetrics(name: string | undefined) {
-  const key = (name ?? '').trim().toLowerCase();
-  return SYMBOL_METRICS[key] ?? (key.startsWith('wingdings') ? SYMBOL_METRICS.wingdings : undefined);
+export function symbolMetrics(name: string | undefined): { ascent: number; descent: number } | undefined {
+  return symbolFont(name);
 }
 
 export function fileFor(name: string | undefined, bold: boolean, italic: boolean): string {
@@ -154,27 +147,19 @@ export function fileFor(name: string | undefined, bold: boolean, italic: boolean
 /** The file that draws what a font's own file has no glyph for. */
 const spareFor = (file: string) => (file.startsWith('Caladea') ? file.replace('Caladea', 'LiberationSerif') : undefined);
 
-/** Wingdings 2 lays its glyphs out differently from Wingdings. */
-const WINGDINGS2_MAP: Record<number, string> = {
-  0xf097: '•',
-  0xf098: '•',
-  0xf0a1: '■',
-  0xf0a2: '■',
-  0xf0a3: '■',
-  0xf050: '✓',
-  0xf0f0: '■',
-};
-
-/** Maps private-use symbol code points to real characters. */
+/**
+ * Makes text in a symbol font its signs' numbers (see symbol-fonts.ts), and
+ * maps private-use code points in other fonts to real characters.
+ */
 export function mapSymbols(text: string, fontName: string | undefined): string {
   const symbolic = /symbol|wingdings|webdings/i.test(fontName ?? '');
-  const wingdings2 = /wingdings\s*2/i.test(fontName ?? '');
+  const known = symbolFont(fontName) !== undefined;
   let out = '';
   for (const character of text) {
     const code = character.codePointAt(0) ?? 0;
     // "Drawn as text" and "drawn as an emoji" show nothing themselves.
     if (code === 0xfe0e || code === 0xfe0f) continue;
-    if (wingdings2 && code >= 0xf000 && code <= 0xf0ff) out += WINGDINGS2_MAP[code] ?? '▪';
+    if (known) out += code === 0xf020 ? ' ' : String.fromCodePoint(symbolCode(code, fontName) ?? code);
     else if (code >= 0xf000 && code <= 0xf0ff) out += SYMBOL_MAP[code] ?? (symbolic ? '•' : String.fromCharCode(code - 0xf000));
     else out += character;
   }
@@ -240,14 +225,14 @@ export class Face {
   private readonly ownSigns: Map<number, number>;
   private readonly borrowedSigns: Set<number>;
   private readonly signs = new Map<number, SignPart[] | null>();
-  /** Sized by a symbol font's metrics, whatever draws it. */
-  private readonly symbolic: boolean;
+  /** The Windows symbol font this stands for. */
+  private readonly symbolic?: SymbolFont;
 
   constructor(file: string, pdf: PDFFont, font: FontkitFont, metrics?: { ascent: number; descent: number }, table?: WidthTable, rules?: RuleMetrics, spare?: Face, name = '', signSets?: () => Face[]) {
     this.file = file;
     this.spare = spare;
     this.signSets = signSets;
-    this.symbolic = metrics !== undefined;
+    this.symbolic = symbolFont(name);
     ({ own: this.ownSigns, borrowed: this.borrowedSigns } = signHabits(file, name.trim().toLowerCase(), table !== undefined));
     this.pdf = pdf;
     this.font = font;
@@ -317,7 +302,10 @@ export class Face {
     // The open fonts' ⇔ is a stunted one.
     if (code < 0x2000 || !this.signSets || (this.has(code) && !(code === 0x21d4 && this.borrowedSigns.has(code)))) return null;
     let parts = this.signs.get(code);
-    if (parts === undefined) {
+    if (parts === undefined && this.symbolic?.width(code) !== undefined) {
+      parts = this.symbolic.draw(code, this, this.signSets());
+      this.signs.set(code, parts);
+    } else if (parts === undefined) {
       const width = this.ownSigns.get(code) ?? signOf(code)?.width;
       parts = (width !== undefined && drawSign(code, width, this, this.signSets())) || null;
       this.signs.set(code, parts);
@@ -432,7 +420,7 @@ export class Face {
     let ems = 0;
     for (const character of text) {
       const code = character.codePointAt(0) ?? 0;
-      ems += this.ownSigns.get(code) ?? this.table?.get(code) ?? this.borrowed(code)?.width ?? this.drawer(code).advance(code);
+      ems += this.symbolic?.width(code === 0x20 ? 0xf020 : code) ?? this.ownSigns.get(code) ?? this.table?.get(code) ?? this.borrowed(code)?.width ?? this.drawer(code).advance(code);
     }
     return ems * size;
   }
@@ -483,6 +471,25 @@ export class FontSet {
   symbols(): Face {
     this.symbolFace ??= this.standard(StandardFonts.Symbol);
     return this.symbolFace;
+  }
+
+  /**
+   * Once everything is drawn: says which characters the codes of the PDF's
+   * own symbol fonts stand for. Without it some readers copy ✓ as "3".
+   */
+  async finish(): Promise<void> {
+    for (const { pdf: font } of new Set([...(this.symbolFace ? [this.symbolFace] : []), ...(this.signSets ?? [])])) {
+      const pairs = font.getCharacterSet().map((code) => [font.encodeText(String.fromCodePoint(code)).asString(), code.toString(16).padStart(4, '0')]);
+      const blocks: string[] = [];
+      for (let at = 0; at < pairs.length; at += 100) {
+        const block = pairs.slice(at, at + 100).map(([from, to]) => `<${from}> <${to}>`);
+        blocks.push(`${block.length} beginbfchar\n${block.join('\n')}\nendbfchar`);
+      }
+      await font.embed();
+      const map = `/CIDInit /ProcSet findresource begin\n12 dict begin\nbegincmap\n/CMapName /Signs def\n/CMapType 2 def\n1 begincodespacerange\n<00> <ff>\nendcodespacerange\n${blocks.join('\n')}\nendcmap\nend\nend`;
+      const { context } = this.pdf;
+      context.lookup(font.ref, PDFDict).set(PDFName.of('ToUnicode'), context.register(context.flateStream(map)));
+    }
   }
 
   private standard(name: StandardFonts): Face {

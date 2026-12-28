@@ -84,8 +84,17 @@ export function signHabits(file: string, name: string, named: boolean): { own: M
   return { own, borrowed: new Set([...(BORROWED[key] ?? '')].map((character) => character.codePointAt(0)!)) };
 }
 
-/** Part of a drawn sign: text at a place in the sign's box, all per em. */
-export interface SignPart {
+/** Part of a drawn sign, all per em: text at a place in the sign's box, or a shape. */
+export type SignPart = SignText | SignShape;
+
+export interface SignShape {
+  /** SVG path in thousandths of an em from the sign's origin, y downwards. */
+  path: string;
+  /** Drawn as a line this thick; filled without it. */
+  stroke?: number;
+}
+
+export interface SignText {
   text: string;
   face: Face;
   x: number;
@@ -96,6 +105,8 @@ export interface SignPart {
   width: number;
   /** Degrees it is turned, counterclockwise. */
   turn?: number;
+  /** Mirrored left to right about its place. */
+  flip?: boolean;
 }
 
 /** Signs that look like another, or like letters set together. */
@@ -106,7 +117,7 @@ const LETTERS: Record<string, string> = { '℃': '°C', '℉': '°F', '㎏': 'kg
 export function drawSign(code: number, width: number, face: Face, sets: Face[]): SignPart[] | undefined {
   const character = String.fromCodePoint(code);
   const from = (text: string) => [...sets, face].find((other) => other.has(text.codePointAt(0)!));
-  const whole = (text: string, x = 0, y = 0, size = 1, wide = width): SignPart[] | undefined => {
+  const whole = (text: string, x = 0, y = 0, size = 1, wide = width): SignText[] | undefined => {
     const other = from(text);
     return other && [{ text, face: other, x, y, size, width: wide }];
   };

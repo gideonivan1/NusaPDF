@@ -94,6 +94,7 @@ export async function convertDocxToPdf(buffer: ArrayBuffer, options: DocxToPdfOp
   progress?.(3, 4, 'Menyusun PDF…');
   await renderPages(pdf, pages, doc.images, options.convertImage, undefined, options.resampleImage);
 
+  await fonts.finish();
   const bytes = await pdf.save({ useObjectStreams: true });
   progress?.(4, 4);
   return bytes;

@@ -1954,6 +1954,105 @@ console.log('\nWord dan PowerPoint -> PDF — tanda yang tidak dimiliki hurufnya
   checkThat('PowerPoint: tinggi barisnya tetap', slides.every((lines) => lines.every(({ y }, at) => at === 0 || Math.abs(y - lines[at - 1].y - 14.4) < 0.05)));
 }
 
+/* ====================================== Word and PowerPoint -> PDF: symbol fonts */
+console.log('\nWord dan PowerPoint -> PDF — huruf Symbol, Wingdings, dan Webdings');
+{
+  const { zipSync, unzipSync, strToU8, strFromU8 } = await import('fflate');
+  const pdfjs = await import('pdfjs-dist/legacy/build/pdf.mjs');
+  const PptxGenJS = (await import('pptxgenjs')).default;
+  const { convertDocxToPdf } = await import('../lib/office/docx-to-pdf/index.ts');
+  const { convertPptxToPdf } = await import('../lib/office/pptx-to-pdf/index.ts');
+
+  const W = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"';
+  const REL = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
+  const MIME = 'application/vnd.openxmlformats-officedocument.wordprocessingml';
+  const PACK = 'http://schemas.openxmlformats.org/package/2006';
+  const loadFont = async (file) => new Uint8Array(readFileSync(new URL(`../public/fonts/${file}`, import.meta.url)));
+  const wordPdf = (body) => {
+    const docx = zipSync({
+      '[Content_Types].xml': strToU8(`<Types xmlns="${PACK}/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="${MIME}.document.main+xml"/><Override PartName="/word/settings.xml" ContentType="${MIME}.settings+xml"/><Override PartName="/word/styles.xml" ContentType="${MIME}.styles+xml"/></Types>`),
+      '_rels/.rels': strToU8(`<Relationships xmlns="${PACK}/relationships"><Relationship Id="doc" Type="${REL}/officeDocument" Target="word/document.xml"/></Relationships>`),
+      'word/_rels/document.xml.rels': strToU8(`<Relationships xmlns="${PACK}/relationships"><Relationship Id="t" Type="${REL}/settings" Target="settings.xml"/><Relationship Id="s" Type="${REL}/styles" Target="styles.xml"/></Relationships>`),
+      'word/styles.xml': strToU8(`<w:styles ${W}><w:docDefaults><w:rPrDefault><w:rPr><w:sz w:val="24"/></w:rPr></w:rPrDefault><w:pPrDefault/></w:docDefaults><w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/></w:style></w:styles>`),
+      'word/settings.xml': strToU8(`<w:settings ${W}><w:compat><w:compatSetting w:name="compatibilityMode" w:uri="http://schemas.microsoft.com/office/word" w:val="15"/></w:compat></w:settings>`),
+      'word/document.xml': strToU8(`<w:document ${W}><w:body>${body}<w:sectPr><w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="1000" w:right="1440" w:bottom="1000" w:left="1440" w:header="300" w:footer="300" w:gutter="0"/></w:sectPr></w:body></w:document>`),
+    });
+    return convertDocxToPdf(docx.buffer.slice(docx.byteOffset, docx.byteOffset + docx.byteLength), { loadFont });
+  };
+  const look = (font) => `<w:rPr><w:rFonts w:ascii="${font}" w:hAnsi="${font}" w:cs="${font}"/><w:sz w:val="24"/></w:rPr>`;
+  const run = (font, text) => `<w:r>${look(font)}<w:t xml:space="preserve">${text}</w:t></w:r>`;
+  const sym = (font, code) => `<w:r>${look('Arial')}<w:sym w:font="${font}" w:char="F0${code}"/></w:r>`;
+  const p = (...runs) => `<w:p><w:pPr><w:spacing w:after="0"/></w:pPr>${runs.join('')}</w:p>`;
+  const open = async (bytes) => pdfjs.getDocument({ data: new Uint8Array(bytes), verbosity: 0 }).promise;
+  const itemsOf = async (bytes, number = 1) => (await (await (await open(bytes)).getPage(number)).getTextContent()).items;
+  const linesOf = (items) => {
+    const lines = [];
+    for (const { str, transform, width } of items) {
+      if (!str.trim()) continue;
+      let line = lines.find((other) => Math.abs(other.y + transform[5]) < 1.2);
+      if (!line) lines.push((line = { y: -transform[5], from: transform[4], to: 0, text: '' }));
+      line.text += str;
+      line.to = Math.max(line.to, transform[4] + width);
+    }
+    return lines.sort((a, b) => a.y - b.y);
+  };
+  const plain = (items) => items.map(({ str }) => str).join('').replace(/\s/g, '');
+
+  // Symbol: the same signs whether inserted, typed as letters, or stored in the private area.
+  const maths = ['A3', 'B3', 'B9', '61', '62', 'AE', 'DE', 'D6', '22'].map((code) => sym('Symbol', code)).join('');
+  check('Word: tanda Symbol tampil sebagai tandanya, bukan bulatan', plain(await itemsOf(await wordPdf(p(maths)))), '≤≥≠αβ→⇒√∀');
+  const typed = linesOf(await itemsOf(await wordPdf(p(run('Symbol', 'abc 12')) + p(run('Symbol', '\uf061\uf062\uf063 \uf031\uf032')))));
+  check('Word: huruf biasa dalam huruf Symbol menjadi tanda, seperti di Word', typed.map(({ text }) => text.replace(/\s/g, '')), ['αβχ12', 'αβχ12']);
+
+  // Widths and pitches of the Windows fonts, as Word sets them.
+  const WIDTHS = {
+    Symbol: [['22', 0.713], ['61', 0.631], ['A3', 0.549], ['B3', 0.549], ['AE', 0.987], ['DE', 0.987], ['B7', 0.460], ['D6', 0.549]],
+    Wingdings: [['6E', 0.747], ['A8', 0.891], ['FC', 0.786], ['FE', 0.892], ['FD', 0.892], ['D8', 0.794], ['E0', 0.979], ['76', 0.891], ['2C', 1.171]],
+    'Wingdings 2': [['50', 0.766], ['52', 0.892], ['97', 0.554], ['A3', 0.891], ['51', 0.892], ['61', 1.000]],
+    'Wingdings 3': [['21', 0.891], ['7D', 0.530], ['84', 0.891]],
+    Webdings: [['63', 1.000], ['67', 1.000], ['21', 1.000]],
+  };
+  const off = [];
+  for (const [font, widths] of Object.entries(WIDTHS)) {
+    const items = await itemsOf(await wordPdf(p(run('Arial', 'nnmm')) + widths.map(([code]) => p(run('Arial', 'nn'), sym(font, code), run('Arial', 'mm'))).join('')));
+    // Only the letters at the line's own baseline: signs may be made of raised parts.
+    const lines = linesOf(items.filter(({ str }) => /nn|mm$/.test(str)));
+    widths.forEach(([code, width], at) => {
+      const wide = (lines[at + 1].to - lines[at + 1].from - lines[0].to + lines[0].from) / 12;
+      if (Math.abs(wide - width) > 0.005) off.push(`${font} ${code}: ${wide.toFixed(3)} bukan ${width}`);
+    });
+  }
+  checkThat('Word: tanda selebar aslinya di kelima huruf', off.length === 0, off.join(', '));
+
+  const pitches = [];
+  for (const [font, pitch] of [['Symbol', 14.7], ['Wingdings', 13.32], ['Wingdings 2', 12.65], ['Wingdings 3', 13.66], ['Webdings', 12]]) {
+    const at = (await itemsOf(await wordPdf(p(run(font, '\uf0b7')) + p(run(font, '\uf0b7')) + p(run('Arial', 'x')) + p(run(font, 'c')) + p(run('Arial', 'x'))))).filter(({ str }) => str === 'x').map(({ transform }) => transform[5]);
+    if (Math.abs(at[0] - at[1] - 13.8 - pitch) > 0.05) pitches.push(`${font} ${(at[0] - at[1] - 13.8).toFixed(2)} bukan ${pitch}`);
+  }
+  checkThat('Word: tinggi baris mengikuti huruf simbolnya', pitches.length === 0, pitches.join(', '));
+
+  // What is drawn: a tick in a box, arrows and shapes with no letters of their own.
+  const paths = async (body) => {
+    const page = await (await open(await wordPdf(body))).getPage(1);
+    const { fnArray } = await page.getOperatorList();
+    return { drawn: fnArray.filter((op) => op === pdfjs.OPS.constructPath).length, text: plain((await page.getTextContent()).items) };
+  };
+  const [box, ticked, arrowed, mailbox] = [await paths(p(sym('Wingdings', 'A8'))), await paths(p(sym('Wingdings', 'FE'))), await paths(p(sym('Wingdings', 'E0'))), await paths(p(sym('Wingdings', '2C')))];
+  check('Word: kotak, kotak centang, dan panah Wingdings digambar bentuknya', [box, ticked, arrowed], [{ drawn: 1, text: '' }, { drawn: 1, text: '✓' }, { drawn: 2, text: '' }]);
+  check('Word: gambar yang tak ada padanannya tetap tampil sebagai bulatan', mailbox, { drawn: 0, text: '•' });
+
+  // PowerPoint stores bullets as the letter that was typed.
+  const deck = new PptxGenJS();
+  deck.addSlide().addText('BUTIR', { x: 0.5, y: 0.5, w: 6, h: 4, fontFace: 'Calibri', fontSize: 18, bullet: true });
+  const zip = unzipSync(await deck.write({ outputType: 'uint8array' }));
+  const slide = 'ppt/slides/slide1.xml';
+  const bullets = [['Wingdings', 'ü'], ['Wingdings', 'Ø'], ['Wingdings', 'v'], ['Symbol', '·'], ['Wingdings', '•']];
+  zip[slide] = strToU8(strFromU8(zip[slide]).replace(/<a:p>.*<\/a:p>/s, bullets.map(([font, char]) => `<a:p><a:pPr marL="342900" indent="-342900"><a:buFont typeface="${font}" charset="2"/><a:buChar char="${char}"/></a:pPr><a:r><a:rPr lang="id-ID" sz="1800"/><a:t>x</a:t></a:r></a:p>`).join('')));
+  const pptx = zipSync(zip);
+  const shown = plain(await itemsOf(await convertPptxToPdf(pptx.buffer.slice(pptx.byteOffset, pptx.byteOffset + pptx.byteLength), { loadFont }))).replaceAll('x', '');
+  check('PowerPoint: butir ü Ø v · • tampil sebagai ✓ ➢ ❖ • ❿', shown, '✓➢❖•❿');
+}
+
 /* ====================================== Word and PowerPoint -> PDF: Aptos kerning */
 console.log('\nWord dan PowerPoint -> PDF — kerning Aptos');
 {

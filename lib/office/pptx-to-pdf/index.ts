@@ -73,6 +73,7 @@ export async function convertPptxToPdf(buffer: ArrayBuffer, options: PptxToPdfOp
     (index) => onProgress?.(2 + (index + 1) / pages.length, 3, `Menggambar slide ${index + 1}…`),
     options.resampleImage,
   );
+  await fonts.finish();
   onProgress?.(3, 3);
   return pdf.save({ useObjectStreams: true });
 }

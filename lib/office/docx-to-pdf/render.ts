@@ -162,12 +162,27 @@ async function draw(
         if (piece.parts) {
           const stretch = squeeze / 100;
           for (const part of piece.parts) {
+            if ('path' in part) {
+              page.drawSvgPath(part.path, {
+                x,
+                y: height - op.y,
+                scale: op.size / 1000,
+                color: part.stroke === undefined ? colour(op.color) : undefined,
+                opacity: op.opacity,
+                borderColor: part.stroke === undefined ? undefined : colour(op.color),
+                borderWidth: part.stroke === undefined ? undefined : part.stroke * 1000,
+                borderOpacity: op.opacity,
+              });
+              continue;
+            }
             const natural = part.face.drawnWidth(part.text, part.size);
             const pressed = ((natural > 0 ? part.width / natural : 1) * (part.turn ? 1 : stretch)) * 100;
+            const [left, base] = [x + part.x * op.size * stretch, height - op.y + part.y * op.size];
             page.pushOperators(pushGraphicsState(), setCharacterSqueeze(pressed));
+            if (part.flip) page.pushOperators(concatTransformationMatrix(-1, 0, 0, 1, left, base));
             page.drawText(part.text, {
-              x: x + part.x * op.size * stretch,
-              y: height - op.y + part.y * op.size,
+              x: part.flip ? 0 : left,
+              y: part.flip ? 0 : base,
               size: op.size * part.size,
               font: part.face.pdf,
               color: colour(op.color),
