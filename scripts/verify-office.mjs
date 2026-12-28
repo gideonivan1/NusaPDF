@@ -3123,6 +3123,61 @@ console.log('\nWord -> PDF — tabel mengambang');
       's1kata@2,72.0,54.4 s17kata@2,231.1,65.9 z@2,231.1,77.3',
       's1kata@1,72.0,318.9 s17kata@1,231.1,330.5 z@1,231.1,341.9'],
   ];
+  // A floating table low on a page: what fits below its text decides, wherever it goes.
+  const few = words('s', 12);
+  /** A table whose cells on the left have so many paragraphs, numbered through. */
+  const stacked = (place, counts, first, row) => {
+    let number = 0;
+    const cells = counts.map((count) => [Array.from({ length: count }, () => p(`a${++number}`)).join(''), p('b')]);
+    const made = table(place, 0, { cells, row });
+    return first ? made.replace('<w:trPr></w:trPr>', `<w:trPr>${first}</w:trPr>`) : made;
+  };
+  const heading = '<w:tblHeader/>';
+  const LOW = `${MARGIN} tblpX=1 tblpY=300`;
+  const low = [
+    ['yang tidak muat di bawah jangkarnya', lines(20) + table(LOW, 4) + few + z,
+      's1kata@2,72.0,54.4 z@2,231.5,65.9 a1@2,77.7,69.9 a4@2,77.7,105.9',
+      'a1@1,72.0,69.9 a3@1,72.0,93.9 a4@2,72.0,54.9 s1kata@2,225.9,54.4 s12kata@2,225.9,65.9 z@2,72.0,77.3'],
+    ['yang pas muat di bawah jangkarnya', lines(19) + table(LOW, 4) + few + z,
+      'a1@1,77.7,69.9 a4@1,77.7,105.9 s1kata@1,72.0,307.4 z@1,72.0,318.9',
+      'a1@1,72.0,69.9 a4@1,72.0,105.9 s1kata@1,72.0,307.4 z@1,72.0,318.9'],
+    ['yang diletakkan di bawah jangkarnya', lines(20) + table(`${MARGIN} tblpX=1 tblpY=5500`, 4) + few + z,
+      'a1@1,77.7,329.9 a2@1,77.7,341.9 a3@2,77.7,54.9 s1kata@2,231.5,54.4 a4@2,77.7,66.9 s12kata@2,231.5,65.9 z@2,231.5,77.3',
+      'a1@1,72.0,329.9 a3@1,72.0,353.9 a4@2,72.0,54.9 s1kata@2,225.9,54.4 s12kata@2,225.9,65.9 z@2,72.0,77.3'],
+    ['di dasar margin', lines(20) + table(`${MARGIN} tblpX=1 tblpYSpec=bottom`, 4) + few + z,
+      'a1@1,77.7,323.4 a3@1,77.7,347.4 a4@2,77.7,54.9 s1kata@2,231.5,54.4 s12kata@2,231.5,65.9 z@2,72.0,77.3',
+      'a1@1,72.0,323.4 a3@1,72.0,347.4 a4@2,72.0,54.9 s1kata@2,225.9,54.4 s12kata@2,225.9,65.9 z@2,72.0,77.3'],
+    ['yang naik dari teksnya', lines(20) + table(`${TEXT} tblpX=1 tblpY=-2000`, 4) + few + z,
+      'a1@2,77.7,9.8 a4@2,77.7,45.9 s1kata@2,231.5,54.4 s12kata@2,72.0,65.9 z@2,72.0,77.3',
+      'a1@2,72.0,9.8 a4@2,72.0,45.9 s1kata@2,225.9,54.4 s12kata@2,72.0,65.9 z@2,72.0,77.3'],
+    ['beserta "Keep with next" di atasnya', lines(19) + set('k', 2, '<w:keepNext/>') + table(LOW, 4) + few + z,
+      'k1kata@2,72.0,54.4 s1kata@2,231.5,65.9 a1@2,77.7,69.9 s12kata@2,231.5,77.3 z@2,231.5,88.8 a4@2,77.7,105.9',
+      'a1@1,72.0,69.9 a3@1,72.0,93.9 k1kata@1,72.0,307.4 a4@2,72.0,54.9 s1kata@2,225.9,54.4 s12kata@2,225.9,65.9 z@2,72.0,77.3'],
+    ['dua yang seletak dihitung bersama', lines(19) + table(LOW, 3) + table(LOW, 3, { name: 'e' }) + few + z,
+      's1kata@2,72.0,54.4 z@2,231.5,65.9 a1@2,77.7,69.9 a3@2,77.7,93.9 e1@2,77.7,105.9 e3@2,77.7,129.9',
+      'a1@1,72.0,69.9 a3@1,72.0,93.9 e1@1,72.0,105.9 e2@2,72.0,54.9 s1kata@2,225.9,54.4 e3@2,72.0,66.9 s12kata@2,225.9,65.9 z@2,225.9,77.3'],
+    ['dengan baris utuh yang tidak muat', lines(18) + stacked(LOW, [1, 5], '', '<w:cantSplit/>') + few + z,
+      's1kata@2,72.0,54.4 z@2,231.5,65.9 a1@2,77.7,69.9 a6@2,77.7,127.8',
+      'a1@1,72.0,69.9 a2@2,72.0,54.9 s1kata@2,225.9,54.4 s12kata@2,225.9,65.9 z@2,225.9,77.3 a6@2,72.0,100.8'],
+    ['dengan baris pertama yang tidak muat', lines(22) + stacked(LOW, [3, 1], '', '<w:cantSplit/>') + few + z,
+      's1kata@2,72.0,54.4 z@2,231.5,65.9 a1@2,77.7,69.9 a4@2,77.7,104.8',
+      'a1@1,72.0,69.9 a3@1,72.0,92.8 a4@2,72.0,54.9 s1kata@2,225.9,54.4 s12kata@2,225.9,65.9 z@2,72.0,77.3'],
+    ['yang lebih tinggi dari halaman', lines(3) + table(LOW, 30) + few + z,
+      'a1@2,77.7,69.9 a24@2,77.7,345.8 a25@3,77.7,54.9 s1kata@3,231.5,54.4 s12kata@3,231.5,65.9 z@3,231.5,77.3 a30@3,77.7,114.9',
+      'a1@1,72.0,69.9 a19@1,72.0,285.8 a20@2,72.0,54.9 s1kata@2,225.9,54.4 s12kata@2,225.9,65.9 z@2,225.9,77.3 a30@2,72.0,174.9'],
+    ['dengan letak di atas tepi kertas', table(`${PAGE} tblpX=1440 tblpY=-600`, 2) + few + z,
+      'a1@1,77.7,9.8 a2@1,77.7,21.8 s1kata@1,72.0,88.8 z@1,72.0,100.3',
+      'a1@1,72.0,9.8 a2@1,72.0,21.8 s1kata@1,72.0,88.8 z@1,72.0,100.3'],
+    ['dengan baris judul yang lebih tinggi dari halaman', lines(3) + stacked(LOW, [29, 2], heading) + few + z,
+      'a1@2,77.7,69.9 a25@2,77.7,345.8 a26@3,77.7,54.9 s1kata@3,231.5,54.4 s12kata@3,231.5,65.9 z@3,231.5,77.3 a31@3,77.7,112.8',
+      'a1@1,72.0,69.9 a29@1,72.0,391.9 a30@2,72.0,54.9 s1kata@2,225.9,54.4 a31@2,72.0,66.4 s12kata@2,225.9,65.9 z@2,225.9,77.3'],
+    ['yang diletakkan dari teks, baris judulnya lebih tinggi dari halaman', lines(3) + stacked(`${TEXT} tblpX=1 tblpY=300`, [34, 2], heading) + few + z,
+      'a1@2,77.7,69.9 a25@2,77.7,345.9 a26@3,77.7,54.9 s1kata@3,231.5,54.4 s12kata@3,231.5,65.9 z@3,231.5,77.3 a36@3,77.7,170.3',
+      'a1@2,72.0,17.9 a34@2,72.0,397.4 a35@3,72.0,54.9 s1kata@3,225.9,54.4 a36@3,72.0,66.4 s12kata@3,225.9,65.9 z@3,225.9,77.3'],
+    ['biasa dengan baris judul yang lebih tinggi dari halaman', lines(3) + stacked('', [29, 2], heading) + few + z,
+      'a1@2,77.7,54.9 a26@2,77.7,342.5 a27@3,77.7,54.9 a31@3,77.7,101.3 s1kata@3,72.0,113.3 z@3,72.0,124.8',
+      'a1@2,72.0,54.9 a29@2,72.0,376.9 a30@3,72.0,54.9 a31@3,72.0,66.4 s1kata@3,72.0,78.4 z@3,72.0,89.9'],
+  ];
   const chrome = [
     ['di kepala halaman tidak mendorong isi', table(`${PAGE} tblpX=3000 tblpY=500`, 2) + p('kepala'), '',
       'a1@1,155.7,34.8 kepala@1,72.0,24.4 atas1@1,72.0,65.9 s1kata@1,72.0,88.9 s17kata@1,72.0,100.4 s31kata@1,72.0,111.9'],
@@ -3175,6 +3230,8 @@ console.log('\nWord -> PDF — tabel mengambang');
     list.forEach((entry, index) => checkPlaces(`tabel mengambang (${name}): ${entry[0]}`, pages[index], entry[column]));
     const others = grouped(await read(documentOf(opened(alongside), mode)));
     alongside.forEach((entry, index) => checkPlaces(`di samping objek (${name}): ${entry[0]}`, others[index], entry[column]));
+    const lower = grouped(await read(documentOf(opened(low), mode)));
+    low.forEach((entry, index) => checkPlaces(`tabel di dekat kaki halaman (${name}): ${entry[0]}`, lower[index], entry[column]));
   }
   // Nothing gets lost where a floating table in a cell, text before and after it, and the page's end meet.
   const upright = 'vertAnchor=text horzAnchor=text tblpX=273 tblpYSpec=top';
