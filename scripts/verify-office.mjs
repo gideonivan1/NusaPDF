@@ -3572,6 +3572,7 @@ console.log('\nPDF -> Word — setiap halaman tetap satu halaman');
     const xml = strFromU8(files['word/document.xml']);
     return {
       xml,
+      files,
       loaded,
       tables: (xml.match(/<w:tbl>/g) ?? []).length,
       pictures: (xml.match(/<w:drawing>/g) ?? []).length,
@@ -3641,6 +3642,83 @@ console.log('\nPDF -> Word — setiap halaman tetap satu halaman');
   const table = await convert(grid);
   check('tabel dari kotak dengan pojok terbuka tetap tabel', [table.tables, table.pictures], [1, 0]);
   checkThat('tabel di ujung dokumen tidak memicu halaman kosong', /<\/w:tbl><w:p><w:pPr>(?:(?!<\/w:p>).)*w:line="\d{1,2}" w:lineRule="exact"/.test(table.xml), table.xml.slice(-700));
+
+  // Word's "space between cells": every cell a box of its own, a frame around them all.
+  const spaced = (gap, framed = true) => ({ text, box }) => {
+    const [xs, widths] = [[72, 122, 322], [50, 200, 100]];
+    text('Capaian per keluaran:', 72, 80);
+    if (framed) box(72 - gap / 2, 100 - gap / 2, 422 + gap / 2, 175 + gap / 2);
+    for (let row = 0; row < 3; row++) {
+      for (const [column, x] of xs.entries()) {
+        box(x + gap / 2, 100 + row * 25 + gap / 2, x + widths[column] - gap / 2, 125 + row * 25 - gap / 2);
+        text(`Isi${row}${column}`, x + 8, 117 + row * 25);
+      }
+    }
+    text('Sesudah tabel.', 72, 210);
+  };
+  for (const [gap, framed] of [[1.7, true], [1.7, false], [3, true], [6, true], [6, false]]) {
+    const { tables, pictures, words, xml } = await convert(spaced(gap, framed));
+    const once = [0, 1, 2].every((row) => [0, 1, 2].every((column) => words.split(`Isi${row}${column}`).length === 2));
+    checkThat(`tabel berjarak antarsel ${gap} pt ${framed ? 'berbingkai' : 'tanpa bingkai'}: satu tabel, tanpa salinan gambar`, tables === 1 && pictures === 0 && once && (xml.match(/<w:tc>/g) ?? []).length === 9, `${tables} tabel, ${pictures} gambar, ${(xml.match(/<w:tc>/g) ?? []).length} sel: ${words}`);
+  }
+  // A form's boxes stand apart too, but not evenly.
+  const form = await convert(({ text, box }) => {
+    for (const [x0, y0, x1, y1] of [[72, 100, 172, 120], [178, 100, 300, 120], [72, 124, 140, 160], [147, 123, 300, 150]]) box(x0, y0, x1, y1);
+    text('Formulir', 72, 80);
+  });
+  check('kotak formulir yang jaraknya tidak seragam bukan tabel', form.tables, 0);
+  const spacedPage = await readPageContent(await (await convert(spaced(1.7))).loaded.getPage(1), pdfjs.OPS);
+  check('Excel: tabel berjarak antarsel terbaca utuh', readRuledTables(spacedPage)?.tables.map(({ rowCount, columns }) => [rowCount, columns.length - 1]), [[3, 3]]);
+
+  /* Footers: a cover and contents without one, then "Laporan | 1" … "Laporan | 12". */
+  const subjects = ['Anggaran', 'Kinerja', 'Sanitasi', 'Air minum', 'Gedung', 'Kawasan', 'Risiko', 'Reviu', 'Kesimpulan', 'Lampiran', 'Absensi', 'Rekap'];
+  const report = (place) => [
+    ({ text }) => text('Laporan bulanan', 72, 300),
+    ({ text }) => text('Daftar isi', 72, 90),
+    ...subjects.map((subject, index) => ({ text, font }) => {
+      text(`${subject} dibahas pada halaman ini sampai selesai, dengan kalimat yang cukup panjang.`, 72, 90);
+      const words = `Laporan | ${index + 1}`;
+      text(words, place(font.widthOfTextAtSize(words, 11)), 800);
+    }),
+  ];
+  const footerOf = async (place) => {
+    const { xml, files } = await convert(...report(place));
+    const footers = Object.entries(files).filter(([name]) => /word\/footer\d+\.xml/.test(name)).map(([, data]) => strFromU8(data)).filter((part) => part.includes('Laporan'));
+    return { xml, footers };
+  };
+  const rightEdge = 595 - 72;
+  const ended = await footerOf((width) => rightEdge - width);
+  checkThat('footer rata kanan tetap rata kanan, jadi nomor dua angka tidak patah', ended.footers.length === 1 && /<w:jc w:val="(right|end)"\/>/.test(ended.footers[0]), ended.footers.join('\n'));
+  const middle = await footerOf((width) => (595 - width) / 2);
+  checkThat('footer di tengah tetap di tengah', middle.footers.length === 1 && /<w:jc w:val="center"\/>/.test(middle.footers[0]), middle.footers.join('\n'));
+  const begun = await footerOf(() => 72);
+  checkThat('footer rata kiri boleh melewati tepi kanan, tidak patah', begun.footers.length === 1 && !/<w:jc /.test(begun.footers[0]) && /<w:ind [^>]*w:right="-\d+"/.test(begun.footers[0]), begun.footers.join('\n'));
+  const parts = ended.xml.match(/<w:sectPr>.*?<\/w:sectPr>/g) ?? [];
+  checkThat('sampul dan daftar isi tanpa footer jadi bagian sendiri, penomoran mulai dari 1 sesudahnya', parts.length === 2 && /<w:pgNumType w:start="1"\/>/.test(parts[1]), parts.join('\n'));
+
+  /* A paragraph set past the right margin keeps the room it was set in. */
+  const wide = await convert(({ page, font }) => {
+    const line = (words, y, right) => {
+      const parts = words.split(' ');
+      const natural = parts.reduce((sum, word) => sum + font.widthOfTextAtSize(word, 11), 0);
+      const space = right === undefined ? font.widthOfTextAtSize(' ', 11) : (right - 72 - natural) / (parts.length - 1);
+      let x = 72;
+      for (const word of parts) {
+        page.drawText(word, { x, y: 842 - y, size: 11, font });
+        x += font.widthOfTextAtSize(word, 11) + space;
+      }
+    };
+    const words = 'Hasil pemantauan dan evaluasi internal yang dilakukan secara berkala menunjukkan capaian';
+    for (let paragraph = 0; paragraph < 4; paragraph++) {
+      for (let row = 0; row < 3; row++) line(words, 90 + paragraph * 60 + row * 14, 523);
+      line('kinerja yang membaik.', 90 + paragraph * 60 + 42);
+    }
+    for (let row = 0; row < 3; row++) line(words, 340 + row * 14, 528);
+    line('kinerja yang melebar.', 382);
+  });
+  const paragraphs = wide.xml.match(/<w:p>.*?<\/w:p>/g).filter((part) => part.includes('Hasil'));
+  const rightIndents = paragraphs.map((part) => Number(/<w:ind [^>]*w:right="(-?\d+)"/.exec(part)?.[1] ?? 0) / 20);
+  checkThat('paragraf yang melewati margin kanan mempertahankan lebarnya', rightIndents.length === 5 && rightIndents.slice(0, 4).every((value) => Math.abs(value) < 1) && Math.abs(rightIndents[4] + 5) < 0.6, rightIndents.join(' '));
 
   const gap = await convert(({ text }) => text('Halaman pertama.', 72, 90), () => {}, ({ text }) => text('Halaman ketiga.', 72, 90));
   check('halaman kosong di tengah tetap dihitung', (gap.xml.match(/<w:pageBreakBefore\/>|<w:br w:type="page"\/>/g) ?? []).length, 2);

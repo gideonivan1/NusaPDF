@@ -210,7 +210,7 @@ export function buildDocx(
       pageBreakBefore: pageBreak || undefined,
       indent: {
         left: twips(block.indentLeft),
-        right: Math.abs(block.indentRight) > 0.25 && !(stretch && block.indentRight < 0) ? twips(block.indentRight) : undefined,
+        right: Math.abs(block.indentRight) > 0.25 && !(stretch && block.indentRight < 0 && block.lineCount === 1) ? twips(block.indentRight) : undefined,
         firstLine: firstLine > 0.5 ? twips(firstLine) : undefined,
         hanging: firstLine < -0.5 ? twips(-firstLine) : undefined,
       },
@@ -527,9 +527,23 @@ export function buildDocx(
       if (!part) return undefined;
       const paragraphs = part.paragraphs.map((paragraph, index) => {
         const ruleAbove = kind === 'footer' && index === 0 && part.rule;
+        const contentRight = model.pageWidth - model.margins.right;
+        // A line that ends at the margin was set from there, though every page
+        // number so far happened to be as wide.
+        const atMargin = Math.abs(paragraph.right - contentRight) <= 1.5 && paragraph.indentLeft > model.pageWidth / 2;
+        const align = paragraph.align === 'left' && paragraph.tabs.length === 0 && atMargin ? 'right' : paragraph.align;
+        const off = paragraph.indentLeft + paragraph.right - contentLeft - contentRight;
         return new Paragraph({
           children: paragraph.runs.flatMap(textRun),
-          indent: { left: twips(paragraph.indentLeft - contentLeft) },
+          alignment: align === 'left' ? undefined : alignment(align),
+          // On the left it may run on into the margin: a wider number that wraps
+          // makes the footer a line taller, and every page a line shorter.
+          indent:
+            align === 'right'
+              ? { right: twips(contentRight - paragraph.right) }
+              : align === 'center'
+                ? { left: twips(Math.max(0, off)), right: twips(Math.max(0, -off)) }
+                : { left: twips(paragraph.indentLeft - contentLeft), right: twips(-model.margins.right) },
           tabStops: paragraph.tabs.length
             ? tabStops({ tabs: paragraph.tabs.map((tab) => ({ ...tab, position: tab.position - contentLeft })) })
             : undefined,

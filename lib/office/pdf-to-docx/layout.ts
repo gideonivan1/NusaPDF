@@ -552,11 +552,18 @@ function detectChrome(pages: PageContent[], order: number[]): Chrome {
           }
         });
 
+        // A number of two digits moves the edge that is not the one it is set from.
+        const { key } = repeatOf(items.find((item) => item.line === line)!)!;
+        const rects = [...perPage.values()].flat().filter((item) => item.repeats.some((repeat) => repeat.key === key)).map(({ rect }) => rect);
+        const steady = (of: (rect: Rect) => number) => Math.max(...rects.map(of)) - Math.min(...rects.map(of)) <= 1;
+        const align = segments.length > 1 || steady((rect) => rect.x0) ? 'left' : steady((rect) => rect.x1) ? 'right' : steady((rect) => rect.x0 + rect.x1) ? 'center' : 'left';
+
         return {
           runs,
           tabs,
           indentLeft: left,
-          align: 'left' as const,
+          right: segments.at(-1)?.x1 ?? line.x1,
+          align,
           baseline: line.baseline,
           lineHeight: line.size * 1.2,
         };
@@ -729,8 +736,111 @@ function isDiagram(rules: RuleSegment[], rect: Rect, arrowheads: Shape[]): boole
   );
 }
 
+/** Widest gap between the cells of a table that sets them apart, in points. */
+const CELL_GAP = 8;
+
+/** Four lines around a cell, by the middle of each. */
+interface Box extends Rect {
+  segments: RuleSegment[];
+}
+
+/** The box these lines draw, all four sides and nothing within it, or null. */
+function boxOf(segments: RuleSegment[]): Box | null {
+  const across = segments.filter(({ orientation }) => orientation === 'h').map(({ position }) => position);
+  const down = segments.filter(({ orientation }) => orientation === 'v').map(({ position }) => position);
+  if (across.length < 2 || down.length < 2) return null;
+  const box = { x0: Math.min(...down), x1: Math.max(...down), y0: Math.min(...across), y1: Math.max(...across), segments };
+  if (width(box) < 6 || height(box) < 6) return null;
+  // Shading comes with thin strips of its own just inside the line.
+  const onSide = ({ orientation, position }: RuleSegment) =>
+    (orientation === 'h' ? [box.y0, box.y1] : [box.x0, box.x1]).some((side) => Math.abs(side - position) <= 1);
+  if (!segments.every(onSide)) return null;
+  const drawn =
+    [box.y0, box.y1].every((y) => findBorder(segments, 'h', y, box.x0, box.x1)) &&
+    [box.x0, box.x1].every((x) => findBorder(segments, 'v', x, box.y0, box.y1));
+  return drawn ? box : null;
+}
+
+/**
+ * Word can set the cells of a table apart, each in a box of its own, often
+ * with a frame around them all. Moving the lines on either side of a gap to
+ * the middle of it makes that a table like any other; left alone, the cells
+ * would be so many little drawings.
+ */
+function closeCellGaps(segments: RuleSegment[]): RuleSegment[] {
+  const uf = new UnionFind(segments.length);
+  const rects = segments.map(segmentRect);
+  for (let i = 0; i < segments.length; i++) {
+    for (let j = i + 1; j < segments.length; j++) if (touches(rects[i], rects[j], 0.6)) uf.join(i, j);
+  }
+  const boxes = uf
+    .groups()
+    .map((group) => boxOf(group.map((index) => segments[index])))
+    .filter((box) => box !== null);
+  if (boxes.length < 4) return segments;
+
+  const gapBetween = (a: Rect, b: Rect): number | null => {
+    const x = Math.max(a.x0, b.x0) - Math.min(a.x1, b.x1);
+    const y = Math.max(a.y0, b.y0) - Math.min(a.y1, b.y1);
+    if (x > 0 && x <= CELL_GAP && -y >= Math.min(height(a), height(b)) * 0.6) return x;
+    if (y > 0 && y <= CELL_GAP && -x >= Math.min(width(a), width(b)) * 0.6) return y;
+    return null;
+  };
+  const beside = new UnionFind(boxes.length);
+  const gaps: { box: Box; gap: number }[] = [];
+  for (let i = 0; i < boxes.length; i++) {
+    for (let j = i + 1; j < boxes.length; j++) {
+      const gap = gapBetween(boxes[i], boxes[j]);
+      if (gap === null) continue;
+      beside.join(i, j);
+      gaps.push({ box: boxes[i], gap });
+    }
+  }
+
+  const moved = new Map<RuleSegment, RuleSegment>();
+  for (const group of beside.groups()) {
+    const cells = group.map((index) => boxes[index]);
+    const own = gaps.filter(({ box }) => cells.includes(box)).map(({ gap }) => gap);
+    const gap = median(own);
+    const outer = cells.map((cell): Rect => cell).reduce(union);
+    // The same gap everywhere and no hole anywhere: boxes on a form are not so neat.
+    if (cells.length < 4 || own.some((value) => Math.abs(value - gap) > 1)) continue;
+    if (cells.every(({ x0 }) => Math.abs(x0 - outer.x0) <= 1) || cells.every(({ y0 }) => Math.abs(y0 - outer.y0) <= 1)) continue;
+    const covered = cells.reduce((sum, cell) => sum + area(expand(cell, gap / 2)), 0);
+    if (covered < area(expand(outer, gap / 2)) * 0.95) continue;
+
+    const frame = boxes.find(
+      (box) => !cells.includes(box) && contains(box, outer.x0, outer.y0) && contains(box, outer.x1, outer.y1) && contains(expand(outer, CELL_GAP), box.x0, box.y0) && contains(expand(outer, CELL_GAP), box.x1, box.y1),
+    );
+    const edge = frame ?? outer;
+    for (const cell of cells) {
+      const to: Rect = {
+        x0: cell.x0 - outer.x0 <= 1 ? edge.x0 : cell.x0 - gap / 2,
+        x1: outer.x1 - cell.x1 <= 1 ? edge.x1 : cell.x1 + gap / 2,
+        y0: cell.y0 - outer.y0 <= 1 ? edge.y0 : cell.y0 - gap / 2,
+        y1: outer.y1 - cell.y1 <= 1 ? edge.y1 : cell.y1 + gap / 2,
+      };
+      for (const segment of cell.segments) {
+        const flat = segment.orientation === 'h';
+        const [low, high, start, end] = flat ? [cell.y0, cell.y1, cell.x0, cell.x1] : [cell.x0, cell.x1, cell.y0, cell.y1];
+        const [newLow, newHigh, newStart, newEnd] = flat ? [to.y0, to.y1, to.x0, to.x1] : [to.x0, to.x1, to.y0, to.y1];
+        const first = segment.position - low <= high - segment.position;
+        moved.set(segment, {
+          ...segment,
+          position: first ? newLow : newHigh,
+          start: segment.start - start <= 1 ? newStart : segment.start,
+          end: end - segment.end <= 1 ? newEnd : segment.end,
+          // A strip of shading is no line, and must not lend the border its colour.
+          thickness: Math.abs(segment.position - (first ? low : high)) > 0.25 ? 0 : segment.thickness,
+        });
+      }
+    }
+  }
+  return moved.size > 0 ? segments.map((segment) => moved.get(segment) ?? segment) : segments;
+}
+
 function findTables(shapes: Shape[]): { tables: TableCandidate[]; used: Set<Shape>; diagrams: Rect[] } {
-  const segments = shapes.flatMap(toRuleSegments);
+  const segments = closeCellGaps(shapes.flatMap(toRuleSegments));
   const used = new Set<Shape>();
   const diagrams: Rect[] = [];
   if (segments.length < 4) return { tables: [], used, diagrams };
@@ -1163,6 +1273,11 @@ function finishParagraph(
         indentRight = Math.max(0, container.right - maxRight - 1.5);
       }
     }
+
+    // Lines set past the edge need the same room in Word, or each loses its
+    // last word to the next and the paragraph comes out longer.
+    const furthest = Math.max(...lines.map((line) => line.x1));
+    if (lines.length > 1 && align !== 'center' && furthest - container.right > 1) indentRight = container.right - furthest;
   }
 
   /* ------------------------------------------------- table of contents */
@@ -1200,7 +1315,7 @@ function finishParagraph(
     if (slack < 24) indentRight = Math.min(indentRight, slack - 12);
   }
 
-  const goesOn = !paragraph.tabbed && !leader && (align === 'justify' || (align === 'left' && lines.length === 1)) && Math.abs(last.x1 - container.right) <= 3;
+  const goesOn = !paragraph.tabbed && !leader && (align === 'justify' || (align === 'left' && lines.length === 1)) && Math.abs(last.x1 - container.right + (lines.length > 1 ? Math.min(0, indentRight) : 0)) <= 3;
 
   return {
     kind: 'paragraph',
@@ -2143,12 +2258,13 @@ export function analyzeSections(pages: PageContent[]): DocumentModel[] {
   }
 
   const models = papers.map((paper) => analyzeDocument(paper, order));
+  const starts = models.map(({ footer, header, pages: own, firstPageNumber }) => [footer, header].map((part) => lateStart(part, own, firstPageNumber)));
   const sections: { paper: number; model: DocumentModel }[] = [];
   pages.forEach((page, index) => {
     const paper = papers.findIndex((candidates) => candidates.includes(page));
     const analysed = models[paper].pages[papers[paper].indexOf(page)];
     const current = sections.at(-1);
-    if (current?.paper === paper) current.model.pages.push(analysed);
+    if (current?.paper === paper && !starts[paper].includes(page.pageNumber)) current.model.pages.push(analysed);
     else {
       sections.push({
         paper,
@@ -2156,7 +2272,24 @@ export function analyzeSections(pages: PageContent[]): DocumentModel[] {
       });
     }
   });
-  return sections.map(({ model }) => model);
+  return sections.map(({ paper, model }) => {
+    const carried = (part: FooterModel | undefined, start: number | undefined) =>
+      start !== undefined && model.pages.every(({ pageNumber }) => pageNumber < start) ? undefined : part;
+    const [footer, header] = starts[paper];
+    return { ...model, footer: carried(model.footer, footer), header: carried(model.header, header) };
+  });
+}
+
+/**
+ * The page a section of its own has to start on because the footer or header
+ * does: the cover and contents before it have none, or are not counted. A
+ * single first page that merely lacks it needs no section; Word can leave it off.
+ */
+function lateStart(part: FooterModel | undefined, pages: PageModel[], firstPageNumber: number): number | undefined {
+  if (!part) return undefined;
+  const before = pages.findIndex(({ pageNumber }) => part.pages.includes(pageNumber));
+  const numbered = part.paragraphs.some(({ runs }) => runs.some((run) => run.pageField));
+  return before > 1 || (before === 1 && numbered && firstPageNumber < 1) ? pages[before].pageNumber : undefined;
 }
 
 export function analyzeDocument(contents: PageContent[], order = contents.map((page) => page.pageNumber)): DocumentModel {

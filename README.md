@@ -98,10 +98,12 @@ PDF → Word adalah pengecualian kedua, dan satu-satunya yang menjaga **tata let
 2. **`layout.ts`** mengenali footer/header yang berulang di tiap halaman, membangun ulang tabel dari garis tepinya (sel gabungan, batas per sisi, arsiran), mengelompokkan gambar dan diagram, memisahkan konten berdampingan (XY-cut), lalu membentuk paragraf: perataan, indentasi, daftar dengan indentasi gantung, daftar isi bertitik, dan spasi baris terukur.
 3. **`write-docx.ts`** menulis .docx yang menempatkan tiap elemen di posisinya. Word tidak punya posisi absolut untuk teks mengalir, jadi posisi dicapai lewat spasi baris "exactly" dan jarak antarparagraf. Konstanta di sana **diukur terhadap Word**, bukan diambil dari spesifikasi — misalnya baseline berada di 0,8 × tinggi baris, dan space-before dibuang setelah page break.
 
-Tiga keputusan yang tidak kelihatan dari hasilnya:
+Lima keputusan yang tidak kelihatan dari hasilnya:
 
 - **Lebar kolom teks harus tepat sampai sepersekian poin.** Terukur: pada lebar 451,2pt Word memotong baris persis seperti PDF, pada 451,64pt satu kata tambahan naik dan seluruh paragraf mengalir ulang. Karena itu margin diambil dari tepi baris rata kanan-kiri yang paling umum, lalu dibulatkan ke satuan yang dipakai Word (0,1 cm / 0,05 in).
 - **Potongan halaman mengikuti PDF, bukan Word.** Paragraf atau tabel yang terpotong di akhir halaman tetap dua bagian. Menyambungnya menyerahkan paginasi ke Word, yang widow control dan kapasitas halamannya tidak sama dengan aplikasi pembuat PDF — potongannya bergeser satu baris dan semua halaman sesudahnya ikut bergeser.
+- **Footer yang patah memendekkan semua halaman.** Nomor halaman rata kanan atau tengah dikenali dari tepi yang diam sewaktu nomornya melebar, lalu ditulis dengan perataan itu. Sampul dan daftar isi tanpa footer menjadi *section* tersendiri, sehingga penomoran sesudahnya mulai dari angka yang sama dengan di PDF.
+- **Tabel dengan *cell spacing*** tampil di PDF sebagai kotak-kotak lepas. Kotak yang jaraknya seragam dan menutup seluruh bidangnya disatukan menjadi tabel biasa bergaris tunggal; kotak lain, seperti isian formulir, dibiarkan.
 - **Gambar dipotong dari render halaman, bukan diekstrak dari stream-nya.** Hasilnya persis seperti yang dilihat pembaca: mask, ruang warna, clipping, gambar yang saling menumpuk, dan diagram vektor beserta labelnya semuanya benar.
 
 Batas yang dinyatakan di panel alat: halaman yang didominasi gambar dengan teks di atasnya (sampul) dibawa sebagai satu gambar penuh, demikian pula diagram dan teks yang menempel di atas gambar.

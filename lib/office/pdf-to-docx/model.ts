@@ -133,7 +133,9 @@ export interface FooterModel {
   paragraphs: {
     runs: (StyledRun & { pageField?: boolean })[];
     tabs: TabStop[];
+    /** Edges of the line, in points on the page. */
     indentLeft: number;
+    right: number;
     align: ParagraphBlock['align'];
     baseline: number;
     lineHeight: number;
