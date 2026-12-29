@@ -5,7 +5,8 @@
 // pdf.js is loaded. The worker gets the same polyfill prepended at copy time.
 import './uint8-polyfill';
 import type { PDFDocumentLoadingTask, PDFDocumentProxy } from 'pdfjs-dist';
-import type { PageGeometry } from '@/lib/edit/write';
+import type { Area } from '@/lib/edit/erase/pictures';
+import type { PageGeometry } from '@/lib/edit/geometry';
 import { NusaError } from '@/lib/errors';
 import { uprightRotation, withoutControls } from './page-content';
 
@@ -404,6 +405,51 @@ export async function getLoadedDocument(id: string) {
   if (!cached) throw new NusaError('E_UNKNOWN', `Dokumen ${id} belum dimuat`);
   const pdfjs = await loadPdfjs();
   return { doc: cached.doc, OPS: pdfjs.OPS as unknown as Record<string, number> };
+}
+
+/** Opens a file only just made, for as long as `use` takes. */
+export async function withDocument<T>(bytes: Uint8Array, use: (doc: PDFDocumentProxy) => Promise<T>): Promise<T> {
+  const { getDocument } = await loadPdfjs();
+  const task = getDocument({ data: bytes.slice(), wasmUrl: '/pdfjs-wasm/' });
+  try {
+    return await use(await task.promise);
+  } finally {
+    void task.destroy();
+  }
+}
+
+/** A whole page as a JPEG, not turned and without its comments, with some areas painted over. */
+export async function pictureOfPage(id: string, pageNumber: number, areas: Area[]): Promise<Uint8Array> {
+  const cached = documentCache.get(id);
+  if (!cached) throw new NusaError('E_UNKNOWN', `Dokumen ${id} belum dimuat`);
+  const page = await cached.doc.getPage(pageNumber);
+  const [x0, y0, x1, y1] = page.view;
+  const longest = Math.max(x1 - x0, y1 - y0) * page.userUnit;
+  // 300 dots to the inch, like a scan, unless the sheet is a very large one.
+  const viewport = page.getViewport({ scale: Math.min(300 / 72, 5000 / longest), rotation: 0 });
+
+  const canvas = document.createElement('canvas');
+  canvas.width = Math.round(viewport.width);
+  canvas.height = Math.round(viewport.height);
+  const context = canvas.getContext('2d', { alpha: false });
+  if (!context) throw new NusaError('E_UNKNOWN', 'Canvas 2D tidak tersedia');
+  context.fillStyle = '#ffffff';
+  context.fillRect(0, 0, canvas.width, canvas.height);
+  await page.render({ canvas, canvasContext: context, viewport, annotationMode: 0 }).promise;
+
+  context.resetTransform();
+  const [across, down] = [canvas.width / (x1 - x0), canvas.height / (y1 - y0)];
+  for (const area of areas) {
+    // Outwards to whole pixels, or a shade of what was there would stay at the edge.
+    const [left, top] = [Math.floor((area.x0 - x0) * across), Math.floor((y1 - area.y1) * down)];
+    context.fillStyle = area.color;
+    context.fillRect(left, top, Math.ceil((area.x1 - x0) * across) - left, Math.ceil((y1 - area.y0) * down) - top);
+  }
+  const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, 'image/jpeg', 0.9));
+  canvas.width = 0;
+  canvas.height = 0;
+  if (!blob) throw new NusaError('E_OOM', 'Gagal membuat gambar halaman');
+  return new Uint8Array(await blob.arrayBuffer());
 }
 
 export function closeDocument(id: string): void {

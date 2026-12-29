@@ -1,7 +1,7 @@
 'use client';
 
 import { useRef } from 'react';
-import { ArrowUpRight, Circle, Highlighter, ImagePlus, type LucideIcon, MousePointer2, PencilLine, Redo2, Slash, Square, Type, Undo2 } from 'lucide-react';
+import { ArrowUpRight, Circle, Eraser, Highlighter, ImagePlus, type LucideIcon, MousePointer2, PencilLine, Redo2, Slash, Square, Type, Undo2 } from 'lucide-react';
 import type { EditTool } from '@/lib/edit/pen';
 import { cn } from '@/lib/utils';
 
@@ -14,6 +14,7 @@ const TOOLS: { value: EditTool; label: string; icon: LucideIcon }[] = [
   { value: 'ellipse', label: 'Lingkaran', icon: Circle },
   { value: 'line', label: 'Garis', icon: Slash },
   { value: 'arrow', label: 'Panah', icon: ArrowUpRight },
+  { value: 'erase', label: 'Hapus isi', icon: Eraser },
 ];
 
 const BUTTON =

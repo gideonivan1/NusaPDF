@@ -1,11 +1,13 @@
 'use client';
 
 import * as Comlink from 'comlink';
+import type { ErasedPage } from '@/lib/edit/erase/areas';
 import type { EditAssets, InkedPage } from '@/lib/edit/write';
 import { NusaError, type ErrorCode } from '@/lib/errors';
 import type {
   CompressionLevel,
   CompressResult,
+  EraseResult,
   ImageInput,
   ImagesToPdfOptions,
   MergeInput,
@@ -167,6 +169,26 @@ export async function editPdf(
       Comlink.transfer(buffer, [buffer]),
       pages,
       assets,
+      onProgress ? Comlink.proxy(onProgress) : undefined,
+    );
+  } catch (error) {
+    rethrow(error);
+  }
+}
+
+export async function erasePdf(
+  buffer: ArrayBuffer,
+  pages: ErasedPage[],
+  pictures: Record<number, Uint8Array>,
+  words: string[],
+  onProgress?: ProgressCallback,
+): Promise<EraseResult> {
+  try {
+    return await getApi().erase(
+      Comlink.transfer(buffer, [buffer]),
+      pages,
+      pictures,
+      words,
       onProgress ? Comlink.proxy(onProgress) : undefined,
     );
   } catch (error) {

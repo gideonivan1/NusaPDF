@@ -57,6 +57,7 @@ Tanpa `.env.local`, aplikasi tetap berjalan dan AI PDF menampilkan pemberitahuan
 | `npm run verify:ai` | Uji ekstraksi teks, pemotongan, dan failover kunci Gemini |
 | `npm run verify:office` | Uji baca/tulis .xlsx & .pptx, mesin tata letak PDF, rekonstruksi PDF → Word, penataan Word → PDF, dan penggambaran PowerPoint → PDF |
 | `npm run verify:edit` | Uji Edit PDF: urungkan, tata letak teks, dan letak setiap tambahan di halaman yang diputar atau dipotong |
+| `npm run verify:erase` | Uji Hapus isi: yang ada di area benar-benar hilang dari berkas (teks, garis, piksel, komentar, formulir, versi lama), dan sisanya tetap di tempatnya |
 | `npm run convert:word -- <berkas.pdf>` | Jalankan PDF → Word dari terminal, dengan kode yang sama dengan peramban |
 | `npm run convert:pdf -- <berkas.docx>` | Jalankan Word → PDF dari terminal, dengan kode yang sama dengan peramban |
 | `npm run convert:slides -- <berkas.pptx>` | Jalankan PowerPoint → PDF dari terminal, dengan kode yang sama dengan peramban |
@@ -87,19 +88,29 @@ Pemrosesan bersifat **hybrid**, dan pembagiannya adalah keputusan produk, bukan 
 
 ### Edit PDF
 
-Menambahkan teks, gambar, bentuk, stabilo, dan coretan ke halaman. Isi asli PDF-nya tidak diubah.
+Menambahkan teks, gambar, bentuk, stabilo, dan coretan ke halaman, dan menghapus isi suatu area sampai hilang dari berkas. Tanpa Hapus isi, isi asli PDF-nya tidak diubah.
 
 - **`lib/edit/marks.ts`** menyimpan setiap tambahan sebagai data, dalam poin dari kiri atas halaman *yang terlihat*, beserta riwayat urungkan/ulangi. Satu geseran atau satu kali mengetik adalah satu langkah.
 - **`lib/edit/ink.ts`** mengubahnya menjadi teks di garis dasarnya, garis, dan gambar. Layar (SVG) dan PDF sama-sama digambar dari sini, jadi hasil simpannya sama dengan yang terlihat. Teks memakai berkas huruf yang sama di keduanya, tanpa kerning dan ligatur, dan dipenggal oleh kode kita, bukan oleh peramban.
 - **`lib/edit/write.ts`** menulisnya di worker. Rotasi, bagian yang dipotong (CropBox), dan `UserUnit` diperhitungkan, begitu pula halaman yang meninggalkan skala terbuka, seperti buatan sebagian pemindai.
 - **`components/edit/`** adalah layarnya. Semuanya bisa dilakukan dengan keyboard: `Enter` di halaman menambah, panah menggeser, `Delete` menghapus.
 
+**Hapus isi** (`lib/edit/erase/`) membuang, bukan menutupi:
+
+- **`content.ts`** membaca petunjuk gambar halaman dan menulisnya ulang tanpa yang ada di area: huruf satu per satu, garis dan bidang dipotong di tepi area, piksel gambar diganti. Yang tidak tersentuh disalin apa adanya, jadi teks lain tetap teks dan tidak bergeser. Isi bersarang (form XObject) disalin dulu bila dipakai di tempat lain.
+- **`document.ts`** membuang yang mengulang isinya di luar halaman: komentar, tautan, dan kolom formulir yang kena area (seluruhnya), teks pengganti untuk pembaca layar, judul penanda yang memuat kata yang dihapus, judul dan metadata dokumen, serta setiap objek yang tidak lagi dipakai, termasuk versi lama berkasnya.
+- **`leftovers.ts`** adalah pendapat kedua: pdf.js membaca hasilnya dengan caranya sendiri dan mencari huruf yang masih ada di area, atau huruf lain yang hilang atau bergeser.
+- Yang tidak bisa dibuang dengan pasti menjadikan halamannya gambar 300 dpi: pindaian CCITT, JBIG2, dan JPEG 2000, JPEG CMYK, isian berpola, gradasi jala, topeng transparansi, dan huruf yang lebarnya tidak diketahui. Bila sesudah itu pun pemeriksaannya gagal, tidak ada berkas yang disimpan.
+
 Hurufnya pengganti yang lebarnya sama: Liberation Sans/Serif/Mono (Arial, Times New Roman, Courier New) dan Carlito (Calibri, menambah sekitar 600 KB karena disematkan utuh). Teks tambahan bisa dicari dan disalin.
 
 Batasnya:
 
 - Sesudah disimpan, tambahan menjadi bagian halaman dan tidak bisa dipilih lagi satu per satu.
-- Kotak berisi warna hanya menutupi; tulisan di bawahnya masih ada di berkas. Panelnya memperingatkan itu.
+- Kotak berisi warna hanya menutupi; tulisan di bawahnya masih ada di berkas. Panelnya memperingatkan itu dan menunjuk ke Hapus isi.
+- Hapus isi hanya bekerja di area yang ditarik. Nama yang sama di halaman lain tidak ikut, dan berkas lampiran di dalam PDF tidak disentuh (panelnya memperingatkan bila ada).
+- Huruf hilang seutuhnya bila bagian tengahnya kena area, walau tepinya masih terlihat di luar penutup. Lebar celahnya tetap, jadi panjang kata yang dihapus masih bisa dikira-kira.
+- Foto JPEG yang kena area dikemas ulang (mutu 92), jadi seluruh fotonya berubah sangat sedikit.
 - Tanda tangan elektronik di PDF-nya tidak sah lagi sesudah diedit. Panelnya memperingatkan bila ada.
 - Kolom formulir yang bisa diisi digambar di atas isi halaman, jadi kolom berlatar warna menutupi teks yang ditaruh di atasnya.
 - Emoji dan aksara di luar Latin, Yunani, dan Kiril tidak dimiliki hurufnya; panelnya menyebutkan tanda yang tidak akan ikut.
@@ -350,9 +361,9 @@ Tiga aturan yang paling mudah dilanggar:
 
 ## Status terhadap PRD
 
-**Selesai:** Merge · Split · Compress · Edit PDF (tahap 1: menambah) · OCR PDF · PDF to JPG · JPG to PDF · PDF ke Word/PowerPoint/Excel · Word/PowerPoint/Excel ke PDF · AI PDF dengan RAG · kolam 4 kunci Gemini · skema Supabase + RLS + pgvector · kuota · degradasi tanpa kredensial · 8 halaman konten
+**Selesai:** Merge · Split · Compress · Edit PDF (tahap 1: menambah, tahap 2: menghapus isi) · OCR PDF · PDF to JPG · JPG to PDF · PDF ke Word/PowerPoint/Excel · Word/PowerPoint/Excel ke PDF · AI PDF dengan RAG · kolam 4 kunci Gemini · skema Supabase + RLS + pgvector · kuota · degradasi tanpa kredensial · 8 halaman konten
 
-**Belum:** Edit PDF tahap 2 (menghapus isi sampai hilang dari berkas) dan tahap 3 (mengubah teks yang sudah ada), riwayat percakapan (`/riwayat`), halaman auth (`/masuk`), suite Playwright + axe di CI
+**Belum:** Edit PDF tahap 3 (mengubah teks yang sudah ada), riwayat percakapan (`/riwayat`), halaman auth (`/masuk`), suite Playwright + axe di CI
 
 **Perlu telaah:** keempat halaman legal berstatus draf dan menampilkan penanda status di halamannya — telaah hukum adalah butir terbuka Q4 pada PRD.
 

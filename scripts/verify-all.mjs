@@ -10,7 +10,7 @@
  */
 import { spawn } from 'node:child_process';
 
-const suites = ['verify:pdf', 'verify:ai', 'verify:office', 'verify:ocr', 'verify:edit'];
+const suites = ['verify:pdf', 'verify:ai', 'verify:office', 'verify:ocr', 'verify:edit', 'verify:erase'];
 
 const run = (script) =>
   new Promise((resolve) => {

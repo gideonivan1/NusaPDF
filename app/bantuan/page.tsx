@@ -57,7 +57,7 @@ export default function BantuanPage() {
       </ul>
       <p>Bila hasilnya lebih dari satu berkas, semuanya diunduh sebagai satu arsip ZIP.</p>
 
-      <h3>Edit PDF — menambah teks, gambar, dan catatan</h3>
+      <h3>Edit PDF — menambah dan menghapus isi</h3>
       <ol>
         <li>Buka PDF-nya, lalu pilih alat di atas halaman: Teks, Coretan, Stabilo, dan lainnya.</li>
         <li>
@@ -76,8 +76,14 @@ export default function BantuanPage() {
         <em>Salin ke semua halaman</em>.
       </p>
       <p>
-        Menutup tulisan dengan kotak berwarna <strong>tidak menghapusnya</strong> dari berkas.
-        Jangan memakainya untuk menyembunyikan data pribadi.
+        Untuk membuang data pribadi, pilih <em>Hapus isi</em> lalu tarik di atasnya. Teks,
+        garis, dan bagian gambar di bawahnya hilang dari berkas hasil, dan tempatnya ditutup
+        warna. Huruf yang hanya tertutup sebagian ikut hilang. Periksa juga halaman lain:
+        nama atau nomor yang sama di tempat lain tidak ikut terhapus.
+      </p>
+      <p>
+        Kotak berwarna biasa <strong>hanya menutupi</strong>. Tulisan di bawahnya masih ada di
+        berkas dan bisa disalin.
       </p>
 
       <h3>Compress PDF — memperkecil ukuran</h3>

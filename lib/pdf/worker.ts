@@ -21,6 +21,7 @@ import {
   type PDFPage,
   type PDFRef,
 } from 'pdf-lib';
+import type { ErasedPage } from '@/lib/edit/erase/areas';
 import type { EditAssets, InkedPage } from '@/lib/edit/write';
 import type { PlacedWord } from '@/lib/ocr/read-page';
 
@@ -450,6 +451,23 @@ async function edit(buffer: ArrayBuffer, pages: InkedPage[], assets: EditAssets,
   return doc.save({ useObjectStreams: true });
 }
 
+export interface EraseResult {
+  /** Null while some page could not be done. */
+  bytes: Uint8Array | null;
+  /** Those pages: they need a picture to be replaced with. */
+  failed: number[];
+}
+
+/** Takes what lies in some areas out of the file. `words` are what stood there, to be found elsewhere too. */
+async function erase(buffer: ArrayBuffer, pages: ErasedPage[], pictures: Record<number, Uint8Array>, words: string[], onProgress?: ProgressFn): Promise<EraseResult> {
+  const doc = await loadDocument(buffer);
+  const { eraseAreas } = await import('@/lib/edit/erase/document');
+  const failed = await eraseAreas(doc, pages, pictures, words, onProgress);
+  if (failed.length > 0) return { bytes: null, failed };
+  doc.setProducer('NusaPDF');
+  return { bytes: await doc.save({ useObjectStreams: true }), failed };
+}
+
 /* ==========================================================================
    Inspect (page count without a full pdf.js load — used for queue rows)
    ========================================================================== */
@@ -459,13 +477,13 @@ async function countPages(buffer: ArrayBuffer): Promise<number> {
   return doc.getPageCount();
 }
 
-const api = { merge, split, compress, imagesToPdf, addTextLayer, edit, countPages };
+const api = { merge, split, compress, imagesToPdf, addTextLayer, edit, erase, countPages };
 
 export type PdfWorkerApi = typeof api;
 
 // Named exports let the pure document operations be exercised directly from
 // Node in tests, without a Worker or a DOM.
-export { merge, split, compress, imagesToPdf, addTextLayer, edit, countPages };
+export { merge, split, compress, imagesToPdf, addTextLayer, edit, erase, countPages };
 
 // Only wire up Comlink when actually running inside a worker. Importing this
 // module in Node (tests, tooling) would otherwise throw on the missing

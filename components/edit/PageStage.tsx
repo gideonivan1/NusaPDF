@@ -7,7 +7,7 @@ import { isImage } from '@/lib/edit/images';
 import { boxOf, fontFile, type Ink, layoutText, LINE_HEIGHT, toInk } from '@/lib/edit/ink';
 import { type Box, type Handle, type InkMark, keepOnPage, type Mark, moveMark, type Point, resizeMark, textTag, type TextMark } from '@/lib/edit/marks';
 import { drawn, type EditTool, newText, ordinary, type Pen } from '@/lib/edit/pen';
-import type { PageGeometry } from '@/lib/edit/write';
+import type { PageGeometry } from '@/lib/edit/geometry';
 import { renderPage } from '@/lib/pdf/render';
 import { cn } from '@/lib/utils';
 
@@ -287,6 +287,8 @@ export function PageStage(props: Props) {
                 onPointerDown={open ? (event) => take(event, mark, null) : undefined}
                 // What is focused is selected, and shows it by its handles.
                 className={cn('outline-none', open ? 'cursor-move' : 'pointer-events-none')}
+                // While it is being placed, one has to see what it lies on.
+                opacity={mark.kind === 'erase' && mark.id === selected ? 0.55 : undefined}
               >
                 {mark.id !== editing && <Drawing ink={toInk(mark, metricsOf)} imageUrl={imageUrl} />}
                 <Grip mark={mark} slack={12 / scale} />
@@ -294,7 +296,11 @@ export function PageStage(props: Props) {
             );
           })}
 
-          {draft && <Drawing ink={toInk(draft.mark, metricsOf)} imageUrl={imageUrl} />}
+          {draft && (
+            <g opacity={draft.mark.kind === 'erase' ? 0.55 : undefined}>
+              <Drawing ink={toInk(draft.mark, metricsOf)} imageUrl={imageUrl} />
+            </g>
+          )}
           {chosen && !typed && tool !== 'ink' && <Selection mark={chosen} scale={scale} onTake={take} />}
         </svg>
 
@@ -464,6 +470,8 @@ export function nameOf(mark: Mark): string {
       return 'Panah';
     case 'highlight':
       return 'Stabilo';
+    case 'erase':
+      return 'Hapus isi';
     case 'ink':
       return 'Coretan';
   }

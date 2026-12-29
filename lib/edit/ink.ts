@@ -121,6 +121,8 @@ export function toInk(mark: Mark, metricsOf: MetricsOf): Ink[] {
     case 'rect':
     case 'ellipse':
       return [{ op: 'path', d: mark.kind === 'rect' ? rectangle(mark) : ellipse(mark), fill: mark.fill ?? undefined, ...(mark.stroke ? { stroke: mark.stroke, width: mark.width } : {}) }];
+    case 'erase':
+      return [{ op: 'path', d: rectangle(mark), fill: mark.color }];
     case 'highlight':
       return [{ op: 'path', d: rectangle(mark), fill: mark.color, multiply: true }];
     case 'line':

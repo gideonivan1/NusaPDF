@@ -44,12 +44,14 @@ const TITLES: Record<EditTool | 'image', string> = {
   line: 'Garis',
   arrow: 'Panah',
   highlight: 'Stabilo',
+  erase: 'Hapus isi',
   ink: 'Coretan',
 };
 
 const HINTS: Partial<Record<EditTool, string>> = {
   select: 'Pilih alat di atas halaman, atau klik isi yang sudah ditambahkan untuk mengubahnya.',
   text: 'Klik di halaman, lalu ketik.',
+  erase: 'Tarik di atas isi yang mau dihapus.',
 };
 
 interface Props {
@@ -113,6 +115,15 @@ export function MarkOptions({ tool, pen, selected, missing, cleared, manyPages, 
 
         {kind === 'highlight' && <Colors label="Warna" options={MARKERS} value={pen.marker} onValue={(marker) => onPen({ marker: marker! }, 'marker')} />}
 
+        {kind === 'erase' && (
+          <>
+            <Colors label="Warna penutup" options={INKS} value={pen.cover} onValue={(cover) => onPen({ cover: cover! }, 'cover')} />
+            <p className="rounded-micro bg-signal/[0.08] px-4 py-3 text-[14px] leading-snug text-clay">
+              Isi di bawahnya hilang dari berkas hasil dan tidak bisa dikembalikan. Isi yang sama di tempat lain tidak ikut terhapus.
+            </p>
+          </>
+        )}
+
         {(kind === 'rect' || kind === 'ellipse' || kind === 'line' || kind === 'arrow' || kind === 'ink') && (
           <>
             <Colors label={kind === 'rect' || kind === 'ellipse' ? 'Warna garis' : 'Warna'} options={INKS} value={pen.stroke} onValue={(stroke) => onPen({ stroke: stroke! }, 'stroke')} />
@@ -130,7 +141,7 @@ export function MarkOptions({ tool, pen, selected, missing, cleared, manyPages, 
             <Colors label="Isi" options={INKS} value={pen.fill} none="Tanpa isi" onValue={(fill) => onPen({ fill }, 'fill')} />
             {pen.fill && (
               <p className="rounded-micro bg-signal/[0.08] px-4 py-3 text-[14px] leading-snug text-clay">
-                Yang tertutup hanya tidak terlihat. Tulisan di bawahnya masih ada di berkas dan bisa disalin.
+                Yang tertutup hanya tidak terlihat. Tulisan di bawahnya masih ada di berkas dan bisa disalin. Untuk membuangnya, pakai Hapus isi.
               </p>
             )}
           </>

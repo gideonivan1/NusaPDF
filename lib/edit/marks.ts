@@ -55,6 +55,12 @@ export interface HighlightMark extends Placed, Box {
   color: string;
 }
 
+/** Takes what is under it out of the file, and covers the place. */
+export interface EraseMark extends Placed, Box {
+  kind: 'erase';
+  color: string;
+}
+
 export interface LineMark extends Placed {
   kind: 'line' | 'arrow';
   from: Point;
@@ -70,7 +76,7 @@ export interface InkMark extends Placed {
   width: number;
 }
 
-export type Mark = TextMark | ImageMark | ShapeMark | HighlightMark | LineMark | InkMark;
+export type Mark = TextMark | ImageMark | ShapeMark | HighlightMark | EraseMark | LineMark | InkMark;
 export type MarkKind = Mark['kind'];
 export type Handle = 'nw' | 'ne' | 'sw' | 'se' | 'e' | 'from' | 'to';
 
@@ -157,6 +163,12 @@ export function straight(from: Point, to: Point): Point {
   const angle = Math.round(Math.atan2(to.y - from.y, to.x - from.x) / step) * step;
   return { x: from.x + Math.cos(angle) * length, y: from.y + Math.sin(angle) * length };
 }
+
+/**
+ * What was erased lies below everything added, so nothing added can end up
+ * under a cover, where it would still be in the file.
+ */
+export const stacked = (marks: Mark[]): Mark[] => [...marks.filter((mark) => mark.kind === 'erase'), ...marks.filter((mark) => mark.kind !== 'erase')];
 
 /** Whether there is anything of it to see in the PDF. */
 export function isVisible(mark: Mark): boolean {

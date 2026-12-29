@@ -254,7 +254,7 @@ export const TOOLS: ToolDefinition[] = [
     name: 'Edit PDF',
     category: 'edit',
     description:
-      'Tambahkan teks, gambar, bentuk, atau anotasi gambar tangan ke dokumen PDF.',
+      'Tambahkan teks, gambar, bentuk, atau coretan ke dokumen PDF, dan hapus isi yang rahasia.',
     mode: 'client',
     icon: PenLine,
     available: true,

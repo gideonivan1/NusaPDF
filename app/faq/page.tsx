@@ -85,8 +85,23 @@ export default function FaqPage() {
       <h3>Apakah Edit PDF bisa mengubah tulisan yang sudah ada?</h3>
       <p>
         Belum. Saat ini <Link href="/edit">Edit PDF</Link> menambahkan teks, gambar, bentuk,
-        stabilo, dan coretan di atas halamannya. Bila isi dokumennya yang perlu diubah, pakai{' '}
+        stabilo, dan coretan di atas halamannya, dan bisa menghapus isi suatu area. Bila isi dokumennya yang perlu diubah, pakai{' '}
         <Link href="/pdf-to-word">PDF to Word</Link>.
+      </p>
+
+      <h3>Apakah data yang dihapus dengan Hapus isi bisa dimunculkan lagi?</h3>
+      <p>
+        Tidak dari berkas hasilnya. Isinya dibuang, bukan ditutup, termasuk piksel foto,
+        komentar, kolom formulir, dan versi lama yang tersimpan di dalam berkas. Hasilnya
+        diperiksa ulang sebelum Anda unduh. Berkas aslinya tidak berubah, jadi pastikan yang
+        Anda bagikan adalah hasilnya.
+      </p>
+
+      <h3>Mengapa ada halaman yang menjadi gambar sesudah Hapus isi?</h3>
+      <p>
+        Pada sebagian PDF, misalnya pindaian dari mesin faks, isinya tidak bisa dibuang
+        sebagian dengan pasti. Halaman itu diganti dengan gambarnya, supaya tidak ada yang
+        tertinggal. Akibatnya teks di halaman itu tidak bisa disalin lagi.
       </p>
 
       <h3>Seberapa akurat OCR PDF?</h3>
