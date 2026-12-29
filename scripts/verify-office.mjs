@@ -3363,6 +3363,125 @@ console.log('\nWord -> PDF — teks tegak di sel tabel');
   checkThat('baris tegak yang tidak muat terpotong di tepi sel', over[0] === 0 && over[1] > 0.02, over.join(' '));
 }
 
+/* ==================================== Word -> PDF: links */
+console.log('\nWord -> PDF — tautan');
+{
+  const { zipSync, strToU8 } = await import('fflate');
+  const { createCanvas } = await import('@napi-rs/canvas');
+  const pdfjs = await import('pdfjs-dist/legacy/build/pdf.mjs');
+  const { convertDocxToPdf } = await import('../lib/office/docx-to-pdf/index.ts');
+
+  const xmlns = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"';
+  const pack = 'http://schemas.openxmlformats.org/package/2006';
+  const rel = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
+  const mime = 'application/vnd.openxmlformats-officedocument.wordprocessingml';
+  const swatch = createCanvas(40, 20);
+  swatch.getContext('2d').fillRect(0, 0, 40, 20);
+  const png = await swatch.encode('png');
+
+  let addresses = [];
+  const to = (address) => `L${addresses.push(address)}`;
+  const r = (text, props = '') => `<w:r><w:rPr>${props}</w:rPr><w:t xml:space="preserve">${text}</w:t></w:r>`;
+  const p = (content, props = '<w:spacing w:after="120"/>') => `<w:p><w:pPr>${props}</w:pPr>${content}</w:p>`;
+  const web = (address, content, anchor = '') => `<w:hyperlink r:id="${to(address)}"${anchor && ` w:anchor="${anchor}"`}>${content}</w:hyperlink>`;
+  const inside = (name, content) => `<w:hyperlink w:anchor="${name}">${content}</w:hyperlink>`;
+  const mark = (kind) => `<w:r><w:fldChar w:fldCharType="${kind}"/></w:r>`;
+  const field = (code, content) => `${mark('begin')}<w:r><w:instrText xml:space="preserve"> ${code} </w:instrText></w:r>${mark('separate')}${content}${mark('end')}`;
+  const start = (name) => `<w:bookmarkStart w:id="1" w:name="${name}"/>`;
+  const TAB = '<w:r><w:tab/></w:r>';
+  const picture = (address = '', floating = false) => {
+    const click = address && `<a:hlinkClick r:id="${to(address)}"/>`;
+    const core = `<wp:extent cx="508000" cy="254000"/>${floating ? '<wp:wrapNone/>' : ''}<wp:docPr id="1" name="g">${click}</wp:docPr><a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:pic xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:nvPicPr><pic:cNvPr id="1" name="g"/><pic:cNvPicPr/></pic:nvPicPr><pic:blipFill><a:blip r:embed="g"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill><pic:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="508000" cy="254000"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></pic:spPr></pic:pic></a:graphicData></a:graphic>`;
+    const spaces = 'xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing"';
+    const place = '<wp:simplePos x="0" y="0"/><wp:positionH relativeFrom="column"><wp:posOffset>3810000</wp:posOffset></wp:positionH><wp:positionV relativeFrom="paragraph"><wp:posOffset>0</wp:posOffset></wp:positionV>';
+    return `<w:r><w:drawing>${floating ? `<wp:anchor ${spaces} distT="0" distB="0" distL="0" distR="0" simplePos="0" relativeHeight="2" behindDoc="0" locked="0" layoutInCell="1" allowOverlap="1">${place}${core}</wp:anchor>` : `<wp:inline ${spaces}>${core}</wp:inline>`}</w:drawing></w:r>`;
+  };
+  /** A text box standing at the left margin, 100 pt down the page. */
+  const box = (content) =>
+    `<w:r><w:drawing><wp:anchor xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing" distT="0" distB="0" distL="0" distR="0" simplePos="0" relativeHeight="2" behindDoc="0" locked="0" layoutInCell="1" allowOverlap="1"><wp:simplePos x="0" y="0"/><wp:positionH relativeFrom="column"><wp:posOffset>0</wp:posOffset></wp:positionH><wp:positionV relativeFrom="page"><wp:posOffset>2540000</wp:posOffset></wp:positionV><wp:extent cx="2540000" cy="508000"/><wp:wrapNone/><wp:docPr id="3" name="k"/><a:graphic><a:graphicData uri="http://schemas.microsoft.com/office/word/2010/wordprocessingShape"><wps:wsp xmlns:wps="http://schemas.microsoft.com/office/word/2010/wordprocessingShape"><wps:cNvSpPr txBox="1"/><wps:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="2540000" cy="508000"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></wps:spPr><wps:txbx><w:txbxContent>${content}</w:txbxContent></wps:txbx><wps:bodyPr lIns="0" tIns="0" rIns="0" bIns="0"/></wps:wsp></a:graphicData></a:graphic></wp:anchor></w:drawing></w:r>`;
+
+  /** The links of a document: page, where they lead, and their edges from the top left. */
+  const linksOf = async (body, { header = '' } = {}) => {
+    const relationships = (list, more = '') => strToU8(`<Relationships xmlns="${pack}/relationships">${more}${list.map((address, index) => `<Relationship Id="L${index + 1}" Type="${rel}/hyperlink" Target="${address}" TargetMode="External"/>`).join('')}</Relationships>`);
+    const file = zipSync({
+      '[Content_Types].xml': strToU8(`<Types xmlns="${pack}/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Default Extension="png" ContentType="image/png"/><Override PartName="/word/document.xml" ContentType="${mime}.document.main+xml"/><Override PartName="/word/styles.xml" ContentType="${mime}.styles+xml"/><Override PartName="/word/settings.xml" ContentType="${mime}.settings+xml"/><Override PartName="/word/header.xml" ContentType="${mime}.header+xml"/></Types>`),
+      '_rels/.rels': strToU8(`<Relationships xmlns="${pack}/relationships"><Relationship Id="d" Type="${rel}/officeDocument" Target="word/document.xml"/></Relationships>`),
+      'word/_rels/document.xml.rels': relationships(addresses, `<Relationship Id="t" Type="${rel}/settings" Target="settings.xml"/><Relationship Id="s" Type="${rel}/styles" Target="styles.xml"/><Relationship Id="h" Type="${rel}/header" Target="header.xml"/><Relationship Id="g" Type="${rel}/image" Target="g.png"/>`),
+      // The header numbers its own relationships.
+      'word/_rels/header.xml.rels': relationships(['https://contoh.go.id/kepala']),
+      'word/header.xml': strToU8(`<w:hdr ${xmlns}>${header || '<w:p/>'}</w:hdr>`),
+      'word/styles.xml': strToU8(`<w:styles ${xmlns}><w:docDefaults><w:rPrDefault><w:rPr><w:rFonts w:ascii="Arial" w:hAnsi="Arial"/><w:sz w:val="20"/></w:rPr></w:rPrDefault><w:pPrDefault/></w:docDefaults></w:styles>`),
+      'word/settings.xml': strToU8(`<w:settings ${xmlns}><w:compat><w:compatSetting w:name="compatibilityMode" w:uri="http://schemas.microsoft.com/office/word" w:val="15"/></w:compat></w:settings>`),
+      'word/g.png': png,
+      'word/document.xml': strToU8(`<w:document ${xmlns}><w:body>${body}<w:sectPr><w:headerReference w:type="default" r:id="h"/><w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440" w:header="708" w:footer="708" w:gutter="0"/></w:sectPr></w:body></w:document>`),
+    });
+    addresses = [];
+    const bytes = await convertDocxToPdf(file.buffer.slice(file.byteOffset, file.byteOffset + file.byteLength), { loadFont: async (name) => new Uint8Array(readFileSync(new URL(`../public/fonts/${name}`, import.meta.url))) });
+    const pdf = await pdfjs.getDocument({ data: new Uint8Array(bytes), verbosity: 0 }).promise;
+    const found = [];
+    for (let number = 1; number <= pdf.numPages; number++) {
+      const page = await pdf.getPage(number);
+      const height = page.view[3];
+      for (const { rect, url, dest } of await page.getAnnotations()) {
+        const place = dest && [(await pdf.getPageIndex(dest[0])) + 1, dest[2], height - dest[3]];
+        found.push({ page: number, to: url ?? `hal ${place[0]}`, place, x0: rect[0], x1: rect[2], top: height - rect[3], bottom: height - rect[1] });
+      }
+    }
+    return found;
+  };
+  /** Each expected link as Word has it: where it leads, its left and right edges and its top. */
+  const checkLinks = (label, found, expected) => {
+    const near = (a, b) => Math.abs(a - b) < 1;
+    const fits = found.length === expected.length && expected.every(([target, x0, x1, top], index) => found[index].to === target && near(found[index].x0, x0) && near(found[index].x1, x1) && near(found[index].top, top));
+    checkThat(label, fits, found.map(({ to: target, x0, x1, top }) => `${target} ${x0.toFixed(1)}-${x1.toFixed(1)} ${top.toFixed(1)}`).join(' | ') || 'tidak ada');
+  };
+
+  // The places are those of Word's own export, less the 2 pt it adds at the sides.
+  checkLinks('tautan web hanya di kata-katanya, dengan jangkarnya', await linksOf(p(r('Satu ') + web('https://contoh.go.id/a?x=1&amp;y=2', r('tautan web')) + r(' biasa.')) + p(web('https://contoh.go.id/hal', r('dengan jangkar'), 'bagian2'))), [
+    ['https://contoh.go.id/a?x=1&y=2', 95.3, 144.3, 72],
+    ['https://contoh.go.id/hal#bagian2', 72, 140.9, 89.5],
+  ]);
+  checkLinks(
+    'tautan yang terpotong baris mendapat satu bidang per baris',
+    await linksOf(p(r('Paragraf panjang yang sengaja dibuat agar tautannya melewati ujung baris ini, yaitu ') + web('https://contoh.go.id/panjang', r('tautan yang ') + r('terpotong ', '<w:b/>') + r('di ujung baris dan berlanjut')) + r(' lalu selesai.'))),
+    [['https://contoh.go.id/panjang', 446.7, 499, 72], ['https://contoh.go.id/panjang', 72, 241.5, 83.5]],
+  );
+
+  const chapter = p(r('atas'), '<w:pageBreakBefore/>') + p(r('pengisi'), '') + p(`${start('Judul')}${r('Judul Rujukan', '<w:sz w:val="32"/>')}`, '<w:spacing w:before="480" w:after="240"/>') + p(`${r('Isi paragraf dengan kata ')}${start('Tengah')}${r('tengah')}${r(' di dalamnya.')}`, '<w:ind w:left="720"/>');
+  const within = await linksOf(p(inside('Judul', r('ke judul')) + r(' dan ') + inside('tengah', r('ke tengah')) + r(' dan ') + inside('TakAda', r('ke yang tak ada'))) + chapter);
+  checkLinks('tautan dalam dokumen; yang tujuannya tak ada bukan tautan', within, [['hal 2', 72, 106.5, 72], ['hal 2', 128.7, 172.6, 72]]);
+  const spots = [[2, 69, 95.9], [2, 216, 149.9]];
+  checkThat('tujuannya tepat di paragraf atau katanya', within.length === 2 && within.every(({ place }, index) => place.every((value, at) => Math.abs(value - spots[index][at]) < 1.1)), JSON.stringify(within.map(({ place }) => place)));
+
+  checkLinks(
+    'medan HYPERLINK, dengan alamat, penanda, atau keduanya',
+    await linksOf(p(field('HYPERLINK "https://contoh.go.id/medan"', r('medan web')) + r(' dan ') + field('HYPERLINK \\l "Judul"', r('medan dalam')) + r(' dan ') + field('HYPERLINK "https://contoh.go.id/medan" \\l "frag" \\o "tip"', r('medan fragmen'))) + chapter),
+    [['https://contoh.go.id/medan', 72, 123.7, 72], ['hal 2', 145.9, 206.5, 72], ['https://contoh.go.id/medan#frag', 228.8, 298.8, 72]],
+  );
+  checkLinks('rujukan silang hanya yang diminta menjadi tautan', await linksOf(p(field('PAGEREF Judul \\h', r('2')) + r(' tanpa h ') + field('PAGEREF Judul', r('2')) + field('REF Judul', r('Judul'))) + chapter), [['hal 2', 72, 77.6, 72]]);
+  const contents = p(mark('begin') + '<w:r><w:instrText xml:space="preserve"> TOC \\o "1-3" \\h </w:instrText></w:r>' + mark('separate') + inside('Judul', r('Judul bab') + TAB + field('PAGEREF Judul \\h', r('2'))) + mark('end'), '<w:tabs><w:tab w:val="right" w:leader="dot" w:pos="9026"/></w:tabs>');
+  checkLinks('baris daftar isi bisa diklik dari judul sampai nomornya', await linksOf(contents + chapter), [['hal 2', 72, 523.3, 72]]);
+  checkLinks('penanda di antara paragraf dan di awal daftar isi', await linksOf(p(inside('sela', r('a')) + r(' ') + inside('isi', r('b'))) + p(r('x')) + `${start('sela')}${p(r('y'))}${start('isi')}<w:sdt><w:sdtContent>${p(r('z'))}</w:sdtContent></w:sdt>`).then((found) => found.map((entry) => ({ ...entry, to: `${entry.to} ${Math.floor(entry.place[2] + 0.1)}` }))), [['hal 1 107', 72, 77.6, 72], ['hal 1 124', 80.3, 85.9, 72]]);
+
+  const kinds = await linksOf(p(['mailto:info@contoh.go.id', 'ftp://contoh.go.id/x', 'https://contoh.go.id/é ñ(1)', 'tel:+6221', 'www.contoh.go.id'].map((address) => web(address, r('a'))).join(r(' '))));
+  check('surel, ftp, telepon, dan alamat beraksen', kinds.map((entry) => entry.to), ['mailto:info@contoh.go.id', 'ftp://contoh.go.id/x', 'https://contoh.go.id/%C3%A9%20%C3%B1(1)', 'tel:+6221', 'http://www.contoh.go.id/']);
+  const unsafe = await linksOf(p(['javascript:alert(1)', 'file:///C:\\data\\x.xlsx', 'berkas/lain.docx', 'https://contoh.go.id/'].map((address) => web(address, r('a'))).join(r(' '))));
+  check('skrip dan berkas di komputer penulis tidak menjadi tautan', unsafe.map((entry) => entry.to), ['https://contoh.go.id/']);
+
+  checkLinks(
+    'gambar bertautan, di baris, mengambang, dan yang dibungkus tautan',
+    await linksOf(p(r('Gambar ') + picture('https://contoh.go.id/gambar') + r(' dan ') + web('https://contoh.go.id/bungkus', picture()) + r(' dan mengambang') + picture('https://contoh.go.id/ambang', true))),
+    [['https://contoh.go.id/gambar', 110.9, 150.9, 72], ['https://contoh.go.id/bungkus', 173.1, 213.1, 72], ['https://contoh.go.id/ambang', 372, 412, 72]],
+  );
+  const cells = `<w:tbl><w:tblPr><w:tblW w:w="6000" w:type="dxa"/><w:tblLayout w:type="fixed"/></w:tblPr><w:tblGrid><w:gridCol w:w="1000"/><w:gridCol w:w="5000"/></w:tblGrid><w:tr><w:trPr><w:trHeight w:val="1500"/></w:trPr><w:tc><w:tcPr><w:tcW w:w="1000" w:type="dxa"/><w:textDirection w:val="btLr"/></w:tcPr>${p(web('https://contoh.go.id/tegak', r('tegak')), '')}</w:tc><w:tc><w:tcPr><w:tcW w:w="5000" w:type="dxa"/></w:tcPr>${p(web('https://contoh.go.id/sel', r('di sel')), '')}</w:tc></w:tr></w:tbl>`;
+  const tabled = await linksOf(cells + p(''));
+  checkLinks('tautan di sel tabel, juga yang teksnya tegak', [...tabled].sort((a, b) => a.x0 - b.x0), [['https://contoh.go.id/tegak', 72, 84.3, 122.5], ['https://contoh.go.id/sel', 122.5, 145.8, 72]]);
+  const heads = await linksOf(p(r('satu')) + p(r('dua'), '<w:pageBreakBefore/>'), { header: `<w:p><w:hyperlink r:id="L1">${r('kepala surat')}</w:hyperlink></w:p>` });
+  check('tautan di kepala halaman ada di tiap halaman', heads.map((entry) => [entry.page, entry.to]), [[1, 'https://contoh.go.id/kepala'], [2, 'https://contoh.go.id/kepala']]);
+  const boxed = await linksOf(p(start('luar') + web('https://contoh.go.id/luar', box(p(r('teks ') + inside('luar', r('dalam')), ''))) + r('awal')));
+  checkThat('tautan di kotak teks, tanpa mengambil penanda paragraf luarnya', boxed.some(({ place, top }) => place && Math.abs(place[2] - 72) < 1 && Math.abs(top - 200) < 1), JSON.stringify(boxed));
+}
+
 /* ================================================== Word -> PDF: equations */
 console.log('\nWord -> PDF — persamaan');
 {

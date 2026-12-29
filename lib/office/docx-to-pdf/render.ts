@@ -24,6 +24,7 @@ import {
 } from 'pdf-lib';
 import type { DocxImage } from './document';
 import type { LaidOutPage, Layered } from './layout';
+import { PageLinks } from './links';
 
 export type ImageConverter = (image: DocxImage) => Promise<{ data: Uint8Array; type: 'png' | 'jpg' } | null>;
 
@@ -65,6 +66,7 @@ export async function renderPages(
   resample?: ImageResampler,
 ): Promise<void> {
   const embedded = new Map<string, Promise<PDFImage | null>>();
+  const links = new PageLinks(pdf);
 
   // The largest size each picture is shown at, in points (a crop shows only
   // part of the whole picture, so the whole is larger).
@@ -123,7 +125,15 @@ export async function renderPages(
       .map((entry) => entry.layered);
 
     for (const layered of ordered) {
-      const { clip: band, turn } = layered;
+      const { clip: band, turn, op } = layered;
+      if (op.kind === 'link') {
+        links.area(page, op, op.link, turn, band);
+        continue;
+      }
+      if (op.kind === 'bookmark') {
+        links.place(page, op.name, op.x, op.y, turn);
+        continue;
+      }
       // In a turned plane the origin is the plane's own, y still downwards.
       const height = turn ? 0 : laidOut.height;
       if (band || turn) page.pushOperators(pushGraphicsState());
@@ -137,6 +147,7 @@ export async function renderPages(
     }
     onPage?.(index);
   }
+  links.write();
 }
 
 async function draw(

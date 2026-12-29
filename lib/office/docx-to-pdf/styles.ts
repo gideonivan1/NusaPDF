@@ -11,6 +11,7 @@
  * and the table text is single-spaced purely through "Table Grid".
  */
 
+import type { Link } from './links';
 import { attr, child, children, num, parseXml, path, toggle, twips, val } from './xml';
 
 /* ==========================================================================
@@ -18,6 +19,10 @@ import { attr, child, children, num, parseXml, path, toggle, twips, val } from '
    ========================================================================== */
 
 export interface RunProps {
+  /** Set on the text of a link, by the document and not by any style. */
+  link?: Link;
+  /** Bookmarks that start at this text. */
+  bookmarks?: string[];
   font?: string;
   /** Theme font slot, resolved against the theme when the font is needed. */
   fontTheme?: string;

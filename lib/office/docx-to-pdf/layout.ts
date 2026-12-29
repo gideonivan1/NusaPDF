@@ -14,6 +14,7 @@ import { type Edges, lineEnds, outline, place, placeText, textRect, toSvg, type 
 import type { Anchor, Block, Cell, DocxDocument, Inline, Paragraph, Row, Section, Shape, Sides, Table } from './document';
 import { drawBorder, drawSide, ParagraphBox, stronger, thickness } from './borders';
 import { Face, fileFor, halfPoint, mapSymbols, symbolMetrics, widthTable } from './fonts';
+import { type Link, sameLink } from './links';
 import { setMath, type MathAlign, type MathPiece } from './math';
 import { columnNeeds, fittedGrid, fixedGrid, naturalWidth, type CellWidth } from './table-grid';
 import { drawGrounds, drawRules, type Span } from './underline';
@@ -51,6 +52,9 @@ export type DrawOp =
       strokeOpacity?: number;
     }
   | { kind: 'line'; x1: number; y1: number; x2: number; y2: number; color: string; width: number; dash?: number[] }
+  /** An area that can be clicked, and the place of a bookmark. Neither shows. */
+  | { kind: 'link'; x: number; y: number; w: number; h: number; link: Link }
+  | { kind: 'bookmark'; x: number; y: number; name: string }
   | { kind: 'image'; x: number; y: number; w: number; h: number; image: string; crop?: { left: number; top: number; right: number; bottom: number }; opacity?: number }
   | {
       kind: 'path';
@@ -169,6 +173,7 @@ interface DrawingItem {
   height: number;
   around: Sides;
   shapes: Shape[];
+  link?: Link;
   glue: boolean;
   /** The turn of the cell's text around it, in which it stands upright. */
   within?: 90 | 270;
@@ -412,6 +417,7 @@ function itemsOf(paragraph: Paragraph, context: LayoutContext): Item[] {
           within: context.turn,
           around: inline.around,
           shapes: inline.shapes,
+          link: inline.link,
           glue: previous !== undefined && previous.t === 'text' && !previous.space,
         });
         break;
@@ -1519,6 +1525,8 @@ function translate(op: DrawOp, dx: number, dy: number): DrawOp {
     case 'text':
     case 'rect':
     case 'image':
+    case 'link':
+    case 'bookmark':
       return { ...op, x: op.x + dx, y: op.y + dy };
     case 'line':
       return { ...op, x1: op.x1 + dx, x2: op.x2 + dx, y1: op.y1 + dy, y2: op.y2 + dy };
@@ -2325,10 +2333,25 @@ export class Typesetter {
       return spans.push({ props: run, color, face, size: scripted ? face.script(full, false).size : full, rise, x, w, blank: item.t === 'tab' || item.space });
     };
 
+    /** What can be clicked, a link's pieces side by side as one. */
+    const areas: { x: number; w: number; link: Link }[] = [];
+    const click = (link: Link | undefined, x: number, w: number) => {
+      const last = areas[areas.length - 1];
+      if (!link) return;
+      if (last && sameLink(last.link, link) && Math.abs(last.x + last.w - x) < 0.5) last.w = x + w - last.x;
+      else areas.push({ x, w, link });
+    };
+    const mark = (names: string[] | undefined, x: number) => {
+      for (const name of names ?? []) ops.push({ layer: 1, order: 0, op: { kind: 'bookmark', x, y: first ? paraTop : top, name } });
+    };
+    // On every line, for the first drawn is the one that counts.
+    mark(paragraph.bookmarks, left);
+
     for (const [index, entry] of line.placed.entries()) {
       const item = entry.item;
       if (edges.has(index) && !isSpace(entry)) offset += edges.get(index)!;
       const x = left + entry.x + offset;
+      if (item.t === 'text' || item.t === 'tab') mark(item.props.bookmarks, x);
 
       if (item.t === 'text') {
         if (item.space) {
@@ -2338,12 +2361,15 @@ export class Typesetter {
           offset += extra;
           // Not at the end of a line.
           if (index < trailing || this.doc.settings.underlineTrailing) ruled(item, x, entry.width + extra);
+          if (index < trailing) click(item.props.link, x, entry.width + extra);
           continue;
         }
         ops.push({ layer: 1, order: 0, op: { kind: 'text', x, y: baseline - item.rise, text: item.text, face: item.face, size: item.size, color: item.color, width: kerned(item.props) ? item.width : undefined, spacing: item.props.spacing } });
         ruled(item, x, entry.width);
+        click(item.props.link, x, entry.width);
       } else if (item.t === 'tab') {
         ruled(item, x, entry.width);
+        click(item.props.link, x, entry.width);
         if (entry.leader) {
           const dot = item.face.width(entry.leader.char, item.size);
           const from = left + entry.leader.from + offset;
@@ -2362,6 +2388,7 @@ export class Typesetter {
         }
       } else if (item.t === 'drawing') {
         spans.push(null);
+        click(item.link, x, item.width);
         const { around, within } = item;
         const top = baseline - item.height;
         const drawn: Layered[] = within ? [] : ops;
@@ -2384,6 +2411,7 @@ export class Typesetter {
     }
     drawGrounds(grounds, baseline - line.ground.above, line.ground.above + line.ground.below, ops);
     drawRules(spans, baseline, ops);
+    for (const { x, w, link } of areas) ops.push({ layer: 1, order: 0, op: { kind: 'link', x, y: top, w, h: line.height, link } });
     void width;
   }
 
@@ -3781,6 +3809,7 @@ export class Typesetter {
       const { x, y } = this.anchorPosition(request, page.section);
       const layer = anchor.behind ? 0 : 2;
       for (const shape of anchor.shapes) this.drawShape(shape, x, y, layer, anchor.z, page.ops, page.number);
+      if (anchor.link) page.ops.push({ layer, order: anchor.z, op: { kind: 'link', x, y, w: anchor.width, h: anchor.height, link: anchor.link } });
     }
   }
 

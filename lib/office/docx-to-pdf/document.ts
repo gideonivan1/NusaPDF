@@ -35,6 +35,7 @@ import {
   type WebBox,
 } from './styles';
 import { DASHES, type Geometry, type LineEnd, onItsSide, readGeometry, readLineEnd, stretched, type TextTurn, textTurn, turnTo, withinGroup } from '../geometry';
+import { bookmarkKey, type Link, linkOfField, linkTo } from './links';
 import { readMath, type MathAlign, type MathNode } from './math';
 import { styleCell } from './table-style';
 import { attr, child, children, descendants, emu, localName, num, parseXml, path, toggle, val } from './xml';
@@ -56,7 +57,7 @@ export type Inline =
   | { kind: 'tab'; props: RunProps; ptab?: { align: 'left' | 'center' | 'right'; relativeTo: 'margin' | 'indent' } }
   | { kind: 'break'; type: 'line' | 'page' | 'column'; props: RunProps }
   | { kind: 'field'; field: 'PAGE' | 'NUMPAGES'; props: RunProps }
-  | { kind: 'drawing'; width: number; height: number; shapes: Shape[]; around: Sides; props: RunProps }
+  | { kind: 'drawing'; link?: Link; width: number; height: number; shapes: Shape[]; around: Sides; props: RunProps }
   | {
       kind: 'math';
       nodes: MathNode[];
@@ -96,6 +97,8 @@ export interface Paragraph {
   mark: RunProps;
   inlines: Inline[];
   label?: ListLabel;
+  /** Bookmarks in it, where it has no text for them to be at. */
+  bookmarks?: string[];
   /** Web page boxes it stands in, outermost first. */
   boxes?: WebBox[];
 }
@@ -198,6 +201,7 @@ export interface Anchor {
   wrapSide: 'bothSides' | 'left' | 'right' | 'largest';
   /** Distances text keeps from the object, points. */
   distance: { top: number; bottom: number; left: number; right: number };
+  link?: Link;
   /**
    * How far the area text avoids reaches past the object's box on each side,
    * points: the wrap polygon for tight and through wrapping, the effect
@@ -268,6 +272,19 @@ function readRels(files: Files, part: string): Map<string, string> {
   return map;
 }
 
+/** The addresses a part links to, which its other relationships leave out. */
+function readLinks(files: Files, part: string): Map<string, string> {
+  const slash = part.lastIndexOf('/');
+  const xml = text(files, `${part.slice(0, slash + 1)}_rels/${part.slice(slash + 1)}.rels`);
+  const map = new Map<string, string>();
+  if (!xml) return map;
+  for (const node of children(parseXml(xml).documentElement, 'Relationship')) {
+    const [id, target] = [attr(node, 'Id'), attr(node, 'Target')];
+    if (id && target && attr(node, 'Type')?.endsWith('/hyperlink')) map.set(id, target);
+  }
+  return map;
+}
+
 function resolvePath(dir: string, target: string): string {
   if (target.startsWith('/')) return target.slice(1);
   const parts = (dir + target).split('/');
@@ -291,10 +308,14 @@ interface FieldState {
   /** Which dynamic field, once known. */
   code?: 'PAGE' | 'NUMPAGES';
   emitted?: boolean;
+  /** Where it leads, once asked for. */
+  link?: Link | null;
 }
 
 interface Context {
   rels: Map<string, string>;
+  /** Addresses of links, by relationship. */
+  links: Map<string, string>;
   /** Formatting a table style lends to the paragraphs inside it. */
   tablePara?: ParaProps;
   tableRun?: RunProps;
@@ -307,6 +328,10 @@ class Parser {
   readonly settings: Settings;
   readonly images = new Map<string, DocxImage>();
   private fields: FieldState[] = [];
+  /** The hyperlink being read. */
+  private link?: Link;
+  /** Bookmarks read whose place in the text is still to come, and how many inlines of the paragraph come before each. */
+  private bookmarks: { name: string; at: number }[] = [];
   private webBoxes?: Map<string, WebBox[]>;
 
   private readonly files: Files;
@@ -324,7 +349,7 @@ class Parser {
     if (!xml) throw new Error('Bukan berkas Word (.docx) yang valid');
     const root = parseXml(xml).documentElement;
     const body = child(root, 'body');
-    const context: Context = { rels: readRels(this.files, 'word/document.xml') };
+    const context: Context = { rels: readRels(this.files, 'word/document.xml'), links: readLinks(this.files, 'word/document.xml') };
 
     const sections: Section[] = [];
     let current: Block[] = [];
@@ -426,7 +451,7 @@ class Parser {
         if (!part) continue;
         const xml = text(this.files, part);
         if (!xml) continue;
-        const partContext: Context = { rels: readRels(this.files, part) };
+        const partContext: Context = { rels: readRels(this.files, part), links: readLinks(this.files, part) };
         const saved = this.fields;
         this.fields = [];
         target[type] = this.story(this.blocks(parseXml(xml).documentElement, partContext));
@@ -507,7 +532,52 @@ class Parser {
     return this.webBoxes.get(id);
   }
 
+  /** Bookmarks may also start before a paragraph, a table or one of its rows or cells. */
+  private bookmarksBefore(node: Element) {
+    for (let before = node.previousSibling; before; before = before.previousSibling) {
+      if (before.nodeType !== 1) continue;
+      const name = localName(before as Element);
+      if (name === 'bookmarkStart') this.bookmark(before as Element, 0);
+      else if (name !== 'bookmarkEnd' && name !== 'proofErr') return;
+    }
+    // The first thing in a content control, such as a table of contents.
+    const parent = node.parentNode as Element | null;
+    if (parent && localName(parent) === 'sdtContent' && parent.parentNode) this.bookmarksBefore(parent.parentNode as Element);
+  }
+
+  private bookmark(node: Element, at: number) {
+    const name = attr(node, 'name');
+    if (name) this.bookmarks.push({ name: bookmarkKey(name), at });
+  }
+
+  /** Reads the text of a box amid a paragraph, whose own link and bookmarks are not the box's. */
+  private within<T>(read: () => T): T {
+    const { link, bookmarks } = this;
+    this.link = undefined;
+    this.bookmarks = [];
+    const result = read();
+    this.link = link;
+    this.bookmarks = bookmarks;
+    return result;
+  }
+
+  /** Ties the bookmarks read to the text after them, or before them where the paragraph ends. */
+  private placeBookmarks(inlines: Inline[]): string[] | undefined {
+    const rest: string[] = [];
+    for (const { name, at } of this.bookmarks) {
+      const holds = (inline: Inline) => inline.kind === 'text' || inline.kind === 'tab' || inline.kind === 'field';
+      const after = inlines.findIndex((inline, index) => index >= at && holds(inline));
+      const index = after >= 0 ? after : inlines.findLastIndex(holds);
+      const inline = inlines[index];
+      if (!inline || inline.kind === 'anchor') rest.push(name);
+      else inlines[index] = { ...inline, props: { ...inline.props, bookmarks: [...(inline.props.bookmarks ?? []), name] } } as Inline;
+    }
+    this.bookmarks = [];
+    return rest.length > 0 ? rest : undefined;
+  }
+
   private paragraph(node: Element, context: Context): Paragraph | null {
+    this.bookmarksBefore(node);
     const direct = parseParaProps(child(node, 'pPr'));
     const styleId = direct?.styleId ?? this.styles.defaultParagraphStyle;
     const style = this.styles.paragraphStyle(styleId);
@@ -530,6 +600,7 @@ class Parser {
 
     const inlines: Inline[] = [];
     this.runsOf(node, context, baseRun, inlines);
+    const bookmarks = this.placeBookmarks(inlines);
     displayMath(inlines);
 
     let label: ListLabel | undefined;
@@ -547,7 +618,7 @@ class Parser {
       }
     }
 
-    return { kind: 'paragraph', props, mark, inlines, label, boxes };
+    return { kind: 'paragraph', props, mark, inlines, label, boxes, bookmarks };
   }
 
   private runsOf(element: Element, context: Context, base: RunProps, out: Inline[]): void {
@@ -557,7 +628,17 @@ class Parser {
         case 'r':
           this.run(node, context, base, out);
           break;
-        case 'hyperlink':
+        case 'hyperlink': {
+          const outer = this.link;
+          const id = attr(node, 'r:id') ?? attr(node, 'id');
+          this.link = linkTo(id ? context.links.get(id) : undefined, attr(node, 'anchor') ?? undefined) ?? outer;
+          this.runsOf(node, context, base, out);
+          this.link = outer;
+          break;
+        }
+        case 'bookmarkStart':
+          this.bookmark(node, out.length);
+          break;
         case 'smartTag':
         case 'customXml':
         case 'ins':
@@ -579,7 +660,10 @@ class Parser {
             const props = mergeRun(base, parseRunProps(path(node, 'r', 'rPr')));
             out.push({ kind: 'field', field: instruction, props });
           } else {
+            const outer = this.link;
+            this.link = outer ?? linkOfField(attr(node, 'instr') ?? '');
             this.runsOf(node, context, base, out);
+            this.link = outer;
           }
           break;
         }
@@ -616,16 +700,29 @@ class Parser {
     return this.fields.some((field) => field.phase === 'code' || field.replaced);
   }
 
+  /** The link text read now is part of: a hyperlink's, or that of the innermost field that makes one. */
+  private linkHere(): Link | undefined {
+    if (this.link) return this.link;
+    for (const field of [...this.fields].reverse()) {
+      if (field.phase !== 'result') continue;
+      field.link ??= linkOfField(field.instruction) ?? null;
+      if (field.link) return field.link;
+    }
+    return undefined;
+  }
+
   private run(node: Element, context: Context, base: RunProps, out: Inline[]): void {
     const direct = parseRunProps(child(node, 'rPr'));
     // Word shows table-of-contents entries without the Hyperlink character
     // style they carry: black, not underlined.
     const inToc = this.fields.some((field) => /^\s*TOC\b/i.test(field.instruction));
     const characterStyle = inToc && direct?.styleId === 'Hyperlink' ? {} : this.styles.characterStyle(direct?.styleId);
-    const props = mergeRun(base, characterStyle, direct);
+    const plain = mergeRun(base, characterStyle, direct);
 
     for (const item of children(node)) {
       const name = localName(item);
+      const link = name === 'fldChar' || name === 'instrText' ? undefined : this.linkHere();
+      const props = link ? { ...plain, link } : plain;
 
       if (name === 'fldChar') {
         const type = attr(item, 'fldCharType');
@@ -763,7 +860,9 @@ class Parser {
     const body = rowNodes.findIndex((rowNode) => !isHeader(rowNode));
     const headers = body < 0 ? rowNodes.length : Math.max(1, body);
 
+    this.bookmarksBefore(node);
     rowNodes.forEach((rowNode, rowIndex) => {
+      this.bookmarksBefore(rowNode);
       const trPr = child(rowNode, 'trPr');
       const heightNode = child(trPr, 'trHeight');
       const row: Row = {
@@ -794,6 +893,7 @@ class Parser {
         const styled = styleCell(style, props.look ?? parseLook(undefined), place);
         const cellContext: Context = {
           rels: context.rels,
+          links: context.links,
           // Of a table around this one, Word passes nothing on.
           tablePara: styled.para,
           tableRun: styled.run,
@@ -801,6 +901,7 @@ class Parser {
         const tcPr = child(cellNode, 'tcPr');
         const vMerge = child(tcPr, 'vMerge');
         const format = mergeCell(styled.cell, parseCellFormat(tcPr));
+        this.bookmarksBefore(cellNode);
         const blocks = this.blocks(cellNode, cellContext);
         // "Hide end of cell mark": an empty last paragraph, which is only
         // there because a cell ends in one, takes no room.
@@ -878,9 +979,12 @@ class Parser {
     const [dx, dy] = [(width - w) / 2, (height - h) / 2];
     const shapes = this.graphicShapes(graphic, context, w, h).map((shape) => ({ ...shape, x: shape.x + dx, y: shape.y + dy }));
     const effect = effectSides(frame);
+    const click = path(frame, 'docPr', 'hlinkClick') ?? path(frame, 'graphic', 'graphicData', 'pic', 'nvPicPr', 'cNvPr', 'hlinkClick');
+    const id = attr(click, 'r:id') ?? attr(click, 'id');
+    const link = (id ? linkTo(context.links.get(id)) : undefined) ?? props.link;
 
     if (inline) {
-      if (shapes.length > 0) out.push({ kind: 'drawing', width, height, shapes, around: effect, props });
+      if (shapes.length > 0) out.push({ kind: 'drawing', link, width, height, shapes, around: effect, props });
       return;
     }
 
@@ -935,6 +1039,7 @@ class Parser {
     out.push({
       kind: 'anchor',
       anchor: {
+        link,
         behind: attr(anchor, 'behindDoc') === '1',
         z: num(attr(anchor, 'relativeHeight')) ?? 0,
         h: simple ? { from: 'page', offset: (emu(num(attr(simplePos, 'x'))) ?? 0) - dx } : position('positionH'),
@@ -1137,7 +1242,7 @@ class Parser {
       const inset = (name: string, fallback: number) => emu(num(attr(bodyPr, name))) ?? fallback;
       const anchorValue = attr(bodyPr, 'anchor');
       box.text = {
-        blocks: this.story(this.blocks(textBox, { rels: context.rels })),
+        blocks: this.story(this.within(() => this.blocks(textBox, { rels: context.rels, links: context.links }))),
         insets: { left: inset('lIns', 7.2), top: inset('tIns', 3.6), right: inset('rIns', 7.2), bottom: inset('bIns', 3.6) },
         anchor: anchorValue === 'ctr' ? 'center' : anchorValue === 'b' ? 'bottom' : 'top',
         grows: child(bodyPr, 'spAutoFit') !== undefined,

@@ -55,8 +55,10 @@ export function descendants(element: Element | null | undefined, name: string): 
 
 export function attr(element: Element | null | undefined, name: string): string | null {
   if (!element) return null;
-  const direct = element.getAttribute(`w:${name}`) ?? element.getAttribute(name);
-  if (direct !== null) return direct;
+  // The node's own value: getAttribute of linkedom, on the command line, gives
+  // `&` back escaped.
+  const direct = element.getAttributeNode(`w:${name}`) ?? element.getAttributeNode(name);
+  if (direct) return direct.value;
   for (const attribute of Array.from(element.attributes ?? [])) {
     const colon = attribute.name.indexOf(':');
     const bare = colon === -1 ? attribute.name : attribute.name.slice(colon + 1);
