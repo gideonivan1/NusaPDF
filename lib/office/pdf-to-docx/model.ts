@@ -8,7 +8,7 @@
  * positions with paragraph spacing, line heights, and indents.
  */
 
-import type { FontStyle, Rect } from '@/lib/pdf/page-content';
+import type { FontStyle, Link, Rect } from '@/lib/pdf/page-content';
 
 export interface StyledRun {
   /** May contain `\t`, which the writer turns into a real tab. */
@@ -22,6 +22,7 @@ export interface StyledRun {
   script?: 'sub' | 'super';
   /** A formula, drawn in place of the text, and how far it reaches below the baseline. */
   picture?: { figure: FigureBlock; below: number };
+  link?: Link;
 }
 
 export interface TabStop {
@@ -75,6 +76,7 @@ export interface FigureBlock {
   inFront?: boolean;
   /** Where to cut it from, when that is not where it goes. */
   source?: Rect;
+  link?: Link;
 }
 
 export interface Border {

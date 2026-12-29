@@ -29,6 +29,7 @@
 import type { PrintedLine, RuledTable } from '@/lib/office/sheet-layout';
 import { intersect, type PageContent, type Rect, type Shape, type TextRun } from '@/lib/pdf/page-content';
 import { FORMULA, readFormulas } from './formulas';
+import { linkedPieces, linkOver } from './links';
 import type {
   Block,
   Border,
@@ -284,7 +285,7 @@ function splitSegments(line: Line, columns: number[] = []): Segment[] {
    Runs -> styled Word runs
    ========================================================================== */
 
-function toStyled(run: TextRun, text: string, underline: boolean): StyledRun {
+function toStyled(run: TextRun, text: string, underline: boolean, link?: StyledRun['link']): StyledRun {
   const standsForFormula = run.formula && text.includes(FORMULA);
   return {
     text,
@@ -294,6 +295,7 @@ function toStyled(run: TextRun, text: string, underline: boolean): StyledRun {
     underline: underline || undefined,
     highlight: run.uncertain || undefined,
     script: isBlank(text) ? undefined : run.script,
+    link,
     picture: standsForFormula
       ? { figure: { kind: 'figure', page: 0, rect: run.formula!, scale: 4, format: 'png' }, below: run.formula!.y1 - run.baseline }
       : undefined,
@@ -311,7 +313,8 @@ function sameStyle(a: StyledRun, b: StyledRun): boolean {
     !a.picture &&
     !b.picture &&
     Boolean(a.underline) === Boolean(b.underline) &&
-    Boolean(a.highlight) === Boolean(b.highlight)
+    Boolean(a.highlight) === Boolean(b.highlight) &&
+    a.link?.key === b.link?.key
   );
 }
 
@@ -320,9 +323,11 @@ function pushRun(target: StyledRun[], run: StyledRun): void {
   const last = target[target.length - 1];
   // A space takes its style from what it was copied from, but not these.
   if (isBlank(run.text) && (run.script || run.picture)) run = { ...run, script: undefined, picture: undefined };
+  // Nor is one before or after a link part of it.
+  if (isBlank(run.text) && run.link && run.link.key !== last?.link?.key) run = { ...run, link: undefined };
   // Whitespace carries no visible style, so it joins its neighbour rather
   // than fragmenting the paragraph into a run per space.
-  if (last && (sameStyle(last, run) || (isBlank(run.text) && !run.underline && !last.script && !last.picture))) {
+  if (last && (sameStyle(last, run) || (isBlank(run.text) && !run.underline && !last.script && !last.picture && last.link?.key === run.link?.key))) {
     last.text += run.text;
   } else {
     target.push({ ...run });
@@ -362,7 +367,7 @@ function runsOfSegment(
       font = next?.font ?? fallbackFont ?? { family: 'Arial', bold: false, italic: false };
     }
 
-    const styled = toStyled({ ...run, font }, text, underlined.has(run));
+    const pieces = linkedPieces(run, text).map((piece) => toStyled({ ...run, font }, piece.text, underlined.has(run), piece.link));
 
     if (lastEnd !== null && !isBlank(run.text)) {
       const previous = out[out.length - 1];
@@ -370,11 +375,11 @@ function runsOfSegment(
       // pdf.js emits positioned fragments; a visible gap with no space
       // character between them is still a word break.
       if (gap > run.size * 0.15 && previous && !/\s$/.test(previous.text) && !/^\s/.test(run.text)) {
-        pushRun(out, { ...styled, text: ' ' });
+        pushRun(out, { ...pieces[0], text: ' ' });
       }
     }
 
-    pushRun(out, styled);
+    for (const piece of pieces) pushRun(out, piece);
     if (!isBlank(run.text)) lastEnd = run.x1;
   });
 
@@ -540,7 +545,7 @@ function detectChrome(pages: PageContent[], order: number[]): Chrome {
             const start = startOf.get(run)!;
             const { text } = run;
             if (!counter || counter.end <= start || counter.start >= start + text.length) {
-              runs.push(toStyled(run, text, false));
+              runs.push(...linkedPieces(run, text).map((piece) => toStyled(run, piece.text, false, piece.link)));
               continue;
             }
             // The field goes where the number starts; the rest of its digits go.
@@ -1164,7 +1169,8 @@ function finishParagraph(
     const fallbackFont = segments.flatMap((segment) => segment.runs).find((run) => !SYMBOL_FAMILIES.test(run.font.family))?.font;
     segments.forEach((segment, index) => {
       if (index > 0) {
-        pushRun(runs, { ...toStyled(segment.runs[0], '\t', false) });
+        const [{ link }] = linkedPieces(segment.runs[0], segment.runs[0].text);
+        pushRun(runs, toStyled(segment.runs[0], '\t', false, link));
         const rightAligned = segment.x1 >= container.right - 3;
         tabs.push({
           position: (rightAligned ? segment.x1 : segment.x0) - container.left,
@@ -1691,6 +1697,7 @@ function analyzePage(content: PageContent, chrome: Chrome, context: Context): Pa
       rect: hasImage ? rect : expand(rect, 1),
       scale,
       format: hasImage ? 'jpeg' : 'png',
+      link: linkOver(rect, content.links),
     };
     // Below the bottom margin Word would move it to the next page, so there it
     // is placed on the page instead of in the text.

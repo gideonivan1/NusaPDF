@@ -13,6 +13,7 @@
  */
 
 import type * as Docx from 'docx';
+import type { Link } from '@/lib/pdf/page-content';
 import type {
   Block,
   Border,
@@ -72,12 +73,16 @@ export function buildDocx(
   const {
     AlignmentType,
     BorderStyle,
+    BookmarkEnd,
+    BookmarkStart,
     Document,
+    ExternalHyperlink,
     Footer,
     Header,
     HeightRule,
     HorizontalPositionRelativeFrom,
     ImageRun,
+    InternalHyperlink,
     LineRuleType,
     PageNumber,
     PageOrientation,
@@ -144,6 +149,32 @@ export function buildDocx(
     return [new TextRun({ ...base, children })];
   };
 
+  const bookmarks = bookmarksOf(sections);
+  /** Runs that a link goes over, made one; without a place to lead to they stay as they are. */
+  const linked = (link: Link | undefined, children: Docx.ParagraphChild[]): Docx.ParagraphChild[] => {
+    if (link?.url) return [new ExternalHyperlink({ link: link.url, children })];
+    const anchor = link && bookmarks.names.get(link.key);
+    return anchor ? [new InternalHyperlink({ anchor, children })] : children;
+  };
+
+  const textRuns = (runs: (StyledRun & { pageField?: boolean })[]): Docx.ParagraphChild[] => {
+    const out: Docx.ParagraphChild[] = [];
+    for (let from = 0, to = 0; from < runs.length; from = to) {
+      const { link } = runs[from];
+      while (to < runs.length && runs[to].link?.key === link?.key) to++;
+      out.push(...linked(link, runs.slice(from, to).flatMap(textRun)));
+    }
+    return out;
+  };
+
+  /** The places in the document that links lead to, at the start of the paragraph there. The library's own bookmarks all get the same number. */
+  let numbered = 0;
+  const marks = (block: Block) =>
+    (bookmarks.at.get(block) ?? []).flatMap((name) => {
+      const id = ++numbered;
+      return [new BookmarkStart(name, id), new BookmarkEnd(id)] as unknown as Docx.ParagraphChild[];
+    });
+
   const alignment = (align: ParagraphBlock['align']) =>
     align === 'center'
       ? AlignmentType.CENTER
@@ -205,7 +236,7 @@ export function buildDocx(
     return new Paragraph({
       // Word leaves the last line of a paragraph ragged, but stretches one that
       // ends in a line break.
-      children: [...block.runs.flatMap(textRun), ...(stretch ? [new TextRun({ break: 1 })] : [])],
+      children: [...marks(block), ...textRuns(block.runs), ...(stretch ? [new TextRun({ break: 1 })] : [])],
       alignment: stretch ? AlignmentType.JUSTIFIED : alignment(block.align),
       pageBreakBefore: pageBreak || undefined,
       indent: {
@@ -244,6 +275,7 @@ export function buildDocx(
     if (block.fullPage || block.floating) {
       return new Paragraph({
         children: [
+          ...marks(block),
           new ImageRun({
             type: image.type,
             data: image.data,
@@ -273,11 +305,14 @@ export function buildDocx(
 
     return new Paragraph({
       children: [
-        new ImageRun({
-          type: image.type,
-          data: image.data,
-          transformation: { width: pixels(w), height: pixels(h) },
-        }),
+        ...marks(block),
+        ...linked(block.link, [
+          new ImageRun({
+            type: image.type,
+            data: image.data,
+            transformation: { width: pixels(w), height: pixels(h) },
+          }),
+        ]),
       ],
       alignment: centered ? AlignmentType.CENTER : AlignmentType.LEFT,
       indent: centered ? undefined : { left: twips(block.rect.x0 - container.left) },
@@ -534,7 +569,7 @@ export function buildDocx(
         const align = paragraph.align === 'left' && paragraph.tabs.length === 0 && atMargin ? 'right' : paragraph.align;
         const off = paragraph.indentLeft + paragraph.right - contentLeft - contentRight;
         return new Paragraph({
-          children: paragraph.runs.flatMap(textRun),
+          children: textRuns(paragraph.runs),
           alignment: align === 'left' ? undefined : alignment(align),
           // On the left it may run on into the margin: a wider number that wraps
           // makes the footer a line taller, and every page a line shorter.
@@ -659,6 +694,44 @@ function fitLayoutRows(blocks: Block[]): void {
     }
     if (block.layout) block.rect = { ...block.rect, y0: block.rows[0].top };
   }
+}
+
+/** The paragraphs and pictures of some blocks, those in tables too, in order. */
+function piecesOf(blocks: Block[]): (ParagraphBlock | FigureBlock)[] {
+  return blocks.flatMap((block) => (block.kind === 'table' ? block.rows.flatMap((row) => row.cells.flatMap((cell) => piecesOf(cell.blocks))) : [block]));
+}
+
+/**
+ * Names for the places links lead to, and the paragraphs they are at: the first
+ * one that starts below the place, as a link to a heading leads to just above it.
+ */
+function bookmarksOf(sections: DocumentModel[]): { names: Map<string, string>; at: Map<Block, string[]> } {
+  const pieces = sections.flatMap(({ pages }) => pages.flatMap(({ blocks }) => piecesOf(blocks)));
+  const chrome = sections.flatMap(({ header, footer }) => [header, footer].flatMap((part) => part?.paragraphs.flatMap(({ runs }) => runs) ?? []));
+  const links = [
+    ...pieces.flatMap((piece) => (piece.kind === 'paragraph' ? piece.runs.map(({ link }) => link) : [piece.link])),
+    ...chrome.map(({ link }) => link),
+  ];
+
+  const names = new Map<string, string>();
+  const at = new Map<Block, string[]>();
+  for (const link of links) {
+    if (link?.page === undefined || names.has(link.key)) continue;
+    const { page, y = 0 } = link;
+    const start = (piece: ParagraphBlock | FigureBlock) => (piece.kind === 'paragraph' ? piece.firstBaseline : piece.rect.y1);
+    const flowing = pieces.filter((piece) => piece.page === page && !isFloating(piece) && (piece.kind === 'figure' || piece.runs.length > 0));
+    const below = flowing.filter((piece) => start(piece) > y);
+    // A page may hold nothing but the rest of a paragraph from the one before.
+    const target = below.length > 0
+      ? below.reduce((best, piece) => (start(piece) < start(best) - 0.5 ? piece : best))
+      : (flowing.at(-1) ?? pieces.find((piece) => piece.page === page) ?? pieces.findLast((piece) => piece.page < page && (piece.kind === 'figure' || piece.runs.length > 0)));
+    if (!target) continue;
+    // Word hides names that start with an underscore from its list.
+    const name = `_Tautan${names.size + 1}`;
+    names.set(link.key, name);
+    at.set(target, [...(at.get(target) ?? []), name]);
+  }
+  return { names, at };
 }
 
 function isFloating(block: Block): boolean {

@@ -15,6 +15,7 @@ import { buildScanContent } from '@/lib/ocr/scan-content';
 import type { ScanPage } from '@/lib/ocr/scan-page';
 import { straighten } from '@/lib/ocr/read-page';
 import { analyzeSections } from './layout';
+import { attachLinks } from './links';
 import type { Block, DocumentModel, FigureBlock } from './model';
 import { buildDocx, type RasterImage } from './write-docx';
 
@@ -73,6 +74,7 @@ export async function convertPdfToDocx(
     await yieldToEventLoop();
   }
 
+  await attachLinks(pdf, contents);
   const sections = analyzeSections(contents);
   const rotations = new Map(contents.map((content) => [content.pageNumber, content.rotation]));
 

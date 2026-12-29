@@ -32,6 +32,14 @@ export interface FontStyle {
   italic: boolean;
 }
 
+/** Where a link leads: an address, or how far down which page. Equal keys mean the same place. */
+export interface Link {
+  key: string;
+  url?: string;
+  page?: number;
+  y?: number;
+}
+
 export interface TextRun {
   text: string;
   x0: number;
@@ -50,6 +58,8 @@ export interface TextRun {
   script?: 'sub' | 'super';
   /** Where on the page the formula is that this stands for. */
   formula?: Rect;
+  /** Which of its letters are links, in order. */
+  links?: { start: number; end: number; link: Link }[];
 }
 
 export interface Shape {
@@ -89,6 +99,8 @@ export interface PageContent {
   sideways?: Rect[];
   /** The page's rotation all of this is measured in, when it was read digitally. */
   rotation?: number;
+  /** Areas that are links. */
+  links?: { rects: Rect[]; link: Link }[];
 }
 
 type Matrix = [number, number, number, number, number, number];

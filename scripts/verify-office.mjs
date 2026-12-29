@@ -4271,6 +4271,113 @@ console.log('\nPDF -> Word — tepi kanan paragraf');
   check('daftar isi berspasi ganda tidak disatukan', contents.paragraphs.length, 4);
 }
 
+/* ============================================== PDF -> Word: links */
+console.log('\nPDF -> Word — tautan');
+{
+  const { createCanvas } = await import('@napi-rs/canvas');
+  const docx = await import('docx');
+  const { unzipSync, strFromU8 } = await import('fflate');
+  const pdfjs = await import('pdfjs-dist/legacy/build/pdf.mjs');
+  const { PDFName, PDFString, StandardFonts, degrees } = await import('pdf-lib');
+  const { convertPdfToDocx } = await import('../lib/office/pdf-to-docx/index.ts');
+
+  const pdf = await PDFDocument.create();
+  const font = await pdf.embedFont(StandardFonts.Helvetica);
+  const sheets = Array.from({ length: 4 }, () => pdf.addPage([595, 842]));
+  const write = (sheet, words, x, y) => {
+    sheet.drawText(words, { x, y: 842 - y, size: 11, font });
+    return x + font.widthOfTextAtSize(words, 11);
+  };
+  const wide = (words) => font.widthOfTextAtSize(words, 11);
+  /** A link over the line at `y`, and over more lines where there are more boxes. */
+  const link = (sheet, boxes, target) => {
+    const [x0, x1] = [Math.min(...boxes.map((box) => box[0])), Math.max(...boxes.map((box) => box[1]))];
+    const ys = boxes.map((box) => 842 - box[2]);
+    const quads = boxes.flatMap(([from, to, y]) => [from, 842 - y + 9, to, 842 - y + 9, from, 842 - y - 3, to, 842 - y - 3]);
+    sheet.node.addAnnot(
+      pdf.context.register(
+        pdf.context.obj({
+          Type: 'Annot',
+          Subtype: 'Link',
+          Rect: [x0, Math.min(...ys) - 3, x1, Math.max(...ys) + 9],
+          ...(boxes.length > 1 && { QuadPoints: quads }),
+          ...(typeof target === 'string' ? { A: { S: 'URI', URI: PDFString.of(target) } } : 'js' in target ? { A: { S: 'JavaScript', JS: PDFString.of(target.js) } } : { Dest: target.dest }),
+        }),
+      ),
+    );
+  };
+  const at = (sheet, y) => ({ dest: [sheet.ref, PDFName.of('XYZ'), 72, 842 - y, 0] });
+  const [one, two, three, four] = sheets;
+
+  // One run of text, of which a link covers two words.
+  const sentence = ['Lihat ', 'data resmi', ' untuk rincian lengkapnya.'];
+  write(one, sentence.join(''), 72, 80);
+  link(one, [[72 + wide(sentence[0]), 72 + wide(sentence[0] + sentence[1]), 80]], 'https://contoh.go.id/data?a=1&b=2');
+  write(one, 'Pendahuluan ........................................ 2', 72, 120);
+  link(one, [[72, 72 + wide('Pendahuluan ........................................ 2'), 120]], at(two, 290));
+  write(one, 'Lampiran di luar berkas', 72, 160);
+  link(one, [[72, 72 + wide('Lampiran di luar berkas'), 160]], at(four, 100));
+  write(one, 'Jalankan skrip', 72, 200);
+  link(one, [[72, 72 + wide('Jalankan skrip'), 200]], { js: 'app.alert(1)' });
+  write(one, 'Halaman ketiga', 72, 240);
+  link(one, [[72, 72 + wide('Halaman ketiga'), 240]], { dest: [three.ref, PDFName.of('Fit')] });
+  // Two lines of one paragraph, the link from the end of one into the next.
+  const upper = write(one, 'Paragraf ini cukup panjang sampai ke tepi kanan halaman, lalu memuat satu ', 72, 300);
+  const upperEnd = write(one, 'tautan yang', upper, 300);
+  const lowerEnd = write(one, 'terpotong baris', 72, 314);
+  write(one, ' dan selesai di sini.', lowerEnd, 314);
+  link(one, [[upper, upperEnd, 300], [72, lowerEnd, 314]], 'mailto:info@contoh.go.id');
+  // A table.
+  for (const x of [72, 252, 432]) one.drawRectangle({ x: x - 0.25, y: 842 - 440, width: 0.5, height: 40 });
+  for (const y of [400, 420, 440]) one.drawRectangle({ x: 72, y: 842 - y - 0.25, width: 360, height: 0.5 });
+  ['Nama', 'Alamat', 'Dinas', 'Situs dinas'].forEach((words, index) => write(one, words, index % 2 ? 258 : 78, index < 2 ? 414 : 434));
+  link(one, [[258, 258 + wide('Situs dinas'), 434]], 'https://contoh.go.id/dinas');
+
+  write(two, 'Kalimat di atas judulnya.', 72, 100);
+  write(two, 'Judul yang dituju', 72, 304);
+  write(two, 'Isi di bawah judul itu.', 72, 340);
+  write(three, 'Awal halaman ketiga.', 72, 100);
+  // Read upright, the text of a page on its side; its link has to turn with it.
+  three.drawText('Tegak setelah diputar', { x: 300, y: 300, size: 11, font, rotate: degrees(0) });
+  three.node.addAnnot(pdf.context.register(pdf.context.obj({ Type: 'Annot', Subtype: 'Link', Rect: [300, 297, 300 + wide('Tegak setelah diputar'), 309], A: { S: 'URI', URI: PDFString.of('https://contoh.go.id/putar') } })));
+  three.setRotation(degrees(90));
+  write(four, 'Tidak ikut diubah.', 72, 100);
+
+  const loaded = await pdfjs.getDocument({ data: await pdf.save(), verbosity: 0 }).promise;
+  const canvas = {
+    create: (width, height) => createCanvas(width, height),
+    encode: async (image, format) => new Uint8Array(await image.encode(format)),
+  };
+  const { document } = await convertPdfToDocx(loaded, [1, 2, 3], { pdfjsOps: pdfjs.OPS, docx, canvas });
+  const files = unzipSync(new Uint8Array(await docx.Packer.toBuffer(document)));
+  const body = strFromU8(files['word/document.xml']);
+  const relations = strFromU8(files['word/_rels/document.xml.rels']);
+  const words = (xml) => [...xml.matchAll(/<w:t[ >][^<]*|<w:tab\/>/g)].map(([tag]) => (tag === '<w:tab/>' ? '\t' : tag.replace(/^[^>]*>/, ''))).join('');
+  const attribute = (xml, name) => new RegExp(`${name}="([^"]*)"`).exec(xml)?.[1];
+  const links = [...body.matchAll(/<w:hyperlink ([^>]*)>(.*?)<\/w:hyperlink>/g)].map(([, tag, inside]) => {
+    const anchor = attribute(tag, 'w:anchor');
+    if (!anchor) {
+      const relation = relations.match(/<Relationship [^>]*>/g).find((item) => attribute(item, 'Id') === attribute(tag, 'r:id'));
+      return [words(inside), attribute(relation, 'Target').replaceAll('&amp;', '&'), attribute(relation, 'TargetMode')];
+    }
+    const paragraph = (body.match(/<w:p>.*?<\/w:p>/g) ?? []).find((item) => item.includes(`w:name="${anchor}"`));
+    return [words(inside), paragraph && words(paragraph)];
+  });
+  const led = (text) => links.find(([label]) => label === text)?.slice(1);
+
+  check('tautan web hanya di kata-katanya', led('data resmi'), ['https://contoh.go.id/data?a=1&b=2', 'External']);
+  checkThat('kalimat di sekitarnya tetap utuh', (body.match(/<w:p>.*?<\/w:p>/g) ?? []).some((p) => words(p) === sentence.join('')));
+  check('entri daftar isi menuju judulnya, bersama nomor halamannya', led('Pendahuluan\t2'), ['Judul yang dituju']);
+  check('tujuan sehalaman penuh menuju awal halamannya', led('Halaman ketiga')?.length, 1);
+  check('tautan yang terpotong baris tetap satu', led('tautan yang terpotong baris'), ['mailto:info@contoh.go.id', 'External']);
+  check('tautan di dalam sel tabel ikut', led('Situs dinas'), ['https://contoh.go.id/dinas', 'External']);
+  check('tautan di halaman yang diputar tetap di teksnya', led('Tegak setelah diputar'), ['https://contoh.go.id/putar', 'External']);
+  check('tujuan yang tidak ikut diubah dan skrip ditinggalkan', [led('Lampiran di luar berkas'), led('Jalankan skrip'), links.length], [undefined, undefined, 6]);
+  checkThat('teksnya tetap ada', words(body).includes('Lampiran di luar berkas') && words(body).includes('Jalankan skrip'));
+  const starts = [...body.matchAll(/<w:bookmarkStart [^>]*>/g)].map(([tag]) => attribute(tag, 'w:id'));
+  check('tiap penanda tujuan bernomor sendiri', [starts.length, new Set(starts).size], [2, 2]);
+}
+
 /* ================================================== PDF -> Word: formulas */
 console.log('\nPDF -> Word — rumus');
 {
