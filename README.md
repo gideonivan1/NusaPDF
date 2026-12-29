@@ -86,9 +86,9 @@ Pemrosesan bersifat **hybrid**, dan pembagiannya adalah keputusan produk, bukan 
 
 ### Konversi Office
 
-Berjalan di peramban, bukan server. Untuk Excel → PDF dan PDF → Excel, ini keputusan yang punya harga, dan harganya **fidelitas isi, bukan fidelitas tata letak**: teks, daftar, dan tabel berpindah; jenis huruf, posisi gambar, header/footer, dan penomoran halaman asli tidak direkonstruksi. Alternatifnya — LibreOffice dalam kontainer atau API konversi berbayar — memberi kemiripan piksel tetapi membatalkan janji utama produk dan menuntut infrastruktur yang belum ada. Setiap alat konversi menyatakan batas itu di panelnya sebelum tombol ditekan (PRD risiko R1).
+Berjalan di peramban, bukan server. Untuk Excel → PDF dan PDF → Excel, ini keputusan yang punya harga, dan harganya **fidelitas isi, bukan fidelitas tata letak**: teks, daftar, dan tabel berpindah; jenis huruf, posisi gambar, header/footer, dan penomoran halaman asli tidak direkonstruksi. Alternatifnya — LibreOffice dalam kontainer atau API konversi berbayar — memberi kemiripan piksel tetapi membatalkan janji utama produk dan menuntut infrastruktur yang belum ada. Batas tiap alat dicatat di bagian-bagian berikut. Panel PDF → Word, PowerPoint, dan Excel sengaja hanya memuat pilihannya; sesudah konversi, kata hasil pindai yang meragukan tetap diperingatkan (PRD risiko R1).
 
-Pengecualian pertama: **PDF → PowerPoint** merender tiap halaman sebagai gambar slide, jadi tampilannya justru terjaga sempurna — dengan konsekuensi teksnya tidak bisa diedit.
+Pengecualian pertama: **PDF → PowerPoint**. Setiap halaman menjadi satu slide, dalam salah satu dari dua bentuk. Mode gambar merender halamannya, jadi tampilannya terjaga sempurna tetapi teksnya tidak bisa diedit. Mode teks sebaliknya: judul dan poin menjadi kotak teks, sedangkan tata letak asli dan gambar di dalam PDF tidak ikut. Tidak ada pilihan yang memberi keduanya sekaligus; itu memerlukan mesin tata letak yang tidak dimiliki peramban.
 
 ### PDF → Word
 
@@ -107,9 +107,9 @@ Lima keputusan yang tidak kelihatan dari hasilnya:
 - **Tautan ikut terbawa** (`lib/office/pdf-to-docx/links.ts`). PDF menyimpannya terpisah dari teks, sebagai bidang di halaman, jadi dicari dulu huruf mana yang ditutupinya. Tautan web menjadi *hyperlink*; tautan di dalam dokumen, seperti entri daftar isi, menuju *bookmark* di paragraf pertama di bawah tujuannya. Warna dan garis bawahnya mengikuti PDF. Tautan ke halaman yang tidak ikut diubah, dan yang menjalankan skrip atau membuka berkas, ditinggalkan; teksnya tetap.
 - **Gambar dipotong dari render halaman, bukan diekstrak dari stream-nya.** Hasilnya persis seperti yang dilihat pembaca: mask, ruang warna, clipping, gambar yang saling menumpuk, dan diagram vektor beserta labelnya semuanya benar.
 
-Batas yang dinyatakan di panel alat: halaman yang didominasi gambar dengan teks di atasnya (sampul) dibawa sebagai satu gambar penuh, demikian pula diagram dan teks yang menempel di atas gambar.
+Yang ikut: jenis dan ukuran huruf, spasi, perataan, daftar bernomor, tabel lengkap dengan sel gabungan dan arsiran, gambar pada posisinya, tautan, serta footer dan nomor halaman. Batasnya: halaman yang didominasi gambar dengan teks di atasnya (sampul) dibawa sebagai satu gambar penuh, demikian pula diagram dan teks yang menempel di atas gambar.
 
-Halaman hasil pindai dibaca dulu dengan OCR (lihat bagian berikutnya), lalu melewati penata letak yang sama. Yang ditambahkan untuk itu:
+Halaman hasil pindai dibaca dulu dengan OCR (lihat bagian berikutnya), lalu melewati penata letak yang sama; pilihan "Halaman hasil pindai" di panel hanya berlaku untuk halaman seperti itu. Jenis dan ukuran hurufnya ditebak dari bentuknya, dan bacaannya bisa keliru, jadi angka dan nama perlu dicocokkan. Yang ditambahkan untuk itu:
 
 1. **`lib/ocr/scan-page.ts`** mengukur tiap kata (letak, garis dasar, tebal goresan), garis tabel, dan garis lepas. Tinta yang tersisa, seperti logo, cap, dan tanda tangan, dibawa sebagai gambar di belakang teks.
 2. **`lib/ocr/scan-content.ts`** menebak jenis huruf dengan mencocokkan lebar kata terhadap `font-widths.ts`, lalu ukuran dan tebalnya. Hasil ukur selalu sedikit meleset, sedangkan penata letaknya menuntut angka tepat, jadi tepi yang hampir sama disamakan dan kolom teks tiap halaman diluruskan ke posisi yang sama.
@@ -131,11 +131,13 @@ npm run convert:word -- laporan.pdf --pages 3-6
 2. **`grid.ts`** menemukan tabel bergaris, termasuk sel gabungan. Tiap sel dibaca sendiri, karena membaca tabel sekaligus membuat garis dan baris tercampur.
 3. **`engine.ts`** dan **`merge.ts`** menjalankan dua model sekaligus. Model `ind` memimpin, tetapi tidak pernah dilatih mengenal `%`: "87,5%" dibacanya "87,526". Model `eng` mengisi karakter yang tidak dikenal itu, dan kata yang dibaca berbeda oleh keduanya dihitung sebagai meragukan.
 
-Mesin dan modelnya disalin ke `public/tesseract/` saat build, sehingga tidak ada permintaan ke CDN pihak ketiga.
+Mesin dan modelnya disalin ke `public/tesseract/` saat build, sehingga tidak ada permintaan ke CDN pihak ketiga. Pemakaian pertama mengunduhnya sekitar 6 MB, juga dari PDF → Word dan PDF → Excel.
 
 Akurasinya terbatas. Pada satu halaman tabel nyata (224 sel, huruf kecil), 81% sel terbaca tepat; 42 dari 43 sel yang salah termasuk yang ditandai meragukan. Angka romawi seperti "III/a" paling sering salah. Tulisan tangan belum didukung.
 
 ### PDF → Excel
+
+Setiap halaman menjadi satu lembar. Hasilnya paling akurat untuk tabel bergaris, atau yang kolomnya rapi sejajar; halaman berisi paragraf biasa jatuh menjadi satu kolom. Pada hasil pindai, logo, cap, dan tulisan yang tertimpa cap tidak ikut, dan bacaannya bisa keliru: angkanya perlu dicocokkan sebelum dipakai.
 
 **`lib/office/sheet-layout.ts`** menyusun lembar kerja dari baris cetak dan tabel bergaris. Tabel dituang sel demi sel beserta sel gabungannya; teks berkolom tanpa garis dipisah di celah putih yang menurun sepanjang barisnya; sisanya satu baris cetak per baris lembar kerja. Bila badan tabel hanya bergaris tegak, barisnya dikenali dari kolom angka, karena angka tidak pernah terbungkus ke baris berikutnya.
 

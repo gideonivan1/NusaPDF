@@ -24,9 +24,6 @@ const TARGETS: Record<
     extension: string;
     mime: string;
     runLabel: string;
-    /** What survives the conversion, and what does not. Stated up front. */
-    expectation: string;
-    caveat: string;
   }
 > = {
   word: {
@@ -34,30 +31,18 @@ const TARGETS: Record<
     extension: 'docx',
     mime: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
     runLabel: 'Ubah jadi Word',
-    expectation:
-      'Setiap halaman disusun ulang di Word mengikuti tata letak aslinya: jenis dan ukuran huruf, spasi, perataan, daftar bernomor, tabel lengkap dengan sel gabungan dan arsiran, gambar pada posisinya, serta footer dan nomor halaman. Teksnya tetap bisa diedit.',
-    caveat:
-      'Yang dibawa sebagai gambar, bukan teks: halaman yang didominasi gambar seperti sampul, diagram, dan tulisan yang menempel di atas gambar. Pada hasil pindai, jenis dan ukuran huruf ditebak dari bentuknya, dan bacaannya bisa keliru: cocokkan angka dan nama sebelum dipakai.',
   },
   powerpoint: {
     slug: 'pdf-to-powerpoint',
     extension: 'pptx',
     mime: 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
     runLabel: 'Ubah jadi PowerPoint',
-    expectation:
-      'Setiap halaman menjadi satu slide. Pilih di atas apakah slide berisi gambar halaman atau teks yang bisa diedit.',
-    caveat:
-      'Mode gambar menjaga tampilan tetapi teksnya tidak bisa diedit; mode teks sebaliknya. Gambar di dalam PDF tidak ikut pada mode teks.',
   },
   excel: {
     slug: 'pdf-to-excel',
     extension: 'xlsx',
     mime: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
     runLabel: 'Ubah jadi Excel',
-    expectation:
-      'Setiap halaman menjadi satu lembar. Tabel bergaris mengikuti garisnya, termasuk sel gabungan; pada tabel tanpa garis, batas kolom ditebak dari posisi teksnya.',
-    caveat:
-      'Paling akurat untuk tabel bergaris, atau yang kolomnya rapi sejajar. Halaman berisi paragraf biasa akan jatuh menjadi satu kolom. Pada hasil pindai, logo, cap, dan tulisan yang tertimpa cap tidak ikut, dan bacaannya bisa keliru: cocokkan angka sebelum dipakai.',
   },
 };
 
@@ -151,12 +136,6 @@ export function PdfToOfficeTool({ target }: { target: Target }) {
                   },
                 ]}
               />
-              {/* Neither option is strictly better, and pretending otherwise
-                  would set the wrong expectation for whichever they pick. */}
-              <p className="mt-3 text-[13px] leading-snug text-slate">
-                Tidak ada pilihan yang memberi keduanya sekaligus — itu memerlukan mesin tata
-                letak yang tidak dimiliki peramban.
-              </p>
             </div>
           )}
 
@@ -185,10 +164,6 @@ export function PdfToOfficeTool({ target }: { target: Target }) {
                   Beri stabilo kuning pada kata yang bacaannya meragukan
                 </MarkOption>
               )}
-              <p className="mt-3 text-[13px] leading-snug text-slate">
-                Hanya berlaku untuk halaman hasil pindai. Pemakaian pertama mengunduh mesin
-                pembaca sekitar 6 MB.
-              </p>
             </div>
           )}
 
@@ -201,20 +176,8 @@ export function PdfToOfficeTool({ target }: { target: Target }) {
               <MarkOption checked={markUncertain} onChange={setMarkUncertain}>
                 Beri warna kuning pada sel yang bacaannya meragukan
               </MarkOption>
-              <p className="mt-3 text-[13px] leading-snug text-slate">
-                Pemakaian pertama mengunduh mesin pembaca sekitar 6 MB.
-              </p>
             </div>
           )}
-
-          <h2 className="text-[17px] font-medium tracking-[-0.01em]">Cara kerjanya</h2>
-          <p className="mt-3 text-[15px] leading-[1.45] text-granite">{config.expectation}</p>
-
-          {/* Setting the limit before conversion, not after, is what stops the
-              result feeling like a failure rather than a trade-off. */}
-          <p className="mt-4 rounded-micro bg-white px-4 py-3 text-[14px] leading-[1.45] text-clay">
-            {config.caveat}
-          </p>
 
           {file && (
             <dl className="mt-6 flex flex-col gap-2 border-t border-dust/60 pt-5 text-[15px]">
