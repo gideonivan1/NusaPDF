@@ -98,8 +98,7 @@ export function OcrTool() {
             dengan pindaiannya sebelum dipakai. Tulisan tangan belum didukung.
           </p>
           <p className="mt-3 text-[13px] leading-snug text-slate">
-            Pemakaian pertama mengunduh mesin pembaca sekitar 6 MB. Tiap halaman perlu
-            beberapa detik; tabel yang padat dan ponsel lebih lama.
+            Tiap halaman perlu beberapa detik; tabel yang padat dan ponsel lebih lama.
           </p>
         </div>
       }
