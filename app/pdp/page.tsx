@@ -40,7 +40,7 @@ export default function PdpPage() {
 
       <Callout title="Alat yang berjalan lokal berada di luar lingkup ini">
         <p>
-          Dua belas dari tiga belas alat — Merge, Split, Compress, OCR, konversi gambar,
+          Tiga belas dari empat belas alat — Merge, Split, Compress, Edit, OCR, konversi gambar,
           dan seluruh konversi Office — memproses berkas sepenuhnya di perangkat Anda. Untuk
           alat-alat tersebut kami tidak menjadi pengendali maupun prosesor atas isi dokumen
           Anda, karena tidak ada data yang berpindah kepada kami.

@@ -20,7 +20,7 @@ export default function FaqPage() {
 
       <h3>Apakah berkas saya diunggah ke server?</h3>
       <p>
-        Untuk dua belas dari tiga belas alat — termasuk seluruh konversi ke dan dari Word,
+        Untuk tiga belas dari empat belas alat — termasuk seluruh konversi ke dan dari Word,
         PowerPoint, serta Excel — <strong>tidak</strong>. Semuanya diproses di dalam
         peramban Anda. Hanya AI PDF yang mengunggah, karena asisten harus membaca
         dokumennya, dan kami menyatakan itu sebelum Anda mengunggah.
@@ -43,7 +43,7 @@ export default function FaqPage() {
 
       <h3>Apakah NusaPDF gratis?</h3>
       <p>
-        Ya. Dua belas alat yang berjalan di peramban gratis tanpa batas dan tanpa akun,
+        Ya. Tiga belas alat yang berjalan di peramban gratis tanpa batas dan tanpa akun,
         karena alat-alat itu tidak memakai server kami sama sekali. AI PDF memiliki kuota
         harian karena memakai layanan berbayar di belakangnya.
       </p>
@@ -80,6 +80,13 @@ export default function FaqPage() {
         PDF hasil pindai hanya berisi gambar halaman, tanpa lapisan teks yang dapat dibaca
         mesin. Olah dulu dengan <Link href="/ocr-pdf">OCR PDF</Link>, lalu unggah hasilnya ke
         AI PDF.
+      </p>
+
+      <h3>Apakah Edit PDF bisa mengubah tulisan yang sudah ada?</h3>
+      <p>
+        Belum. Saat ini <Link href="/edit">Edit PDF</Link> menambahkan teks, gambar, bentuk,
+        stabilo, dan coretan di atas halamannya. Bila isi dokumennya yang perlu diubah, pakai{' '}
+        <Link href="/pdf-to-word">PDF to Word</Link>.
       </p>
 
       <h3>Seberapa akurat OCR PDF?</h3>

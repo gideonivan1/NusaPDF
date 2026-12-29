@@ -5,6 +5,7 @@
 // pdf.js is loaded. The worker gets the same polyfill prepended at copy time.
 import './uint8-polyfill';
 import type { PDFDocumentLoadingTask, PDFDocumentProxy } from 'pdfjs-dist';
+import type { PageGeometry } from '@/lib/edit/write';
 import { NusaError } from '@/lib/errors';
 import { uprightRotation, withoutControls } from './page-content';
 
@@ -130,6 +131,15 @@ async function detectTextLayer(doc: PDFDocumentProxy): Promise<boolean> {
   }
 
   return false;
+}
+
+/** Size and position of a page, for what is to be drawn onto it. */
+export async function pageGeometry(id: string, pageNumber: number): Promise<PageGeometry> {
+  const cached = documentCache.get(id);
+  if (!cached) throw new NusaError('E_UNKNOWN', `Dokumen ${id} belum dimuat`);
+  const page = await cached.doc.getPage(pageNumber);
+  const { width, height } = page.getViewport({ scale: 1 });
+  return { view: [...page.view], rotate: page.rotate, userUnit: page.userUnit, width, height };
 }
 
 export interface RenderOptions {

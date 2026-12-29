@@ -18,6 +18,7 @@
     "convert:pdf": "node --import ./scripts/register-ts.mjs --experimental-strip-types scripts/word-to-pdf.mjs",
     "convert:ocr": "node --import ./scripts/register-ts.mjs --experimental-strip-types scripts/pdf-ocr.mjs",
     "verify:ocr": "node --import ./scripts/register-ts.mjs --experimental-strip-types scripts/verify-ocr.mjs",
+    "verify:edit": "node --import ./scripts/register-ts.mjs --experimental-strip-types scripts/verify-edit.mjs",
     "convert:slides": "node --import ./scripts/register-ts.mjs --experimental-strip-types scripts/powerpoint-to-pdf.mjs",
     "doctor:ai": "node --import ./scripts/register-ts.mjs --conditions=react-server --experimental-strip-types scripts/doctor-ai.mjs",
     "repro:upload": "node scripts/repro-upload.mjs",

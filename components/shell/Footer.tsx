@@ -11,7 +11,7 @@ const HELP_LINKS = [
 ];
 
 export function Footer() {
-  const organize = TOOLS.filter((t) => t.category === 'organize' || t.category === 'optimize');
+  const organize = TOOLS.filter((t) => ['organize', 'optimize', 'edit'].includes(t.category));
   const convert = TOOLS.filter((t) => t.category === 'convert').slice(0, 6);
 
   return (
@@ -22,7 +22,7 @@ export function Footer() {
         </h2>
 
         <div className="mt-16 grid gap-12 sm:grid-cols-2 lg:grid-cols-4">
-          <FooterColumn title="ATUR & OPTIMASI">
+          <FooterColumn title="ATUR & EDIT">
             {organize.map((tool) => (
               <FooterLink key={tool.slug} href={tool.href} disabled={!tool.available}>
                 {tool.name}

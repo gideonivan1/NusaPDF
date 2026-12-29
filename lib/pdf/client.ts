@@ -1,6 +1,7 @@
 'use client';
 
 import * as Comlink from 'comlink';
+import type { EditAssets, InkedPage } from '@/lib/edit/write';
 import { NusaError, type ErrorCode } from '@/lib/errors';
 import type {
   CompressionLevel,
@@ -150,6 +151,24 @@ export async function addTextLayer(
 ): Promise<Uint8Array> {
   try {
     return await getApi().addTextLayer(Comlink.transfer(buffer, [buffer]), layers, rotations);
+  } catch (error) {
+    rethrow(error);
+  }
+}
+
+export async function editPdf(
+  buffer: ArrayBuffer,
+  pages: InkedPage[],
+  assets: EditAssets,
+  onProgress?: ProgressCallback,
+): Promise<Uint8Array> {
+  try {
+    return await getApi().edit(
+      Comlink.transfer(buffer, [buffer]),
+      pages,
+      assets,
+      onProgress ? Comlink.proxy(onProgress) : undefined,
+    );
   } catch (error) {
     rethrow(error);
   }

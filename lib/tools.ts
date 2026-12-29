@@ -257,7 +257,7 @@ export const TOOLS: ToolDefinition[] = [
       'Tambahkan teks, gambar, bentuk, atau anotasi gambar tangan ke dokumen PDF.',
     mode: 'client',
     icon: PenLine,
-    available: false,
+    available: true,
     accept: PDF_ACCEPT,
     minFiles: 1,
   },

@@ -57,6 +57,29 @@ export default function BantuanPage() {
       </ul>
       <p>Bila hasilnya lebih dari satu berkas, semuanya diunduh sebagai satu arsip ZIP.</p>
 
+      <h3>Edit PDF — menambah teks, gambar, dan catatan</h3>
+      <ol>
+        <li>Buka PDF-nya, lalu pilih alat di atas halaman: Teks, Coretan, Stabilo, dan lainnya.</li>
+        <li>
+          Untuk teks, klik di tempatnya lalu ketik. Untuk yang lain, tarik di halaman. Gambar
+          juga bisa ditempel dengan <code>Ctrl</code> + <code>V</code>.
+        </li>
+        <li>
+          Klik isi yang sudah ditambahkan untuk menggeser, mengubah ukuran, atau mengganti
+          warnanya. <code>Ctrl</code> + <code>Z</code> membatalkan langkah terakhir.
+        </li>
+        <li>Tekan Simpan PDF, lalu unduh hasilnya.</li>
+      </ol>
+      <p>
+        Untuk membubuhkan foto tanda tangan, centang <em>Hilangkan latar putih</em>. Paraf
+        yang harus ada di setiap halaman cukup dibuat sekali, lalu pilih{' '}
+        <em>Salin ke semua halaman</em>.
+      </p>
+      <p>
+        Menutup tulisan dengan kotak berwarna <strong>tidak menghapusnya</strong> dari berkas.
+        Jangan memakainya untuk menyembunyikan data pribadi.
+      </p>
+
       <h3>Compress PDF — memperkecil ukuran</h3>
       <p>
         Pilih salah satu dari tiga tingkat. Setelah selesai, kartu hasil menampilkan ukuran
@@ -151,7 +174,7 @@ export default function BantuanPage() {
 
       <Callout title="AI PDF adalah satu-satunya alat yang mengunggah berkas">
         <p>
-          Dua belas alat lainnya berjalan sepenuhnya di peramban Anda — termasuk konversi
+          Tiga belas alat lainnya berjalan sepenuhnya di peramban Anda — termasuk konversi
           Office. Penjelasan lengkapnya ada di{' '}
           <Link href="/privasi">Cara kerja privasi kami</Link>.
         </p>
@@ -197,7 +220,7 @@ export default function BantuanPage() {
       <p>
         Kuota berlaku hanya untuk AI PDF, karena alat itulah satu-satunya yang memakai
         server kami. Masuk untuk mendapat kuota lebih besar, atau tunggu hingga tengah
-        malam WIB. Dua belas alat lainnya tetap tanpa batas.
+        malam WIB. Tiga belas alat lainnya tetap tanpa batas.
       </p>
 
       <h3>Hasil kompresi hampir tidak berubah</h3>

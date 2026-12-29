@@ -18,7 +18,7 @@
 
 Gabungkan, pisahkan, kompres, dan konversi PDF — termasuk ke dan dari Word, PowerPoint, serta Excel — **tanpa berkas Anda pernah meninggalkan perangkat**. Untuk dokumen panjang, tanyakan saja isinya pada asisten AI.
 
-**12 dari 13 alat berjalan sepenuhnya di peramban.** Hanya AI PDF yang mengunggah, dan itu dinyatakan terang-terangan sebelum berkas dikirim.
+**13 dari 14 alat berjalan sepenuhnya di peramban.** Hanya AI PDF yang mengunggah, dan itu dinyatakan terang-terangan sebelum berkas dikirim.
 
 Klaimnya bisa Anda uji sendiri: buka **DevTools → Network**, lalu jalankan Merge atau Compress. Tidak ada satu pun permintaan yang membawa isi berkas.
 
@@ -39,7 +39,7 @@ npm install
 npm run dev          # http://localhost:3000
 ```
 
-Kedua belas alat client-side berfungsi penuh **tanpa konfigurasi apa pun**. Hanya AI PDF yang memerlukan kredensial:
+Ketiga belas alat client-side berfungsi penuh **tanpa konfigurasi apa pun**. Hanya AI PDF yang memerlukan kredensial:
 
 ```bash
 cp .env.example .env.local   # lalu isi nilainya
@@ -56,6 +56,7 @@ Tanpa `.env.local`, aplikasi tetap berjalan dan AI PDF menampilkan pemberitahuan
 | `npm run verify:pdf` | Uji mesin PDF terhadap fixture buatan |
 | `npm run verify:ai` | Uji ekstraksi teks, pemotongan, dan failover kunci Gemini |
 | `npm run verify:office` | Uji baca/tulis .xlsx & .pptx, mesin tata letak PDF, rekonstruksi PDF → Word, penataan Word → PDF, dan penggambaran PowerPoint → PDF |
+| `npm run verify:edit` | Uji Edit PDF: urungkan, tata letak teks, dan letak setiap tambahan di halaman yang diputar atau dipotong |
 | `npm run convert:word -- <berkas.pdf>` | Jalankan PDF → Word dari terminal, dengan kode yang sama dengan peramban |
 | `npm run convert:pdf -- <berkas.docx>` | Jalankan Word → PDF dari terminal, dengan kode yang sama dengan peramban |
 | `npm run convert:slides -- <berkas.pptx>` | Jalankan PowerPoint → PDF dari terminal, dengan kode yang sama dengan peramban |
@@ -70,11 +71,11 @@ Pemrosesan bersifat **hybrid**, dan pembagiannya adalah keputusan produk, bukan 
 
 | Alat | Tempat | Konsekuensi |
 |---|---|---|
-| Merge, Split, Compress, PDF↔JPG | **Peramban** | Berkas tidak pernah menyentuh jaringan. Tanpa batas kuota, karena tidak memakai server kami. |
+| Merge, Split, Compress, Edit, PDF↔JPG | **Peramban** | Berkas tidak pernah menyentuh jaringan. Tanpa batas kuota, karena tidak memakai server kami. |
 | PDF↔Word, PDF↔PowerPoint, PDF↔Excel | **Peramban** | Sama — lihat batas fidelitasnya di bawah. |
 | AI PDF | **Server** | Perlu unggah. Dinyatakan eksplisit ke pengguna sebelum berkas dikirim; dihapus otomatis ≤24 jam. |
 
-12 dari 13 alat berjalan penuh di peramban.
+13 dari 14 alat berjalan penuh di peramban.
 
 ### Mesin PDF
 
@@ -83,6 +84,25 @@ Pemrosesan bersifat **hybrid**, dan pembagiannya adalah keputusan produk, bukan 
 - pdf.js diimpor **dinamis** — ia menyentuh `DOMMatrix` saat evaluasi modul, yang akan menggagalkan prerender Next.
 
 **Kompresi** mendekode ulang gambar JPEG tertanam pada resolusi & kualitas lebih rendah, lalu menulisnya kembali ke struktur PDF yang sama. Halaman **tidak** diraster, sehingga teks tetap dapat diseleksi dan dicari — konsekuensinya dokumen yang isinya hampir seluruhnya teks hanya menyusut sedikit, dan UI menyatakan itu apa adanya.
+
+### Edit PDF
+
+Menambahkan teks, gambar, bentuk, stabilo, dan coretan ke halaman. Isi asli PDF-nya tidak diubah.
+
+- **`lib/edit/marks.ts`** menyimpan setiap tambahan sebagai data, dalam poin dari kiri atas halaman *yang terlihat*, beserta riwayat urungkan/ulangi. Satu geseran atau satu kali mengetik adalah satu langkah.
+- **`lib/edit/ink.ts`** mengubahnya menjadi teks di garis dasarnya, garis, dan gambar. Layar (SVG) dan PDF sama-sama digambar dari sini, jadi hasil simpannya sama dengan yang terlihat. Teks memakai berkas huruf yang sama di keduanya, tanpa kerning dan ligatur, dan dipenggal oleh kode kita, bukan oleh peramban.
+- **`lib/edit/write.ts`** menulisnya di worker. Rotasi, bagian yang dipotong (CropBox), dan `UserUnit` diperhitungkan, begitu pula halaman yang meninggalkan skala terbuka, seperti buatan sebagian pemindai.
+- **`components/edit/`** adalah layarnya. Semuanya bisa dilakukan dengan keyboard: `Enter` di halaman menambah, panah menggeser, `Delete` menghapus.
+
+Hurufnya pengganti yang lebarnya sama: Liberation Sans/Serif/Mono (Arial, Times New Roman, Courier New) dan Carlito (Calibri, menambah sekitar 600 KB karena disematkan utuh). Teks tambahan bisa dicari dan disalin.
+
+Batasnya:
+
+- Sesudah disimpan, tambahan menjadi bagian halaman dan tidak bisa dipilih lagi satu per satu.
+- Kotak berisi warna hanya menutupi; tulisan di bawahnya masih ada di berkas. Panelnya memperingatkan itu.
+- Tanda tangan elektronik di PDF-nya tidak sah lagi sesudah diedit. Panelnya memperingatkan bila ada.
+- Kolom formulir yang bisa diisi digambar di atas isi halaman, jadi kolom berlatar warna menutupi teks yang ditaruh di atasnya.
+- Emoji dan aksara di luar Latin, Yunani, dan Kiril tidak dimiliki hurufnya; panelnya menyebutkan tanda yang tidak akan ikut.
 
 ### Konversi Office
 
@@ -285,7 +305,7 @@ Kuota ditegakkan **sepenuhnya di server** (`lib/ai/quota.ts`); meteran di UI han
 
 ```
 app/
-  (tools)/            12 alat client-side
+  (tools)/            13 alat client-side
   ai-pdf/             ruang kerja AI
   api/                route handler (dokumen, percakapan SSE, kuota)
   privasi/ bantuan/ faq/ tentang/ + 4 halaman legal
@@ -330,9 +350,9 @@ Tiga aturan yang paling mudah dilanggar:
 
 ## Status terhadap PRD
 
-**Selesai:** Merge · Split · Compress · OCR PDF · PDF to JPG · JPG to PDF · PDF ke Word/PowerPoint/Excel · Word/PowerPoint/Excel ke PDF · AI PDF dengan RAG · kolam 4 kunci Gemini · skema Supabase + RLS + pgvector · kuota · degradasi tanpa kredensial · 8 halaman konten
+**Selesai:** Merge · Split · Compress · Edit PDF (tahap 1: menambah) · OCR PDF · PDF to JPG · JPG to PDF · PDF ke Word/PowerPoint/Excel · Word/PowerPoint/Excel ke PDF · AI PDF dengan RAG · kolam 4 kunci Gemini · skema Supabase + RLS + pgvector · kuota · degradasi tanpa kredensial · 8 halaman konten
 
-**Belum:** Edit PDF, riwayat percakapan (`/riwayat`), halaman auth (`/masuk`), suite Playwright + axe di CI
+**Belum:** Edit PDF tahap 2 (menghapus isi sampai hilang dari berkas) dan tahap 3 (mengubah teks yang sudah ada), riwayat percakapan (`/riwayat`), halaman auth (`/masuk`), suite Playwright + axe di CI
 
 **Perlu telaah:** keempat halaman legal berstatus draf dan menampilkan penanda status di halamannya — telaah hukum adalah butir terbuka Q4 pada PRD.
 

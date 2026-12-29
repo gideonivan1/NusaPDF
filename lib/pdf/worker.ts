@@ -21,6 +21,7 @@ import {
   type PDFPage,
   type PDFRef,
 } from 'pdf-lib';
+import type { EditAssets, InkedPage } from '@/lib/edit/write';
 import type { PlacedWord } from '@/lib/ocr/read-page';
 
 /**
@@ -437,6 +438,19 @@ async function addTextLayer(
 }
 
 /* ==========================================================================
+   Edit
+   ========================================================================== */
+
+async function edit(buffer: ArrayBuffer, pages: InkedPage[], assets: EditAssets, onProgress?: ProgressFn): Promise<Uint8Array> {
+  const doc = await loadDocument(buffer);
+  // Loaded when first needed: it brings the font reader along.
+  const { drawInk } = await import('@/lib/edit/write');
+  await drawInk(doc, pages, assets, onProgress);
+  doc.setProducer('NusaPDF');
+  return doc.save({ useObjectStreams: true });
+}
+
+/* ==========================================================================
    Inspect (page count without a full pdf.js load — used for queue rows)
    ========================================================================== */
 
@@ -445,13 +459,13 @@ async function countPages(buffer: ArrayBuffer): Promise<number> {
   return doc.getPageCount();
 }
 
-const api = { merge, split, compress, imagesToPdf, addTextLayer, countPages };
+const api = { merge, split, compress, imagesToPdf, addTextLayer, edit, countPages };
 
 export type PdfWorkerApi = typeof api;
 
 // Named exports let the pure document operations be exercised directly from
 // Node in tests, without a Worker or a DOM.
-export { merge, split, compress, imagesToPdf, addTextLayer, countPages };
+export { merge, split, compress, imagesToPdf, addTextLayer, edit, countPages };
 
 // Only wire up Comlink when actually running inside a worker. Importing this
 // module in Node (tests, tooling) would otherwise throw on the missing

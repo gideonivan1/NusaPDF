@@ -2,7 +2,7 @@
 
 import { useState } from 'react';
 import { zip } from 'fflate';
-import { ArrowRight, Check, Download, FileArchive, RotateCcw } from 'lucide-react';
+import { ArrowLeft, ArrowRight, Check, Download, FileArchive, RotateCcw } from 'lucide-react';
 import { Button } from '@/components/ui/Button';
 import { downloadBlob, formatBytes, formatCount, truncateMiddle } from '@/lib/utils';
 
@@ -26,9 +26,11 @@ export interface ToolResult {
 export function ResultPanel({
   result,
   onReset,
+  onBack,
 }: {
   result: ToolResult;
   onReset: () => void;
+  onBack?: () => void;
 }) {
   const [zipping, setZipping] = useState(false);
 
@@ -121,6 +123,13 @@ export function ResultPanel({
               ? `Unduh semua (${formatCount(result.outputs.length)})`
               : 'Unduh hasil'}
         </Button>
+
+        {onBack && (
+          <Button variant="secondary" size="lg" onClick={onBack}>
+            <ArrowLeft aria-hidden className="size-4" />
+            Lanjut mengedit
+          </Button>
+        )}
 
         <Button variant="secondary" size="lg" onClick={onReset}>
           <RotateCcw aria-hidden className="size-4" />

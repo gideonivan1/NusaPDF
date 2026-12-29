@@ -51,7 +51,7 @@ export default function HomePage() {
 
         <ul className="mt-16 grid gap-x-10 gap-y-6 sm:grid-cols-3">
           <Assurance icon={ShieldCheck} title="Diproses di perangkat">
-            Dua belas dari tiga belas alat berjalan penuh di peramban. Tidak ada unggahan.
+            Tiga belas dari empat belas alat berjalan penuh di peramban. Tidak ada unggahan.
           </Assurance>
           <Assurance icon={InfinityIcon} title="Tanpa batas, tanpa akun">
             Alat yang berjalan lokal tidak memakai server kami — jadi tidak kami batasi.

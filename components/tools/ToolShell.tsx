@@ -26,6 +26,10 @@ interface Props {
   /** Why the run button is disabled, shown next to it. */
   blockedReason?: string;
   runLabel: string;
+  /** For a tool that works on one file with changes of its own to undo. */
+  single?: { undo: () => void; redo: () => void };
+  /** From the result back to where the file was left. */
+  onBack?: () => void;
 }
 
 export function ToolShell({
@@ -40,11 +44,16 @@ export function ToolShell({
   canRun,
   blockedReason,
   runLabel,
+  single,
+  onBack,
 }: Props) {
   const files = useQueue((s) => s.files);
   const clear = useQueue((s) => s.clear);
-  const undo = useQueue((s) => s.undo);
-  const redo = useQueue((s) => s.redo);
+  const undoQueue = useQueue((s) => s.undo);
+  const redoQueue = useQueue((s) => s.redo);
+  const undo = single?.undo ?? undoQueue;
+  const redo = single?.redo ?? redoQueue;
+  const ownHistory = Boolean(single);
 
   const empty = files.length === 0;
   const busy = run.phase === 'running';
@@ -57,9 +66,11 @@ export function ToolShell({
     const onKey = (event: KeyboardEvent) => {
       const meta = event.ctrlKey || event.metaKey;
 
-      if (meta && event.key.toLowerCase() === 'z') {
+      if (meta && (event.key.toLowerCase() === 'z' || (ownHistory && event.key.toLowerCase() === 'y'))) {
+        // Text being typed is undone by its own field.
+        if (ownHistory && event.target instanceof HTMLElement && event.target.matches('textarea, input:not([type=radio], [type=checkbox])')) return;
         event.preventDefault();
-        if (event.shiftKey) redo();
+        if (event.shiftKey || event.key.toLowerCase() === 'y') redo();
         else undo();
         return;
       }
@@ -78,7 +89,7 @@ export function ToolShell({
 
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [undo, redo, canRun, busy, onRun, onCancel]);
+  }, [undo, redo, ownHistory, canRun, busy, onRun, onCancel]);
 
   return (
     <div className="container-page pb-24">
@@ -109,6 +120,7 @@ export function ToolShell({
       {run.phase === 'done' && run.result ? (
         <ResultPanel
           result={run.result}
+          onBack={onBack}
           onReset={() => {
             onReset();
             clear();
@@ -121,18 +133,22 @@ export function ToolShell({
           <div className="min-w-0">
             {children}
 
-            <div className="mt-8">
-              <Dropzone tool={tool} onFiles={onFiles} compact />
-            </div>
+            {!single && (
+              <>
+                <div className="mt-8">
+                  <Dropzone tool={tool} onFiles={onFiles} compact />
+                </div>
 
-            <button
-              type="button"
-              onClick={clear}
-              className="mt-5 inline-flex items-center gap-2 rounded-micro text-[14px] text-slate transition-colors hover:text-signal"
-            >
-              <Trash2 aria-hidden className="size-4" />
-              Kosongkan antrean ({formatCount(files.length)})
-            </button>
+                <button
+                  type="button"
+                  onClick={clear}
+                  className="mt-5 inline-flex items-center gap-2 rounded-micro text-[14px] text-slate transition-colors hover:text-signal"
+                >
+                  <Trash2 aria-hidden className="size-4" />
+                  Kosongkan antrean ({formatCount(files.length)})
+                </button>
+              </>
+            )}
           </div>
 
           {/* Options rail. Sticks on desktop; becomes a normal block on mobile
