@@ -3216,6 +3216,153 @@ console.log('\nWord -> PDF — gaya tabel');
   checkThat('di bawah judul yang diulang, sisa baris turun selebar garis atas, kecuali di Word 2010', near([Number(resumedNew), Number(resumedOld)], [80.9, 77.9]), `${resumedNew} ${resumedOld}`);
 }
 
+/* ==================================== Word -> PDF: turned text in table cells */
+console.log('\nWord -> PDF — teks tegak di sel tabel');
+{
+  const { zipSync, strToU8 } = await import('fflate');
+  const { createCanvas } = await import('@napi-rs/canvas');
+  const pdfjs = await import('pdfjs-dist/legacy/build/pdf.mjs');
+  const { convertDocxToPdf } = await import('../lib/office/docx-to-pdf/index.ts');
+
+  const swatch = createCanvas(40, 20);
+  swatch.getContext('2d').fillRect(0, 0, 40, 20);
+  const png = await swatch.encode('png');
+  const xmlns = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"';
+  const pack = 'http://schemas.openxmlformats.org/package/2006';
+  const rel = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
+  const mime = 'application/vnd.openxmlformats-officedocument.wordprocessingml';
+  const documentOf = (body, mode, tall) =>
+    zipSync({
+      '[Content_Types].xml': strToU8(`<Types xmlns="${pack}/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Default Extension="png" ContentType="image/png"/><Override PartName="/word/document.xml" ContentType="${mime}.document.main+xml"/><Override PartName="/word/settings.xml" ContentType="${mime}.settings+xml"/><Override PartName="/word/styles.xml" ContentType="${mime}.styles+xml"/></Types>`),
+      '_rels/.rels': strToU8(`<Relationships xmlns="${pack}/relationships"><Relationship Id="d" Type="${rel}/officeDocument" Target="word/document.xml"/></Relationships>`),
+      'word/_rels/document.xml.rels': strToU8(`<Relationships xmlns="${pack}/relationships"><Relationship Id="t" Type="${rel}/settings" Target="settings.xml"/><Relationship Id="s" Type="${rel}/styles" Target="styles.xml"/><Relationship Id="g" Type="${rel}/image" Target="g.png"/></Relationships>`),
+      'word/styles.xml': strToU8(`<w:styles ${xmlns}><w:docDefaults><w:rPrDefault><w:rPr><w:rFonts w:ascii="Arial" w:hAnsi="Arial"/><w:sz w:val="20"/></w:rPr></w:rPrDefault><w:pPrDefault/></w:docDefaults><w:style w:type="table" w:styleId="Putar"><w:name w:val="Putar"/><w:tblPr/><w:tcPr><w:textDirection w:val="btLr"/></w:tcPr></w:style></w:styles>`),
+      'word/settings.xml': strToU8(`<w:settings ${xmlns}><w:compat><w:compatSetting w:name="compatibilityMode" w:uri="http://schemas.microsoft.com/office/word" w:val="${mode}"/></w:compat></w:settings>`),
+      'word/g.png': png,
+      'word/document.xml': strToU8(`<w:document ${xmlns}><w:body>${body}<w:sectPr><w:pgSz w:w="11906" w:h="${tall}"/><w:pgMar w:top="1000" w:right="1440" w:bottom="1000" w:left="1440" w:header="300" w:footer="300" w:gutter="0"/></w:sectPr></w:body></w:document>`),
+    });
+  const p = (text, { jc = '', size = 20, more = '' } = {}) =>
+    `<w:p><w:pPr>${jc && `<w:jc w:val="${jc}"/>`}<w:rPr><w:sz w:val="${size}"/></w:rPr></w:pPr>${text ? `<w:r><w:rPr><w:sz w:val="${size}"/></w:rPr><w:t>${text}</w:t></w:r>` : ''}${more}</w:p>`;
+  const cell = (content, width, turn = '', { align = '', props = '' } = {}) =>
+    `<w:tc><w:tcPr><w:tcW w:w="${width}" w:type="${width ? 'dxa' : 'auto'}"/>${props}${turn && `<w:textDirection w:val="${turn}"/>`}${align && `<w:vAlign w:val="${align}"/>`}</w:tcPr>${content.startsWith('<') ? content : p(content)}</w:tc>`;
+  const row = (cells, height = 0, rule = 'atLeast') => `<w:tr><w:trPr>${height ? `<w:trHeight w:val="${height}" w:hRule="${rule}"/>` : ''}</w:trPr>${cells.join('')}</w:tr>`;
+  const borders = ['top', 'left', 'bottom', 'right', 'insideH', 'insideV'].map((side) => `<w:${side} w:val="single" w:sz="4" w:space="0" w:color="000000"/>`).join('');
+  const table = (rows, { fixed = true, style = '', grid = [1000, 3000, 3000] } = {}) =>
+    `<w:tbl><w:tblPr>${style && `<w:tblStyle w:val="${style}"/>`}<w:tblW w:w="${fixed ? grid.reduce((a, b) => a + b, 0) : 0}" w:type="${fixed ? 'dxa' : 'auto'}"/><w:tblBorders>${borders}</w:tblBorders><w:tblLayout w:type="${fixed ? 'fixed' : 'autofit'}"/><w:tblCellMar><w:left w:w="108" w:type="dxa"/><w:right w:w="108" w:type="dxa"/></w:tblCellMar></w:tblPr><w:tblGrid>${grid.map((column) => `<w:gridCol w:w="${column}"/>`).join('')}</w:tblGrid>${rows.join('')}</w:tbl>`;
+  /** One turned cell beside two others. */
+  const beside = (content, turn, { height = 1500, rule, ...own } = {}) => table([row([cell(content, 1000, turn, own), cell('biasa', 3000), cell('x', 3000)], height, rule)]);
+
+  const loadFont = async (file) => new Uint8Array(readFileSync(new URL(`../public/fonts/${file}`, import.meta.url)));
+  const open = async (body, mode = 15, tall = 16838) => {
+    const file = documentOf(p('judul', { jc: 'right' }) + body + p('akhir'), mode, tall);
+    const bytes = await convertDocxToPdf(file.buffer.slice(file.byteOffset, file.byteOffset + file.byteLength), { loadFont });
+    return pdfjs.getDocument({ data: new Uint8Array(bytes), verbosity: 0 }).promise;
+  };
+  /** A page's texts, from the corner of the table below its first line: how far right and down, and their angle. */
+  const textsOn = async (pdf, number = 1) => {
+    const page = await pdf.getPage(number);
+    return (await page.getTextContent()).items
+      .filter((item) => item.str.trim())
+      .map(({ str, transform: [a, b, , , x, y] }) => ({ text: str.trim(), x: x - 72, y: page.view[3] - y - 61.7, angle: (Math.round((-Math.atan2(b, a) * 180) / Math.PI) + 360) % 360 }));
+  };
+  /** Each case: a table, the turn of its texts, and where Word has them. */
+  const checkTurned = async (label, cases, mode) => {
+    const wrong = [];
+    for (const [body, angle, expected] of cases) {
+      const texts = await textsOn(await open(body, mode));
+      for (const [name, x, y] of expected) {
+        const flat = ['biasa', 'biasa saja', 'x', 'akhir', 'isi'].includes(name);
+        const found = texts.find((item) => item.text === name && item.angle === (flat ? 0 : angle) && Math.abs(item.x - x) < 0.6 && Math.abs(item.y - y) < 0.6);
+        if (!found) wrong.push(`${name} ${x},${y}: ${texts.filter((item) => item.text === name).map((item) => `${item.x.toFixed(1)},${item.y.toFixed(1)} ${item.angle}`).join(' / ') || texts.map((item) => item.text).join('|')}`);
+      }
+    }
+    checkThat(label, wrong.length === 0, wrong.join('; '));
+  };
+  const long = 'Jumlah penduduk laki-laki dan perempuan menurut kecamatan';
+
+  await checkTurned('teks naik mulai di kiri bawah sel, yang turun di kanan atas', [
+    [beside('Jumlah', 'btLr'), 270, [['Jumlah', 15.1, 75.4], ['biasa', 55.7, 9.6]]],
+    [beside('Jumlah', 'tbRl'), 90, [['Jumlah', 35.3, 0.3], ['biasa', 55.7, 9.6]]],
+    [beside('Jumlah', 'tbRlV'), 90, [['Jumlah', 35.3, 0.3]]],
+    [beside('Jumlah', 'lrTbV'), 0, [['Jumlah', 5.7, 9.6]]],
+  ]);
+  await checkTurned('barisnya sepanjang tinggi baris tabel', [
+    [beside(long, 'btLr'), 270, [['Jumlah', 15.1, 75.4], ['penduduk laki-', 27, 75.4], ['laki dan', 38.8, 75.4], ['perempuan', 50.5, 75.4], ['menurut', 62.4, 75.4], ['kecamatan', 74.2, 75.4]]],
+    [beside(long, 'tbRl', { rule: 'exact' }), 90, [['Jumlah', 35.3, 0.3], ['penduduk laki-', 23.7, 0.3], ['laki dan', 11.7, 0.3]]],
+  ]);
+  await checkTurned('perataan paragraf berlaku tegak, perataan selnya mendatar', [
+    [beside(p('Jumlah', { jc: 'center' }), 'btLr', { align: 'center' }), 270, [['Jumlah', 28.8, 54]]],
+    [beside(p('Jumlah', { jc: 'right' }), 'btLr', { align: 'bottom' }), 270, [['Jumlah', 42.5, 32.6]]],
+    [beside(p('Jumlah', { jc: 'center' }), 'tbRl', { align: 'center' }), 90, [['Jumlah', 21.6, 21.7]]],
+    [beside(p('Jumlah', { jc: 'right' }), 'tbRl', { align: 'bottom' }), 90, [['Jumlah', 7.9, 43.1]]],
+  ]);
+  await checkTurned('di Word 2010 margin sisi seberangnya tidak dihitung', [
+    [beside('Abc', 'btLr', { align: 'center' }), 270, [['Abc', 31.2, 75.4]]],
+    [beside('Abc', 'tbRl', { align: 'center' }), 90, [['Abc', 19, 0.3]]],
+    [beside('Abc', 'btLr', { align: 'bottom' }), 270, [['Abc', 47.4, 75.4]]],
+    [beside(long, 'btLr', { align: 'center' }), 270, [['Jumlah', 1.7, 75.4], ['kecamatan', 60.7, 75.4]]],
+  ], 14);
+  await checkTurned('teks tegak tidak meninggikan barisnya', [
+    [beside('Jumlah', 'btLr', { height: 0 }), 270, [['Ju', 15.1, 11.7], ['ml', 27, 11.7], ['ah', 38.8, 11.7], ['akhir', 0, 21.6]]],
+  ]);
+  const only = (...sizes) => table([row(sizes.map((size, index) => cell(p('Abc', { size }), [1000, 3000, 3000][index], 'btLr')))]);
+  await checkTurned('bila semua selnya tegak, sel pertama menentukan tingginya', [
+    [only(28, 20, 40), 270, [['A', 19, 16.9], ['bc', 35.5, 16.9], ['Ab', 65.2, 16.9], ['akhir', 0, 26.8]]],
+    [only(20, 40, 28), 270, [['A', 15.1, 12.1], ['bc', 27, 12.1]]],
+  ]);
+  const joined = (start) => ({ props: `<w:vMerge${start ? ' w:val="restart"' : ''}/>` });
+  const spanning = (content, count, own) => table(Array.from({ length: count }, (_, index) => row([cell(index ? p('') : content, 1000, 'btLr', { ...own, ...joined(!index) }), cell('isi', 3000), cell('x', 3000)])));
+  await checkTurned('di sel gabungan, barisnya sepanjang semua baris yang digabung', [
+    [spanning('Kelompok umur', 4), 270, [['Kelompok', 15.1, 47.8], ['umur', 27, 47.8], ['isi', 55.7, 45.6]]],
+    [spanning(p('Kelompok umur', { jc: 'center' }), 8, { align: 'center' }), 270, [['Kelompok umur', 28.8, 83]]],
+  ]);
+  const free = (content) => table([row([cell(content, 0, 'btLr'), cell('biasa saja', 0), cell('x', 0)], 1500)], { fixed: false, grid: [1000, 1000, 1000] });
+  await checkTurned('kolom otomatis selebar satu baris tiap paragraf tegaknya', [
+    [free('Jumlah'), 270, [['Jumlah', 15.1, 75.4], ['biasa saja', 28.6, 9.6], ['x', 84.5, 9.6]]],
+    [free(long), 270, [['kecamatan', 74.2, 75.4], ['biasa saja', 28.6, 9.6], ['x', 84.5, 9.6]]],
+    [free(p('Satu') + p('Dua')), 270, [['Dua', 27, 75.4], ['biasa saja', 40.5, 9.6]]],
+  ]);
+  const margins = '<w:tcMar><w:top w:w="100" w:type="dxa"/><w:left w:w="200" w:type="dxa"/><w:bottom w:w="300" w:type="dxa"/><w:right w:w="40" w:type="dxa"/></w:tcMar>';
+  await checkTurned('margin sel tetap di sisinya masing-masing', [
+    [beside('Jumlah', 'btLr', { props: margins }), 270, [['Jumlah', 19.7, 80.3]]],
+    [beside('Jumlah', 'tbRl', { props: margins }), 90, [['Jumlah', 38.9, 5.3]]],
+  ]);
+  await checkTurned('arah teks dari gaya tabel diabaikan seperti di Word', [
+    [table([row([cell('Abc', 1000), cell('biasa', 3000), cell('x', 3000)], 1500)], { style: 'Putar' }), 0, [['Abc', 5.7, 9.6]]],
+  ]);
+
+  const parted = await open(Array.from({ length: 20 }, () => p('i')).join('') + table([row([cell(long, 1000, 'btLr'), cell(Array.from({ length: 12 }, (_, index) => p(`b${index}`)).join(''), 3000), cell('x', 3000)])]), 15, 8000);
+  const [above, below] = [await textsOn(parted, 1), await textsOn(parted, 2)];
+  const turned = (texts) => texts.filter((item) => item.angle === 270).map((item) => item.text).join('|');
+  check('di baris yang terbelah halaman, teks tegaknya utuh di bagian pertama', [turned(above), turned(below), below[0].text], ['Jumlah|penduduk|laki-laki dan|perempuan|menurut|kecamatan', '', 'b5']);
+
+  const picture = `<w:r><w:drawing><wp:inline xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing"><wp:extent cx="508000" cy="254000"/><wp:docPr id="1" name="g"/><a:graphic xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:pic xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:nvPicPr><pic:cNvPr id="1" name="g"/><pic:cNvPicPr/></pic:nvPicPr><pic:blipFill><a:blip r:embed="g"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill><pic:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="508000" cy="254000"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></pic:spPr></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r><w:r><w:t>cd</w:t></w:r>`;
+  const wide = (turn, height) => table([row([cell(p('Ab', { more: picture }), 2000, turn), cell('biasa', 3000), cell('x', 2000)], height)], { grid: [2000, 3000, 2000] });
+  await checkTurned('gambar di antara teks tegak mengambil tempat setinggi dirinya', [
+    [wide('btLr', 2000), 270, [['Ab', 45.6, 100.3], ['cd', 45.6, 68.2]]],
+    [wide('tbRl', 2000), 90, [['Ab', 55, 0.3], ['cd', 55, 32.5]]],
+  ]);
+  /** The dark part of a page between two corners, seen from the table's. */
+  const inked = async (body, [x0, y0, x1, y1]) => {
+    const page = await (await open(body)).getPage(1);
+    const viewport = page.getViewport({ scale: 2 });
+    const canvas = createCanvas(viewport.width, viewport.height);
+    const context = canvas.getContext('2d');
+    await page.render({ canvasContext: context, viewport, canvas }).promise;
+    const at = [(x0 + 72) * 2, (y0 + 61.7) * 2, (x1 - x0) * 2, (y1 - y0) * 2].map(Math.round);
+    const { data } = context.getImageData(...at);
+    let dark = 0;
+    for (let index = 0; index < data.length; index += 4) if (data[index] < 128) dark++;
+    return dark / (data.length / 4);
+  };
+  const upright = [await inked(wide('tbRl', 2000), [55.8, 13, 93.5, 31]), await inked(wide('tbRl', 2000), [56, 45, 94, 95])];
+  checkThat('gambar itu sendiri tetap berdiri', upright[0] > 0.98 && upright[1] === 0, upright.join(' '));
+  const spilt = await inked(wide('btLr', 0), [20, -9, 95, -1]);
+  checkThat('gambar yang lebih tinggi dari barisnya terpotong di sana', spilt === 0, String(spilt));
+  const over = [await inked(beside(long, 'btLr'), [51, 15, 90, 74]), await inked(beside(long, 'btLr'), [6, 10, 49, 74])];
+  checkThat('baris tegak yang tidak muat terpotong di tepi sel', over[0] === 0 && over[1] > 0.02, over.join(' '));
+}
+
 /* ================================================== Word -> PDF: equations */
 console.log('\nWord -> PDF — persamaan');
 {

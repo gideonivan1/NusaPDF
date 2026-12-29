@@ -100,6 +100,9 @@ export interface Paragraph {
   boxes?: WebBox[];
 }
 
+/** Text directions that turn a cell's text, by their names in both editions of the standard. */
+const CELL_TURNS: Record<string, 90 | 270 | undefined> = { btLr: 270, lr: 270, tbRl: 90, rl: 90, tbRlV: 90, rlV: 90, tbLrV: 90, lrV: 90 };
+
 export interface Cell {
   span: number;
   width?: TableWidth;
@@ -108,6 +111,8 @@ export interface Cell {
   borders?: TableBorders;
   shading?: string;
   vAlign: 'top' | 'center' | 'bottom';
+  /** Text that runs down the cell (90) or up (270). */
+  turn?: 90 | 270;
   margins?: CellMargins;
   blocks: Block[];
 }
@@ -809,6 +814,8 @@ class Parser {
           borders: format.borders,
           shading: format.shading ?? undefined,
           vAlign: format.vAlign ?? 'top',
+          // Measured: a table style's text direction does nothing.
+          turn: CELL_TURNS[val(child(tcPr, 'textDirection')) ?? ''],
           margins: format.margins,
           blocks,
         });

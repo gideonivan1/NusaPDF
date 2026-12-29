@@ -10,7 +10,7 @@
  */
 
 import type { LineCapStyle } from 'pdf-lib';
-import { lineEnds, outline, place, placeText, textRect, toSvg, type Turn, turnTo, uprightOnSide, withinTurn } from '../geometry';
+import { type Edges, lineEnds, outline, place, placeText, textRect, toSvg, type Turn, turnTo, uprightOnSide, withinTurn } from '../geometry';
 import type { Anchor, Block, Cell, DocxDocument, Inline, Paragraph, Row, Section, Shape, Sides, Table } from './document';
 import { drawBorder, drawSide, ParagraphBox, stronger, thickness } from './borders';
 import { Face, fileFor, halfPoint, mapSymbols, symbolMetrics, widthTable } from './fonts';
@@ -170,6 +170,8 @@ interface DrawingItem {
   around: Sides;
   shapes: Shape[];
   glue: boolean;
+  /** The turn of the cell's text around it, in which it stands upright. */
+  within?: 90 | 270;
 }
 
 /** A piece of an equation; the line may break between pieces. */
@@ -238,6 +240,8 @@ export interface LayoutContext {
   pageFormat?: string;
   /** Set for text running up or down a shape: its lines stand further apart. */
   vertical?: boolean;
+  /** Set in a cell with turned text, whose pictures stay upright. */
+  turn?: 90 | 270;
   /** The colour of the table cell or shape the text is in. */
   backdrop?: string;
   /** Set inside a table cell: whether that table's columns are fixed, or make room for what is in them. */
@@ -399,10 +403,13 @@ function itemsOf(paragraph: Paragraph, context: LayoutContext): Item[] {
       }
       case 'drawing': {
         const previous = items[items.length - 1];
+        const width = inline.width + inline.around.left + inline.around.right;
+        const height = inline.height + inline.around.top + inline.around.bottom;
         items.push({
           t: 'drawing',
-          width: inline.width + inline.around.left + inline.around.right,
-          height: inline.height + inline.around.top + inline.around.bottom,
+          width: context.turn ? height : width,
+          height: context.turn ? width : height,
+          within: context.turn,
           around: inline.around,
           shapes: inline.shapes,
           glue: previous !== undefined && previous.t === 'text' && !previous.space,
@@ -533,6 +540,9 @@ const EMPTY_LINE_MIN_GAP = 10;
  * on four fonts from 8 to 28pt.
  */
 const VERTICAL_LINE = { above: 0.0145, below: 0.0165 };
+
+/** A line length no paragraph fills. */
+const UNBROKEN = 1e5;
 
 /** How far the later lines of a long equation are set in: Word's default. */
 const MATH_WRAP_INDENT = 72;
@@ -1235,6 +1245,8 @@ interface CellBox {
   x0: number;
   x1: number;
   frame: FrameResult;
+  /** Turned text, set in lines of a given length once the cell's height is known. It has no say in that: `frame` is empty. */
+  turned?: (length: number) => FrameResult;
   rowSpan: number;
   /** The rest of a vertically merged cell on a next page. With cell spacing it has no top border there. */
   open?: boolean;
@@ -1307,14 +1319,17 @@ function leastLines({ keepLines, widowControl }: ParaProps, count: number): numb
 /** Whether a paragraph may be set on two pages. */
 const parts = (props: ParaProps, count: number): boolean => leastLines(props, count) < count;
 
+const emptyFrame = (): FrameResult => ({ height: 0, ops: [], anchors: [], marks: [], spans: [], bands: [], starts: [], tables: [] });
+
 /** What a cell's margins above and below its text take. */
 const padding = ({ cell }: CellBox, margins: CellMargins): number => (cell.margins?.top ?? margins.top ?? 0) + (cell.margins?.bottom ?? margins.bottom ?? 0);
 
-/** What is left of a cell for the next page. It starts at the top there, whatever the cell asks for. */
+/** What is left of a cell for the next page. It starts at the top there, whatever the cell asks for. Turned text is all on the first. */
 const continued = (box: CellBox, cut: Cut, rowSpan: number): CellBox => ({
   ...box,
   cell: { ...box.cell, vAlign: 'top' },
   frame: frameTail(box.frame, cut),
+  turned: undefined,
   rowSpan,
   open: box.open || box.rowSpan > 1,
 });
@@ -2347,8 +2362,16 @@ export class Typesetter {
         }
       } else if (item.t === 'drawing') {
         spans.push(null);
-        const from = { x: x + item.around.left, y: baseline - item.height + item.around.top };
-        for (const shape of item.shapes) this.drawShape(shape, from.x, from.y, 1, 0, ops, this.page?.number);
+        const { around, within } = item;
+        const top = baseline - item.height;
+        const drawn: Layered[] = within ? [] : ops;
+        const from = within ? { x: around.left, y: around.top } : { x: x + around.left, y: top + around.top };
+        for (const shape of item.shapes) this.drawShape(shape, from.x, from.y, 1, 0, drawn, this.page?.number);
+        if (within) {
+          // Turned back by as much as the text will be.
+          const back = within === 270 ? turnTo(x + item.width, top, 90) : turnTo(x, top + item.height, 270);
+          for (const layered of drawn) ops.push({ ...layered, turn: layered.turn ? withinTurn(back, layered.turn) : back });
+        }
       } else if (item.t === 'math') {
         spans.push(null);
         const drawn: DrawOp[] = [];
@@ -2568,7 +2591,12 @@ export class Typesetter {
   }
 
   /** The least width blocks need — their longest word, picture or table — and what they take without wrapping. */
-  private contentWidths(blocks: Block[]): { min: number; max: number } {
+  private contentWidths(blocks: Block[], turn?: Cell['turn']): { min: number; max: number } {
+    if (turn) {
+      // Measured: turned text asks for one line of each paragraph, however many it will take.
+      const { height } = this.frame(blocks, UNBROKEN, { vertical: true, turn, within: 'fitted' }, true);
+      return { min: height, max: height };
+    }
     let [min, max] = [0, 0];
     for (const block of blocks) {
       const own = block.kind === 'table' ? this.nestedWidths(block) : paragraphWidths(block, itemsOf(block, { ...this.context, within: 'fitted' }), this.doc.settings.compatibility >= 15, this.doc.settings.defaultTabStop || 36);
@@ -2624,7 +2652,7 @@ export class Typesetter {
           around += gap + thicknessOf(own.left) + thicknessOf(own.right);
         }
         // What a vertically merged cell holds below its first row is not shown.
-        const { min, max } = this.contentWidths(cell.vMerge === 'continue' ? [] : cell.blocks);
+        const { min, max } = this.contentWidths(cell.vMerge === 'continue' ? [] : cell.blocks, cell.turn);
         const box: CellWidth = { from, to, min: min + around, max: max + around, bare: around, gap, asked: cell.width };
         // Text that is not to wrap still does in a cell of a given width, which then does not shrink.
         if (cell.noWrap) box.min = Math.max(box.min, cell.width?.value ? (cell.width.type === 'points' ? cell.width.value : 0) : box.max);
@@ -2859,13 +2887,17 @@ export class Typesetter {
           room = own.x1 - own.x0 - thicknessOf(own.left) - thicknessOf(own.right);
         }
         const inner = Math.max(1, room - sides.left - sides.right);
+        const own: LayoutContext = { ...context, backdrop: cell.shading ?? context.backdrop, within, loose: context.loose || table.props.float !== undefined };
+        const set = (length: number, before: number, after: number) =>
+          this.frame(cell.blocks, length, { ...own, vertical: cell.turn !== undefined, turn: cell.turn, reach: { page: { from: -before, to: length + after }, margin: { from: 0, to: length }, closed: true } }, true);
         const box: CellBox = {
           cell,
           column,
           span,
           x0,
           x1,
-          frame: this.frame(cell.blocks, inner, { ...context, backdrop: cell.shading ?? context.backdrop, within, loose: context.loose || table.props.float !== undefined, reach: { page: { from: -sides.left, to: inner + sides.right }, margin: { from: 0, to: inner }, closed: true } }, true),
+          frame: cell.turn ? emptyFrame() : set(inner, sides.left, sides.right),
+          turned: cell.turn && ((length) => set(length, 0, 0)),
           rowSpan: 1,
         };
         boxes.push(box);
@@ -2881,6 +2913,7 @@ export class Typesetter {
           .map((box) => box.frame.height + (box.cell.margins?.top ?? margins.top ?? 0) + (box.cell.margins?.bottom ?? margins.bottom ?? 0)),
       );
       let height = contentHeight;
+      if (row.cells.some((cell) => cell.turn)) height = Math.max(height, this.turnedRowHeight(row, boxes, margins, context));
       if (row.height !== undefined) {
         // A minimum row height leaves the cells' top and bottom margins out.
         // Measured: 18.75pt with 0.75pt margins gave a 20.42pt row.
@@ -2910,6 +2943,21 @@ export class Typesetter {
 
     this.makeRoom(table, rows, margins);
     return { rows, edges, margins, between };
+  }
+
+  /**
+   * What a row with turned text is high by itself. Such text is as long as the
+   * row is high and does not ask for more. Where there is no other, the last
+   * paragraph of the first cell has room for one line. Measured in Word.
+   */
+  private turnedRowHeight(row: Row, boxes: CellBox[], margins: CellMargins, context: LayoutContext): number {
+    const around = Math.max(0, ...boxes.map((box) => padding(box, margins)));
+    if (row.cells.some((cell) => !cell.turn && !cell.vMerge)) return around;
+    const { blocks, turn } = row.cells[0];
+    const last = blocks[blocks.length - 1];
+    if (last?.kind !== 'paragraph') return around;
+    const alone: Paragraph = { ...last, props: { ...last.props, before: 0, beforeAuto: false } };
+    return around + this.frame([alone], UNBROKEN, { ...context, vertical: turn !== undefined, turn }, true).height;
   }
 
   /** A vertically merged cell may need more room than the rows it spans: the last of them makes it. */
@@ -2953,7 +3001,7 @@ export class Typesetter {
     anchors: AnchorRequest[],
     ground: Ground,
   ) {
-    const { shading, vAlign } = box.cell;
+    const { shading } = box.cell;
     if (shading) {
       const { last } = ground;
       // One rectangle for neighbours of one colour: side by side, a hairline would show between them.
@@ -2963,12 +3011,42 @@ export class Typesetter {
         ops.push({ layer: 1, order: -2, op: ground.last });
       }
     }
-    const contentTop = y + above + (box.cell.margins?.top ?? margins.top ?? 0);
-    const free = height - above - below - padding(box, margins) - box.frame.height;
-    const dy = vAlign === 'center' ? Math.max(0, free / 2) : vAlign === 'bottom' ? Math.max(0, free) : 0;
-    const dx = box.x0 + this.sides(table, box.cell, box.column, edges.length - 1).left;
-    for (const layered of box.frame.ops) ops.push(moved(layered, dx, contentTop + dy));
-    for (const request of box.frame.anchors) anchors.push(shiftRequest(request, dx, contentTop + dy));
+    const top = y + above + (box.cell.margins?.top ?? margins.top ?? 0);
+    const { left, right } = this.sides(table, box.cell, box.column, edges.length - 1);
+    const text = { l: box.x0 + left, t: top, r: box.x1 - right, b: top + height - above - below - padding(box, margins) };
+    this.drawContent(box, text, { from: box.x0, to: box.x1 }, ops, anchors);
+  }
+
+  /** Draws the text of a cell that is `cell` wide, `text` being the room its margins leave. */
+  private drawContent(box: CellBox, text: Edges, cell: { from: number; to: number }, ops: Layered[], anchors: AnchorRequest[]) {
+    const { vAlign, turn } = box.cell;
+    const share = vAlign === 'center' ? 0.5 : vAlign === 'bottom' ? 1 : 0;
+    if (!box.turned) {
+      const top = text.t + share * Math.max(0, text.b - text.t - box.frame.height);
+      for (const layered of box.frame.ops) ops.push(moved(layered, text.l, top));
+      for (const request of box.frame.anchors) anchors.push(shiftRequest(request, text.l, top));
+      return;
+    }
+    // Turned text is aligned across the cell, and cut off at its sides.
+    const frame = box.turned(Math.max(1, text.b - text.t));
+    const up = turn === 270;
+    const modern = this.doc.settings.compatibility >= 15;
+    // Before Word 2013 it did not keep the margin on the side its lines go to, nor start at the other when too much.
+    const free = (modern ? text.r - text.l : up ? cell.to - text.l : text.r - cell.from) - frame.height;
+    const offset = share * (modern ? Math.max(0, free) : free);
+    const start = up ? text.l + offset : text.r - offset;
+    const plane = turnTo(start, up ? text.b : text.t, up ? 270 : 90);
+    const clip = up ? { top: cell.from - start, bottom: cell.to - start } : { top: start - cell.to, bottom: start - cell.from };
+    for (const layered of frame.ops) {
+      if (!layered.turn) ops.push({ ...layered, clip, turn: plane });
+      else {
+        const own = withinTurn(plane, layered.turn);
+        // A picture, upright again, ends with the row.
+        const upright = own[0] === 1 && own[3] === 1;
+        ops.push({ ...layered, turn: own, clip: layered.clip ?? (upright ? { top: text.t - own[5], bottom: text.b - own[5] } : undefined) });
+      }
+    }
+    for (const request of frame.anchors) anchors.push(shiftRequest(request, text.l, text.t));
   }
 
   /**
@@ -3042,12 +3120,9 @@ export class Typesetter {
       ops.push({ layer: 1, order: -2, op: { kind: 'rect', x: x0, y: y0, w: x1 - x0, h: y1 - y0, fill: box.cell.shading } });
     }
 
-    const contentTop = y + above + (cellMargins.top ?? 0);
-    const free = height - above - below - (cellMargins.top ?? 0) - (cellMargins.bottom ?? 0) - box.frame.height;
-    const dy = box.cell.vAlign === 'center' ? Math.max(0, free / 2) : box.cell.vAlign === 'bottom' ? Math.max(0, free) : 0;
-    const dx = inside + (cellMargins.left ?? 0);
-    for (const layered of box.frame.ops) ops.push(moved(layered, dx, contentTop + dy));
-    for (const request of box.frame.anchors) anchors.push(shiftRequest(request, dx, contentTop + dy));
+    const { top: mt = 0, bottom: mb = 0, left: ml = 0, right: mr = 0 } = cellMargins;
+    const outside = room.x1 - thicknessOf(room.right);
+    this.drawContent(box, { l: inside + ml, t: y + above + mt, r: outside - mr, b: y + height - below - mb }, { from: inside, to: outside }, ops, anchors);
 
     // Measured: past a side without a border, the borders beside it run on to the next cell's room.
     const from = { x: sides.left ? x0 : box.x0, y: sides.top ? y0 : y };
