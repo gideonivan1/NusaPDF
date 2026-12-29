@@ -243,13 +243,6 @@ export function AiPdfTool({ configured }: { configured: boolean }) {
           </span>
           <h2 className="mt-6 text-cardtitle">AI PDF belum diaktifkan di server ini</h2>
           <p className="mt-3 text-[16px] leading-[1.5] text-granite">
-            Modul ini memerlukan kredensial Supabase dan Gemini. Isi{' '}
-            <code className="rounded-micro bg-white px-1.5 py-0.5 text-[14px]">.env.local</code>{' '}
-            mengikuti{' '}
-            <code className="rounded-micro bg-white px-1.5 py-0.5 text-[14px]">.env.example</code>
-            , lalu jalankan ulang server.
-          </p>
-          <p className="mt-4 text-[16px] leading-[1.5] text-granite">
             Seluruh alat lain tetap berfungsi penuh — semuanya berjalan di peramban Anda dan
             tidak memerlukan server sama sekali.
           </p>
