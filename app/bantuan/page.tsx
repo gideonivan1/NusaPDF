@@ -57,7 +57,7 @@ export default function BantuanPage() {
       </ul>
       <p>Bila hasilnya lebih dari satu berkas, semuanya diunduh sebagai satu arsip ZIP.</p>
 
-      <h3>Edit PDF — menambah dan menghapus isi</h3>
+      <h3>Edit PDF — menambah, mengubah, dan menghapus isi</h3>
       <ol>
         <li>Buka PDF-nya, lalu pilih alat di atas halaman: Teks, Coretan, Stabilo, dan lainnya.</li>
         <li>
@@ -70,6 +70,11 @@ export default function BantuanPage() {
         </li>
         <li>Tekan Simpan PDF, lalu unduh hasilnya.</li>
       </ol>
+      <p>
+        Untuk mengubah tulisan yang sudah ada, pilih <em>Teks</em> lalu klik barisnya. Setiap
+        baris diubah sendiri-sendiri; kalimat yang memanjang tidak pindah ke baris berikutnya.
+        Tulisan di dalam foto atau hasil pindai tidak bisa diubah.
+      </p>
       <p>
         Untuk membubuhkan foto tanda tangan, centang <em>Hilangkan latar putih</em>. Paraf
         yang harus ada di setiap halaman cukup dibuat sekali, lalu pilih{' '}

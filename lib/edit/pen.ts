@@ -2,7 +2,7 @@
 
 import { type Align, type Box, boxBetween, type FontName, type Mark, type MarkKind, type Point, straight, type TextMark } from './marks';
 
-export type EditTool = 'select' | Exclude<MarkKind, 'image'>;
+export type EditTool = 'select' | Exclude<MarkKind, 'image' | 'retype'>;
 
 export interface Pen {
   font: FontName;

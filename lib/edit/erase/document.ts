@@ -69,7 +69,7 @@ export async function eraseAreas(pdf: PDFDocument, pages: ErasedPage[], pictures
 }
 
 /** One after the other, as they are drawn: an instruction may start in one stream and end in the next. */
-function pageContents(page: PDFPage): Uint8Array {
+export function pageContents(page: PDFPage): Uint8Array {
   const contents = page.node.lookup(name('Contents'));
   const parts = contents instanceof PDFArray ? Array.from({ length: contents.size() }, (_, index) => contentsOf(contents.lookup(index))) : [contentsOf(contents)];
   const out = new Uint8Array(parts.reduce((sum, part) => sum + part.length + 1, 0)).fill(10);
@@ -155,7 +155,7 @@ function withoutFields(pdf: PDFDocument, gone: Set<PDFRef>): void {
    ========================================================================== */
 
 /** Its entries may say in words what a picture or a stretch of text shows. */
-function withoutStructure(pdf: PDFDocument, hurt: Map<PDFRef, Set<number> | 'all'>, gone: Set<PDFRef>): void {
+export function withoutStructure(pdf: PDFDocument, hurt: Map<PDFRef, Set<number> | 'all'>, gone: Set<PDFRef>): void {
   const root = pdf.catalog.lookup(name('StructTreeRoot'));
   if (!(root instanceof PDFDict)) return;
   const seen = new Set<PDFDict>();
@@ -304,7 +304,7 @@ function listed(resources: PDFDict, kind: string): { key: string; value: PDFObje
 }
 
 /** Drops every object that nothing points to: what was replaced, and earlier versions of the file. */
-function collect(context: PDFContext): void {
+export function collect(context: PDFContext): void {
   const reached = new Set<PDFRef>();
   const waiting: (PDFObject | undefined)[] = [context.trailerInfo.Root, context.trailerInfo.Info, context.trailerInfo.ID];
   while (waiting.length > 0) {

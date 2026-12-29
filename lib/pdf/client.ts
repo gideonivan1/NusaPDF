@@ -2,6 +2,7 @@
 
 import * as Comlink from 'comlink';
 import type { ErasedPage } from '@/lib/edit/erase/areas';
+import type { RetypedPage } from '@/lib/edit/retype/pieces';
 import type { EditAssets, InkedPage } from '@/lib/edit/write';
 import { NusaError, type ErrorCode } from '@/lib/errors';
 import type {
@@ -60,6 +61,7 @@ function rethrow(error: unknown): never {
     'E_OOM',
     'E_UNSUPPORTED_TYPE',
     'E_CANCELED',
+    'E_RETYPE',
     'E_UNKNOWN',
   ];
 
@@ -194,6 +196,41 @@ export async function erasePdf(
   } catch (error) {
     rethrow(error);
   }
+}
+
+export async function retypePdf(
+  buffer: ArrayBuffer,
+  pages: RetypedPage[],
+  fonts: Record<string, Uint8Array>,
+  onProgress?: ProgressCallback,
+): Promise<Uint8Array> {
+  try {
+    return await getApi().retype(
+      Comlink.transfer(buffer, [buffer]),
+      pages,
+      fonts,
+      onProgress ? Comlink.proxy(onProgress) : undefined,
+    );
+  } catch (error) {
+    rethrow(error);
+  }
+}
+
+/** Which letters of a page can be replaced. The engine keeps the document until `forgetLetters`. */
+export async function findLetters(key: string, file: File, index: number, letters: RetypedPage['take']): Promise<boolean[]> {
+  try {
+    const known = await getApi().findLetters(key, null, index, letters);
+    if (known) return known;
+    const buffer = await file.arrayBuffer();
+    return (await getApi().findLetters(key, Comlink.transfer(buffer, [buffer]), index, letters)) ?? [];
+  } catch (error) {
+    rethrow(error);
+  }
+}
+
+/** Does not start an engine that is not there. */
+export function forgetLetters(): void {
+  void api?.forgetLetters();
 }
 
 export async function countPdfPages(buffer: ArrayBuffer): Promise<number> {

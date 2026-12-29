@@ -77,7 +77,7 @@ export async function drawInk(pdf: PDFDocument, pages: InkedPage[], assets: Edit
         }
       } else if (item.op === 'image') {
         page.drawImage(images.get(item.image)!, { x: item.x, y: height - item.y - item.h, width: item.w, height: item.h });
-      } else {
+      } else if (item.op === 'path') {
         page.pushOperators(pushGraphicsState(), setLineJoin(item.round ? LineJoinStyle.Round : LineJoinStyle.Miter));
         page.drawSvgPath(item.d, {
           x: 0,

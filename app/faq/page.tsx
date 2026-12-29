@@ -84,9 +84,11 @@ export default function FaqPage() {
 
       <h3>Apakah Edit PDF bisa mengubah tulisan yang sudah ada?</h3>
       <p>
-        Belum. Saat ini <Link href="/edit">Edit PDF</Link> menambahkan teks, gambar, bentuk,
-        stabilo, dan coretan di atas halamannya, dan bisa menghapus isi suatu area. Bila isi dokumennya yang perlu diubah, pakai{' '}
-        <Link href="/pdf-to-word">PDF to Word</Link>.
+        Bisa, baris demi baris. Di <Link href="/edit">Edit PDF</Link>, pilih Teks lalu klik
+        tulisannya. Hurufnya tetap sama selama ada di dokumen; kalau tidak ada, dipakai huruf
+        yang mirip. Untuk menulis ulang satu paragraf atau lebih, pakai{' '}
+        <Link href="/pdf-to-word">PDF to Word</Link>. Tulisan di hasil pindai adalah gambar,
+        jadi tidak bisa diubah langsung.
       </p>
 
       <h3>Apakah data yang dihapus dengan Hapus isi bisa dimunculkan lagi?</h3>

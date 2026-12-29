@@ -1,7 +1,8 @@
 'use client';
 
-import { AlignCenter, AlignLeft, AlignRight, Bold, Copy, Files, Italic, type LucideIcon, Trash2 } from 'lucide-react';
+import { AlignCenter, AlignJustify, AlignLeft, AlignRight, Bold, Copy, Files, Italic, type LucideIcon, RotateCcw, Trash2 } from 'lucide-react';
 import type { Align, FontName, Mark } from '@/lib/edit/marks';
+import type { Hold } from '@/lib/edit/retype/lines';
 import type { EditTool, Pen } from '@/lib/edit/pen';
 import { cn } from '@/lib/utils';
 
@@ -33,11 +34,14 @@ const ALIGNS: { value: Align; label: string; icon: LucideIcon }[] = [
   { value: 'right', label: 'Rata kanan', icon: AlignRight },
 ];
 
+const HOLDS: { value: Hold; label: string; icon: LucideIcon }[] = [...ALIGNS, { value: 'both', label: 'Rata kanan-kiri', icon: AlignJustify }];
+
 export const SIZE_RANGE = { least: 4, most: 200 };
 
-const TITLES: Record<EditTool | 'image', string> = {
+const TITLES: Record<EditTool | 'image' | 'retype', string> = {
   select: 'Edit',
   text: 'Teks',
+  retype: 'Teks asli',
   image: 'Gambar',
   rect: 'Kotak',
   ellipse: 'Lingkaran',
@@ -50,7 +54,7 @@ const TITLES: Record<EditTool | 'image', string> = {
 
 const HINTS: Partial<Record<EditTool, string>> = {
   select: 'Pilih alat di atas halaman, atau klik isi yang sudah ditambahkan untuk mengubahnya.',
-  text: 'Klik di halaman, lalu ketik.',
+  text: 'Klik tulisan di halaman untuk mengubahnya, atau klik tempat kosong untuk menulis yang baru.',
   erase: 'Tarik di atas isi yang mau dihapus.',
 };
 
@@ -61,6 +65,12 @@ interface Props {
   selected: Mark | null;
   /** Letters the font has no shape for. */
   missing: string[];
+  /** Letters the document's own font lacks, so that the line is set in another. */
+  lacking: string[];
+  /** Whether the selected line runs off the page. */
+  overflowing: boolean;
+  /** What there is to say of the text on this page, while the text tool is on. */
+  pageNote?: string;
   /** Whether the selected picture has had its background cleared. */
   cleared: boolean;
   manyPages: boolean;
@@ -69,9 +79,11 @@ interface Props {
   onDuplicate: () => void;
   onEveryPage: () => void;
   onRemove: () => void;
+  onHold: (hold: Hold) => void;
+  onEmpty: () => void;
 }
 
-export function MarkOptions({ tool, pen, selected, missing, cleared, manyPages, onPen, onClear, onDuplicate, onEveryPage, onRemove }: Props) {
+export function MarkOptions({ tool, pen, selected, missing, lacking, overflowing, pageNote, cleared, manyPages, onPen, onClear, onDuplicate, onEveryPage, onRemove, onHold, onEmpty }: Props) {
   const kind = selected?.kind ?? tool;
   const hint = selected ? undefined : (HINTS[kind as EditTool] ?? 'Tarik di halaman.');
 
@@ -79,6 +91,7 @@ export function MarkOptions({ tool, pen, selected, missing, cleared, manyPages, 
     <div>
       <h2 className="text-[17px] font-medium tracking-[-0.01em]">{TITLES[kind]}</h2>
       {hint && <p className="mt-2 text-[14px] leading-snug text-slate">{hint}</p>}
+      {hint && pageNote && <p role="status" className="mt-3 text-[14px] leading-snug text-slate">{pageNote}</p>}
 
       <div className="mt-5 flex flex-col gap-5 empty:hidden">
         {kind === 'text' && (
@@ -105,13 +118,26 @@ export function MarkOptions({ tool, pen, selected, missing, cleared, manyPages, 
               ))}
             </div>
             <Colors label="Warna" options={INKS} value={pen.color} onValue={(color) => onPen({ color: color! }, 'color')} />
-            {missing.length > 0 && (
-              <p role="status" className="rounded-micro bg-signal/[0.08] px-4 py-3 text-[14px] leading-snug text-clay">
-                Tanda {missing.slice(0, 8).join(' ')} tidak ada di huruf ini dan tidak akan ikut tersimpan.
-              </p>
-            )}
           </>
         )}
+
+        {selected?.kind === 'retype' && (
+          <>
+            <div role="group" aria-label="Perataan" className="flex flex-wrap gap-1.5">
+              {HOLDS.map(({ value, label, icon }) => (
+                <Toggle key={value} label={label} icon={icon} on={selected.hold === value} onClick={() => onHold(value)} />
+              ))}
+            </div>
+            {lacking.length > 0 && (
+              <Warning>
+                Huruf {lacking.slice(0, 8).join(' ')} tidak ada di dokumen ini, jadi baris ini memakai huruf yang mirip.
+              </Warning>
+            )}
+            {overflowing && <Warning>Baris ini keluar dari tepi halaman.</Warning>}
+          </>
+        )}
+
+        {(kind === 'text' || kind === 'retype') && missing.length > 0 && <Warning>Tanda {missing.slice(0, 8).join(' ')} tidak ada di huruf ini dan tidak akan ikut tersimpan.</Warning>}
 
         {kind === 'highlight' && <Colors label="Warna" options={MARKERS} value={pen.marker} onValue={(marker) => onPen({ marker: marker! }, 'marker')} />}
 
@@ -154,7 +180,14 @@ export function MarkOptions({ tool, pen, selected, missing, cleared, manyPages, 
           </label>
         )}
 
-        {selected && (
+        {selected?.kind === 'retype' && (
+          <div className="flex flex-col items-start gap-1 border-t border-dust/70 pt-4">
+            <Action icon={RotateCcw} label="Kembalikan ke aslinya" onClick={onRemove} />
+            {selected.text !== '' && <Action icon={Trash2} label="Hapus baris" onClick={onEmpty} />}
+          </div>
+        )}
+
+        {selected && selected.kind !== 'retype' && (
           <div className="flex flex-col items-start gap-1 border-t border-dust/70 pt-4">
             <Action icon={Copy} label="Gandakan" onClick={onDuplicate} />
             {manyPages && <Action icon={Files} label="Salin ke semua halaman" onClick={onEveryPage} />}
@@ -163,6 +196,14 @@ export function MarkOptions({ tool, pen, selected, missing, cleared, manyPages, 
         )}
       </div>
     </div>
+  );
+}
+
+function Warning({ children }: { children: React.ReactNode }) {
+  return (
+    <p role="status" className="rounded-micro bg-signal/[0.08] px-4 py-3 text-[14px] leading-snug text-clay">
+      {children}
+    </p>
   );
 }
 

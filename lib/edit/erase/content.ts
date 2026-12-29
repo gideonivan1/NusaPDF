@@ -7,7 +7,7 @@
  * is then saved as a picture instead.
  */
 
-import { PDFArray, type PDFContext, PDFDict, PDFHexString, PDFName, type PDFObject, PDFRawStream, type PDFRef } from 'pdf-lib';
+import { PDFArray, type PDFContext, PDFDict, PDFHexString, PDFName, type PDFObject, PDFRawStream, PDFRef } from 'pdf-lib';
 import { type Area, photoWithout } from './pictures';
 import {
   apply, bounds, common, corners, covers, curve, type Dot, grown, IDENTITY, inverse, lineMeets, lineWithout, type Matrix, overlap, quadMeets, type Rect, ringWithout, times,
@@ -15,6 +15,14 @@ import {
 import { contentsOf, name, numberIn, numbersIn, repacked } from './streams';
 import { bytesOf, type Dict, isDict, isName, latin, numbers, type Op, operations, Unreadable, type Value } from './tokens';
 import { type FontReader, fontReader } from './widths';
+
+/** Letters to take out wherever they are, or to look for: by their number, and where they start. */
+export interface Wanted {
+  x: number;
+  y: number;
+  code: number;
+  found: { font: PDFRef | PDFDict; reader: FontReader; fill: string | null; stroke: string | null } | null;
+}
 
 interface State {
   ctm: Matrix;
@@ -24,6 +32,10 @@ interface State {
   stroke: string | null;
   masked: boolean;
   font: FontReader | null;
+  fontObject: PDFObject | undefined;
+  /** The instruction that set the colour, unless it goes by names of its own. */
+  fillInk: string | null;
+  strokeInk: string | null;
   size: number;
   letterSpace: number;
   wordSpace: number;
@@ -47,12 +59,17 @@ export interface Eraser {
   hurt: Set<number>;
   /** How many things were taken out. */
   count: number;
+  letters?: Wanted[];
+  /** Only to see which letters can be found. */
+  looking?: boolean;
 }
 
 const REPEATS = ['ActualText', 'Alt', 'E'];
 
 /** Lines that only follow the edge of an area are not in it. */
 const EDGE = 0.02;
+/** How far apart, in points, two readings of the file may place a letter. */
+const SLACK = 0.5;
 const EVERYWHERE: Rect = { x0: -1e9, y0: -1e9, x1: 1e9, y1: 1e9 };
 
 /** The names a page's instructions use, changed on a copy: other pages may share them. */
@@ -71,6 +88,12 @@ export class Names {
     return list instanceof PDFDict ? list.lookup(PDFName.of(key)) : undefined;
   }
 
+  /** The same as it is listed, which is mostly by a reference. */
+  listed(kind: string, key: string): PDFObject | undefined {
+    const list = this.dict.lookup(name(kind));
+    return list instanceof PDFDict ? list.get(PDFName.of(key)) : undefined;
+  }
+
   add(kind: string, value: PDFRef | PDFDict): string {
     const list = this.dict.lookup(name(kind));
     let dict: PDFDict;
@@ -86,7 +109,7 @@ export class Names {
 }
 
 const start = (ctm: Matrix): State => ({
-  ctm, clip: EVERYWHERE, fill: null, stroke: null, masked: false, font: null, size: 0, letterSpace: 0, wordSpace: 0, stretch: 1, leading: 0, rise: 0,
+  ctm, clip: EVERYWHERE, fill: null, stroke: null, masked: false, font: null, fontObject: undefined, fillInk: '0 g', strokeInk: '0 G', size: 0, letterSpace: 0, wordSpace: 0, stretch: 1, leading: 0, rise: 0,
 });
 
 /** Null when nothing in it had to change. */
@@ -100,6 +123,7 @@ export async function contentWithout(bytes: Uint8Array, names: Names, eraser: Er
   let path = new Path();
   let clipping: 'W' | 'W*' | null = null;
   const edits: { from: number; to: number; text: string }[] = [];
+  const stray: Op[] = [];
   const openTags = eraser.tags.length;
   const tagged: { op: Op; tag: Tagged }[] = [];
 
@@ -114,6 +138,23 @@ export async function contentWithout(bytes: Uint8Array, names: Names, eraser: Er
   };
 
   /* ------------------------------------------------------------ letters */
+
+  /** Whether a letter is one of those looked for. Of two alike, the nearer one is meant. */
+  const isWanted = (placed: Matrix, code: Uint8Array): boolean => {
+    const { font, fontObject } = state;
+    if (!eraser.letters || !font?.sure || state.masked || !(fontObject instanceof PDFRef || fontObject instanceof PDFDict)) return false;
+    const number = code.reduce((sum, byte) => sum * 256 + byte, 0);
+    let best: Wanted | null = null;
+    let least = SLACK;
+    for (const one of eraser.letters) {
+      if (one.code !== number || one.found) continue;
+      const away = Math.hypot(one.x - placed[4], one.y - placed[5]);
+      if (away < least) [best, least] = [one, away];
+    }
+    if (!best) return false;
+    best.found = { font: fontObject, reader: font, fill: state.fillInk, stroke: state.strokeInk };
+    return !eraser.looking;
+  };
 
   const show = (op: Op, items: Value[], before = '') => {
     const { font, size, stretch, letterSpace, wordSpace, rise, ctm } = state;
@@ -141,7 +182,7 @@ export async function contentWithout(bytes: Uint8Array, names: Names, eraser: Er
         const placed = times([size * stretch, 0, 0, size, 0, rise], times(text, ctm));
         const quad = corners(...core, placed);
         const step = advance * size + letterSpace + (space ? wordSpace : 0);
-        if (areas.some((area) => quadMeets(quad, area))) {
+        if (areas.some((area) => quadMeets(quad, area)) || isWanted(placed, item.subarray(at, at + bytes))) {
           taken++;
           gap -= (step / size) * 1000;
         } else {
@@ -271,6 +312,7 @@ export async function contentWithout(bytes: Uint8Array, names: Names, eraser: Er
         saved.push(state);
         break;
       case 'Q':
+        if (saved.length === 0) stray.push(op);
         state = saved.pop() ?? state;
         break;
       case 'cm':
@@ -282,29 +324,33 @@ export async function contentWithout(bytes: Uint8Array, names: Names, eraser: Er
         const mask = settings.lookup(name('SMask'));
         if (mask) state = { ...state, masked: mask instanceof PDFDict };
         const font = settings.lookup(name('Font'));
-        if (font instanceof PDFArray) state = { ...state, font: fontReader(font.lookup(0)), size: numbersIn(font)[1] ?? 0 };
+        if (font instanceof PDFArray) state = { ...state, font: fontReader(font.lookup(0)), fontObject: font.get(0), size: numbersIn(font)[1] ?? 0 };
         break;
       }
 
       case 'g':
       case 'rg':
       case 'k':
+        state = { ...state, fill: null, fillInk: `${values.map((value) => short(value, 4)).join(' ')} ${op.op}` };
+        break;
       case 'cs':
-        state = { ...state, fill: null };
+        state = { ...state, fill: null, fillInk: null };
         break;
       case 'G':
       case 'RG':
       case 'K':
+        state = { ...state, stroke: null, strokeInk: `${values.map((value) => short(value, 4)).join(' ')} ${op.op}` };
+        break;
       case 'CS':
-        state = { ...state, stroke: null };
+        state = { ...state, stroke: null, strokeInk: null };
         break;
       case 'sc':
       case 'scn':
-        state = { ...state, fill: isName(last) ? last.name : null };
+        state = { ...state, fill: isName(last) ? last.name : null, fillInk: null };
         break;
       case 'SC':
       case 'SCN':
-        state = { ...state, stroke: isName(last) ? last.name : null };
+        state = { ...state, stroke: isName(last) ? last.name : null, strokeInk: null };
         break;
 
       case 'm':
@@ -343,7 +389,7 @@ export async function contentWithout(bytes: Uint8Array, names: Names, eraser: Er
         text = IDENTITY;
         break;
       case 'Tf':
-        state = { ...state, font: fontReader(isName(args[0]) ? names.find('Font', args[0].name) : undefined), size: a };
+        state = { ...state, font: fontReader(isName(args[0]) ? names.find('Font', args[0].name) : undefined), fontObject: isName(args[0]) ? names.listed('Font', args[0].name) : undefined, size: a };
         break;
       case 'Tc':
         state = { ...state, letterSpace: a };
@@ -439,6 +485,11 @@ export async function contentWithout(bytes: Uint8Array, names: Names, eraser: Er
     }
   }
   if (edits.length === 0) return null;
+  if (eraser.letters && depth === 0) {
+    // What is set in their place comes after all this, which must leave no state behind.
+    for (const op of stray) edits.push({ from: op.from, to: op.to, text: '' });
+    edits.push({ from: bytes.length, to: bytes.length, text: `\n${'Q '.repeat(saved.length)}` });
+  }
 
   edits.sort((one, other) => one.from - other.from);
   const out: string[] = [];
@@ -554,7 +605,7 @@ function inline(op: Op, names: Names, context: PDFContext): PDFRawStream {
   return PDFRawStream.of(own, data);
 }
 
-function short(value: number, digits: number): string {
+export function short(value: number, digits: number): string {
   const text = value.toFixed(digits);
   return text.includes('.') ? text.replace(/\.?0+$/, '').replace(/^-0$/, '0') : text;
 }

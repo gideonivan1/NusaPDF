@@ -149,6 +149,36 @@ export interface RenderOptions {
   /** 0 | 90 | 180 | 270 — applied on top of the page's intrinsic rotation. */
   rotation?: number;
   signal?: AbortSignal;
+  /** Lines to leave out, by their place among the instructions that show text. */
+  without?: LeftOut;
+}
+
+export interface LeftOut {
+  ops: ReadonlySet<number>;
+  /** Those of them that something else stands after, so they must still move the pen. */
+  leads: ReadonlySet<number>;
+}
+
+/** What `page.render` is to be told to leave some text out. */
+function leavingOut({ ops, leads }: LeftOut, context: CanvasRenderingContext2D, OPS: Record<string, number>, listOf: () => { fnArray: number[] } | undefined): (index: number) => boolean {
+  const shows = new Set([OPS.showText, OPS.showSpacedText, OPS.nextLineShowText, OPS.nextLineSetSpacingShowText]);
+  let hushed = false;
+  for (const key of ['fillText', 'strokeText', 'fill', 'stroke'] as const) {
+    const paint = (context[key] as (...args: unknown[]) => void).bind(context);
+    (context as unknown as Record<string, unknown>)[key] = (...args: unknown[]) => {
+      if (!hushed) paint(...args);
+    };
+  }
+  let [count, next] = [0, 0];
+  let current = -1;
+  return (index) => {
+    const list = listOf()?.fnArray;
+    if (!list) return true;
+    for (; next <= index; next++) if (shows.has(list[next])) current = count++;
+    const out = shows.has(list[index]) && ops.has(current);
+    hushed = out && leads.has(current);
+    return !out || hushed;
+  };
 }
 
 /** Renders one page to a canvas and returns it as a blob. */
@@ -185,7 +215,12 @@ export async function renderPage(
   context.fillStyle = '#ffffff';
   context.fillRect(0, 0, viewport.width, viewport.height);
 
-  const task = page.render({ canvas, canvasContext: context, viewport });
+  const { without } = options;
+  const { OPS } = await loadPdfjs();
+  const operationsFilter = without && without.ops.size > 0 ? leavingOut(without, context, OPS as unknown as Record<string, number>, () => list()) : undefined;
+  const task = page.render({ canvas, canvasContext: context, viewport, operationsFilter });
+  // The list that is drawn from is not the one `getOperatorList` gives: pdf.js joins some of it up.
+  const list = () => (task as unknown as { _internalRenderTask?: { operatorList?: { fnArray: number[] } } })._internalRenderTask?.operatorList;
 
   options.signal?.addEventListener('abort', () => task.cancel(), { once: true });
 
@@ -408,21 +443,19 @@ export async function getLoadedDocument(id: string) {
 }
 
 /** Opens a file only just made, for as long as `use` takes. */
-export async function withDocument<T>(bytes: Uint8Array, use: (doc: PDFDocumentProxy) => Promise<T>): Promise<T> {
-  const { getDocument } = await loadPdfjs();
+export async function withDocument<T>(bytes: Uint8Array, use: (doc: PDFDocumentProxy, OPS: Record<string, number>) => Promise<T>): Promise<T> {
+  const { getDocument, OPS } = await loadPdfjs();
   const task = getDocument({ data: bytes.slice(), wasmUrl: '/pdfjs-wasm/' });
   try {
-    return await use(await task.promise);
+    return await use(await task.promise, OPS as unknown as Record<string, number>);
   } finally {
     void task.destroy();
   }
 }
 
 /** A whole page as a JPEG, not turned and without its comments, with some areas painted over. */
-export async function pictureOfPage(id: string, pageNumber: number, areas: Area[]): Promise<Uint8Array> {
-  const cached = documentCache.get(id);
-  if (!cached) throw new NusaError('E_UNKNOWN', `Dokumen ${id} belum dimuat`);
-  const page = await cached.doc.getPage(pageNumber);
+export async function pictureOfPage(doc: PDFDocumentProxy, pageNumber: number, areas: Area[]): Promise<Uint8Array> {
+  const page = await doc.getPage(pageNumber);
   const [x0, y0, x1, y1] = page.view;
   const longest = Math.max(x1 - x0, y1 - y0) * page.userUnit;
   // 300 dots to the inch, like a scan, unless the sheet is a very large one.

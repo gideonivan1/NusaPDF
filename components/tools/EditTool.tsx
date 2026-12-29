@@ -7,16 +7,20 @@ import type { ErasedPage } from '@/lib/edit/erase/areas';
 import { lettersMissing, loadFont, metricsOf } from '@/lib/edit/fonts';
 import { type ImageAsset, isImage, takeImage, withoutGround } from '@/lib/edit/images';
 import { boxOf, fontFile, toInk } from '@/lib/edit/ink';
-import { editReducer, isVisible, keepOnPage, type Mark, moveMark, NO_EDITS, type Point, stacked } from '@/lib/edit/marks';
+import type { Hold, TextLine } from '@/lib/edit/retype/lines';
+import { compose } from '@/lib/edit/retype/compose';
+import { textOf } from '@/lib/edit/retype/lines';
+import { editReducer, isVisible, keepOnPage, type Mark, moveMark, NO_EDITS, type Point, type RetypeMark, stacked, textTag } from '@/lib/edit/marks';
 import { type EditTool as Tool, FIRST_PEN, type Pen } from '@/lib/edit/pen';
 import type { PageGeometry } from '@/lib/edit/geometry';
+import type { PageOfLines } from '@/lib/edit/retype';
 import type { InkedPage } from '@/lib/edit/write';
 import { NusaError, toErrorCode } from '@/lib/errors';
 import { useDocumentLoader } from '@/lib/hooks/useDocumentLoader';
 import { useFileIntake } from '@/lib/hooks/useFileIntake';
 import { useToolRun } from '@/lib/hooks/useToolRun';
-import { countPdfPages, editPdf } from '@/lib/pdf/client';
-import { pageGeometry, getLoadedDocument } from '@/lib/pdf/render';
+import { countPdfPages, editPdf, forgetLetters } from '@/lib/pdf/client';
+import { getLoadedDocument, pageGeometry, withDocument } from '@/lib/pdf/render';
 import { useQueue } from '@/lib/store/queue';
 import { getTool } from '@/lib/tools';
 import { formatCount, stripExtension, truncateMiddle } from '@/lib/utils';
@@ -32,6 +36,7 @@ const tool = getTool('edit');
 const ZOOMS = [1, 1.5, 2, 3];
 /** After these the next press of the mouse makes another one. */
 const LASTING: Tool[] = ['ink', 'highlight', 'erase'];
+const NO_LINES: TextLine[] = [];
 
 export function EditTool() {
   const files = useQueue((s) => s.files);
@@ -59,6 +64,8 @@ export function EditTool() {
   const [signed, setSigned] = useState<string | null>(null);
   const [attached, setAttached] = useState<string | null>(null);
   const [missing, setMissing] = useState<string[]>([]);
+  /** What the page says itself, once that has been read. */
+  const [read, setRead] = useState<{ key: string; lines: TextLine[] } | null>(null);
   // Text is measured with its font, and drawn anew once that has arrived.
   const [, setFontsLoaded] = useState(0);
 
@@ -80,6 +87,8 @@ export function EditTool() {
   // A step undone may have taken it along.
   const selected = onPage.find((mark) => mark.id === selectedId) ?? null;
   const visible = stacked(marks.filter(isVisible));
+  const taken = new Set(onPage.flatMap((mark) => (mark.kind === 'retype' ? [mark.line.id] : [])));
+  const lines = read?.key === pageKey ? read.lines : NO_LINES;
   const erases = visible.some((mark) => mark.kind === 'erase');
   const canRun = Boolean(file) && visible.length > 0 && runState.phase !== 'running';
 
@@ -118,6 +127,21 @@ export function EditTool() {
     };
   }, [localId, source, setFileError]);
 
+  // The lines of a page are looked for when there is a tool to change them with.
+  const typing = active === 'text';
+  useEffect(() => {
+    if (!localId || !source || !shown || !typing || read?.key === pageKey) return;
+    let live = true;
+    void import('@/lib/edit/retype')
+      .then(({ linesOfPage }) => linesOfPage(localId, source, page, shown))
+      .catch(() => [])
+      .then((found) => live && setRead({ key: pageKey, lines: found }));
+    return () => {
+      live = false;
+    };
+  }, [localId, source, shown, typing, page, pageKey, read]);
+  useEffect(() => forgetLetters, [localId]);
+
   // Pictures live as long as this page does, for undoing may bring one back.
   const imagesNow = useRef(images);
   useEffect(() => {
@@ -140,7 +164,8 @@ export function EditTool() {
 
   /* ---------------------------------------------------------- the fonts */
 
-  const fonts = [...new Set([...marks.filter((mark) => mark.kind === 'text').map(fontFile), ...(active === 'text' ? [fontFile(pen)] : [])])].sort().join(' ');
+  const retyped = marks.filter((mark) => mark.kind === 'retype');
+  const fonts = [...new Set([...marks.filter((mark) => mark.kind === 'text').map(fontFile), ...retyped.flatMap(({ line }) => Object.values(line.fonts).map(({ file: name }) => name)), ...(active === 'text' ? [fontFile(pen)] : [])])].sort().join(' ');
   useEffect(() => {
     if (!fonts) return;
     let live = true;
@@ -150,8 +175,29 @@ export function EditTool() {
     };
   }, [fonts]);
 
-  const words = selected?.kind === 'text' ? selected.text : '';
-  const wordsFont = selected?.kind === 'text' ? fontFile(selected) : '';
+  // A letter the document's font seems to lack may be on another page.
+  const wanted = JSON.stringify(
+    retyped.flatMap((mark) => compose(mark.line, mark.text, mark.hold, metricsOf).lacking),
+  );
+  useEffect(() => {
+    if (!localId || wanted === '[]') return;
+    const abort = new AbortController();
+    // Not at every key.
+    const timer = window.setTimeout(() => {
+      void import('@/lib/edit/retype')
+        .then(({ seekLetters }) => seekLetters(localId, page, JSON.parse(wanted), abort.signal))
+        .catch(() => {})
+        .then(() => !abort.signal.aborted && setFontsLoaded((count) => count + 1));
+    }, 400);
+    return () => {
+      window.clearTimeout(timer);
+      abort.abort();
+    };
+  }, [localId, page, wanted]);
+
+  const set = selected?.kind === 'retype' ? compose(selected.line, selected.text, selected.hold, metricsOf) : null;
+  const words = selected?.kind === 'text' ? selected.text : set ? set.glyphs.flatMap(({ file: name, text }) => (name ? [text] : [])).join('') : '';
+  const wordsFont = selected?.kind === 'text' ? fontFile(selected) : (set?.glyphs.find(({ file: name }) => name)?.file ?? '');
   useEffect(() => {
     let live = true;
     void (words ? lettersMissing(words, wordsFont) : Promise.resolve([])).catch(() => []).then((letters) => live && setMissing(letters));
@@ -171,6 +217,17 @@ export function EditTool() {
       setActive('select');
       setSelected(mark.id);
     }
+  };
+
+  const retype = (line: TextLine) => {
+    const id = nanoid(8);
+    change((all) => [...all, { kind: 'retype', id, page, line, text: textOf(line), hold: line.hold, x: 0, y: 0 }], textTag(id));
+    setSelected(id);
+    setEditing(id);
+  };
+  const empty = (id: string) => {
+    setEditing(null);
+    update(id, (mark) => (mark.kind === 'retype' ? { ...mark, text: '' } : mark));
   };
 
   const remove = (id: string) => {
@@ -260,7 +317,7 @@ export function EditTool() {
   };
 
   const replaceFile = () => {
-    if (unsaved && !window.confirm('Ganti berkas? Yang sudah ditambahkan akan hilang.')) return;
+    if (unsaved && !window.confirm('Ganti berkas? Yang sudah diedit akan hilang.')) return;
     setSelected(null);
     setEditing(null);
     setActive('select');
@@ -281,29 +338,38 @@ export function EditTool() {
 
       const pages: InkedPage[] = [];
       const erased: ErasedPage[] = [];
+      const changed: PageOfLines[] = [];
       for (const index of [...new Set(visible.map((mark) => mark.page))].sort((a, b) => a - b)) {
-        const ink = visible.filter((mark) => mark.page === index).flatMap((mark) => toInk(mark, metricsOf));
         const geometry = await pageGeometry(file.localId, index + 1);
-        pages.push({ index, geometry, ink });
+        const own = visible.flatMap((mark): RetypeMark[] => (mark.page === index && mark.kind === 'retype' ? [mark] : []));
+        if (own.length > 0) changed.push({ index, geometry, marks: own });
+        const ink = visible.filter((mark) => mark.page === index && mark.kind !== 'retype').flatMap((mark) => toInk(mark, metricsOf));
+        if (ink.length > 0) pages.push({ index, geometry, ink });
         const areas = visible.flatMap((mark) => (mark.page === index && mark.kind === 'erase' ? [mark] : []));
         if (areas.length > 0) erased.push({ index, geometry, areas });
       }
       const used = new Set(visible.flatMap((mark) => (mark.kind === 'image' ? [mark.image] : [])));
       const pictures = [...used].map((id) => [id, { data: images.get(id)!.data, type: images.get(id)!.type }] as const);
 
-      let input = await file.file.arrayBuffer();
+      let bytes = new Uint8Array(await file.file.arrayBuffer());
       let pictured: number[] = [];
+      if (changed.length > 0) {
+        const { retypeContent } = await import('@/lib/edit/retype');
+        bytes = (await retypeContent(file.localId, bytes, changed, report)).slice();
+      }
       if (erased.length > 0) {
         const { eraseContent } = await import('@/lib/edit/erase');
-        const done = await eraseContent(file.localId, file.file, erased, report);
-        input = done.bytes.slice().buffer;
+        const { doc, OPS } = await getLoadedDocument(file.localId);
+        const source = bytes;
+        const done = await (changed.length > 0 ? withDocument(source, (now) => eraseContent(now, OPS, source, erased, report)) : eraseContent(doc, OPS, source, erased, report));
+        bytes = done.bytes.slice();
         pictured = done.pictured;
       }
 
-      const bytes = await editPdf(input, pages, { fonts: Object.fromEntries(loaded), images: Object.fromEntries(pictures) }, (done, total) => report(done, total, 'Menyimpan halaman…'));
+      if (pages.length > 0) bytes = (await editPdf(bytes.buffer, pages, { fonts: Object.fromEntries(loaded), images: Object.fromEntries(pictures) }, (done, total) => report(done, total, 'Menyimpan halaman…'))).slice();
       return {
         outputs: [{ fileName: `${stripExtension(file.file.name)}_diedit.pdf`, blob: new Blob([bytes as BlobPart], { type: 'application/pdf' }) }],
-        note: noteOf(visible, pages.length, pictured),
+        note: noteOf(visible, pictured),
       };
     }, 'Membaca dokumen…');
 
@@ -323,7 +389,7 @@ export function EditTool() {
       }}
       onBack={reset}
       canRun={canRun}
-      blockedReason={file ? 'Belum ada yang ditambahkan' : undefined}
+      blockedReason={file ? 'Belum ada yang diedit' : undefined}
       runLabel="Simpan PDF"
       single={{ undo, redo }}
       options={
@@ -334,6 +400,9 @@ export function EditTool() {
               pen={selected ? penOf(selected, pen) : pen}
               selected={selected}
               missing={missing}
+              lacking={[...new Set(set?.lacking.flatMap(({ letters }) => letters))]}
+              overflowing={Boolean(selected?.kind === 'retype' && shown && runsOff(selected, shown))}
+              pageNote={typing ? (read?.key !== pageKey ? 'Membaca tulisan di halaman ini…' : read.lines.length === 0 ? 'Di halaman ini tidak ada tulisan yang bisa diubah.' : undefined) : undefined}
               cleared={Boolean(picture?.source)}
               manyPages={pageCount > 1}
               onPen={onPen}
@@ -341,6 +410,8 @@ export function EditTool() {
               onDuplicate={duplicate}
               onEveryPage={() => void onEveryPage()}
               onRemove={() => selected && remove(selected.id)}
+              onHold={(hold: Hold) => selected && update(selected.id, (mark) => (mark.kind === 'retype' ? { ...mark, hold } : mark))}
+              onEmpty={() => selected && empty(selected.id)}
             />
             {changedPages.length > 0 && pageCount > 1 && (
               <div className="mt-6 border-t border-dust/70 pt-5">
@@ -417,6 +488,7 @@ export function EditTool() {
                 geometry={shown}
                 zoom={zoom}
                 marks={onPage}
+                lines={lines.filter((line) => !taken.has(line.id))}
                 imageUrl={(image) => images.get(image)?.url}
                 tool={active}
                 pen={pen}
@@ -429,7 +501,8 @@ export function EditTool() {
                 }}
                 onAdd={add}
                 onUpdate={update}
-                onRemove={remove}
+                onRemove={(id) => (selected?.kind === 'retype' ? empty(id) : remove(id))}
+                onRetype={retype}
                 onLeaveText={(id) => {
                   setEditing((now) => (now === id ? null : now));
                   const left = marks.find((mark) => mark.id === id);
@@ -487,10 +560,18 @@ export function EditTool() {
   );
 }
 
-function noteOf(marks: Mark[], pages: number, pictured: number[]): string {
-  const areas = marks.filter((mark) => mark.kind === 'erase').length;
-  const parts = [areas > 0 && `isi di ${formatCount(areas)} area dihapus`, marks.length > areas && `${formatCount(marks.length - areas)} tambahan`].filter(Boolean);
-  const text = `${parts.join(' dan ')} di ${formatCount(pages)} halaman`;
+/** Whether a changed line has got too long for its page. */
+function runsOff(mark: RetypeMark, page: PageGeometry): boolean {
+  const box = boxOf(mark, metricsOf);
+  return box.x < 0 || box.y < 0 || box.x + box.w > page.width || box.y + box.h > page.height;
+}
+
+function noteOf(marks: Mark[], pictured: number[]): string {
+  const count = (kind: Mark['kind']) => marks.filter((mark) => mark.kind === kind).length;
+  const [lines, areas] = [count('retype'), count('erase')];
+  const added = marks.length - lines - areas;
+  const parts = [lines > 0 && `${formatCount(lines)} baris diubah`, areas > 0 && `isi di ${formatCount(areas)} area dihapus`, added > 0 && `${formatCount(added)} tambahan`].filter(Boolean);
+  const text = `${parts.join(', ').replace(/, (?=[^,]*$)/, ' dan ')} di ${formatCount(new Set(marks.map((mark) => mark.page)).size)} halaman`;
   const turned = pictured.map((index) => index + 1).sort((a, b) => a - b).join(', ');
   return `${text[0].toUpperCase()}${text.slice(1)}.${turned ? ` Halaman ${turned} menjadi gambar, karena isinya tidak bisa dihapus sebagian dengan pasti. Teksnya tidak bisa disalin lagi.` : ''}`;
 }
@@ -510,6 +591,7 @@ function penOf(mark: Mark, pen: Pen): Pen {
     case 'ellipse':
       return { ...pen, stroke: mark.stroke ?? pen.stroke, width: mark.width, fill: mark.fill };
     case 'image':
+    case 'retype':
       return pen;
     default:
       return { ...pen, stroke: mark.stroke, width: mark.width };
@@ -529,6 +611,7 @@ function restyled(mark: Mark, { font, bold, italic, size, align, color, stroke, 
     case 'ellipse':
       return { ...mark, ...given({ stroke, width, fill }) };
     case 'image':
+    case 'retype':
       return mark;
     default:
       return { ...mark, ...given({ stroke, width }) };

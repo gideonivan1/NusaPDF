@@ -69,8 +69,8 @@ export default function TentangPage() {
         konversi PDF ↔ Word, PowerPoint, dan Excel, serta AI PDF.
       </p>
       <p>
-        Edit PDF saat ini menambahkan teks, gambar, bentuk, dan coretan ke halaman, dan
-        menghapus isi suatu area sampai hilang dari berkas. Mengubah tulisan yang sudah ada di dalamnya belum bisa.
+        Edit PDF menambahkan teks, gambar, bentuk, dan coretan ke halaman, mengubah tulisan
+        yang sudah ada baris demi baris, dan menghapus isi suatu area sampai hilang dari berkas.
       </p>
 
       <h2>Cara kerjanya secara teknis</h2>

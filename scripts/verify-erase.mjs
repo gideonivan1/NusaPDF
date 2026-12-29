@@ -10,9 +10,10 @@ import {
 } from 'pdf-lib';
 import * as pdfjs from 'pdfjs-dist/legacy/build/pdf.mjs';
 import { areaOf } from '../lib/edit/erase/areas.ts';
-import { isClean, lettersOf, wordsIn } from '../lib/edit/erase/leftovers.ts';
+import { isClean, wordsIn } from '../lib/edit/erase/leftovers.ts';
 import { covers, lineWithout, ringWithout } from '../lib/edit/erase/shapes.ts';
 import { operations } from '../lib/edit/erase/tokens.ts';
+import { lettersOf } from '../lib/edit/letters.ts';
 import { stacked } from '../lib/edit/marks.ts';
 import { erase } from '../lib/pdf/worker.ts';
 

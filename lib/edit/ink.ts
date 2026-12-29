@@ -4,11 +4,14 @@
  * is what makes the saved page look like the edited one.
  */
 
-import { around, type Box, type FontName, type Mark, type Point, type TextMark } from './marks';
+import { around, type Box, type FontName, type Mark, type Point, type RetypeMark, type TextMark } from './marks';
+import { compose, runsOf } from './retype/compose';
 
 export type Ink =
   | { op: 'text'; font: string; size: number; color: string; lines: TextLine[] }
   | { op: 'path'; d: string; stroke?: string; width?: number; fill?: string; round?: boolean; multiply?: boolean }
+  /** Letters of a changed line, each in its place. Only the screen draws these. */
+  | { op: 'letters'; matrix: number[]; size: number; file: string | null; family: string; weight: string; slant: string; color: string | null; stroke: string | null; width: number; alpha: number; letters: { char: string; x: number }[] }
   | { op: 'image'; image: string; x: number; y: number; w: number; h: number };
 
 export interface TextLine extends Point {
@@ -99,6 +102,16 @@ export function boxOf(mark: Mark, metricsOf: MetricsOf): Box {
       const { x, y, w, h } = layoutText(mark, metricsOf(fontFile(mark)));
       return { x, y, w, h };
     }
+    case 'retype': {
+      const { line } = mark;
+      const set = compose(line, mark.text, mark.hold, metricsOf);
+      // An emptied line can still be taken hold of, to bring it back.
+      const { from, width } = mark.text.trim() ? set : { from: 0, width: line.width };
+      const [ux, uy] = line.along;
+      const corner = (x: number, y: number) => ({ x: line.start[0] + mark.x + ux * x - uy * y, y: line.start[1] + mark.y + uy * x + ux * y });
+      const [up, down] = [-line.size * 0.8, line.size * 0.25];
+      return around([corner(from, up), corner(from + width, up), corner(from, down), corner(from + width, down)]);
+    }
     case 'line':
     case 'arrow':
       return around([mark.from, mark.to]);
@@ -121,6 +134,8 @@ export function toInk(mark: Mark, metricsOf: MetricsOf): Ink[] {
     case 'rect':
     case 'ellipse':
       return [{ op: 'path', d: mark.kind === 'rect' ? rectangle(mark) : ellipse(mark), fill: mark.fill ?? undefined, ...(mark.stroke ? { stroke: mark.stroke, width: mark.width } : {}) }];
+    case 'retype':
+      return retyped(mark, metricsOf);
     case 'erase':
       return [{ op: 'path', d: rectangle(mark), fill: mark.color }];
     case 'highlight':
@@ -132,6 +147,32 @@ export function toInk(mark: Mark, metricsOf: MetricsOf): Ink[] {
     case 'ink':
       return [{ op: 'path', d: stroke(mark.points), stroke: mark.stroke, width: mark.width, round: true }];
   }
+}
+
+function retyped({ line, text, hold, x, y }: RetypeMark, metricsOf: MetricsOf): Ink[] {
+  const { glyphs } = compose(line, text, hold, metricsOf);
+  return runsOf(glyphs).map((run) => {
+    const { shape, font, color, stroke, strokeWidth, alpha, mode } = line.styles[run[0].style];
+    const { family, weight, slant } = line.fonts[font];
+    const [a, b, c, d] = shape;
+    const size = Math.hypot(c, d);
+    const [{ x: from, file }] = run;
+    return {
+      op: 'letters',
+      // Letters in a font stand upwards, and on the screen y goes down.
+      matrix: [a / size, b / size, -c / size, -d / size, line.start[0] + x + line.along[0] * from, line.start[1] + y + line.along[1] * from],
+      size,
+      file,
+      family,
+      weight,
+      slant,
+      color: mode === 1 ? null : color,
+      stroke: mode === 0 ? null : stroke,
+      width: strokeWidth,
+      alpha,
+      letters: run.map((glyph) => ({ char: glyph.char, x: ((glyph.x - from) * size) / Math.hypot(a, b) })),
+    };
+  });
 }
 
 const n = (value: number) => String(Math.round(value * 100) / 100);

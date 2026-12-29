@@ -22,6 +22,7 @@ import {
   type PDFRef,
 } from 'pdf-lib';
 import type { ErasedPage } from '@/lib/edit/erase/areas';
+import type { RetypedPage } from '@/lib/edit/retype/pieces';
 import type { EditAssets, InkedPage } from '@/lib/edit/write';
 import type { PlacedWord } from '@/lib/ocr/read-page';
 
@@ -468,6 +469,39 @@ async function erase(buffer: ArrayBuffer, pages: ErasedPage[], pictures: Record<
   return { bytes: await doc.save({ useObjectStreams: true }), failed };
 }
 
+/** Sets other words in the place of lines the pages have. */
+async function retype(buffer: ArrayBuffer, pages: RetypedPage[], fonts: Record<string, Uint8Array>, onProgress?: ProgressFn): Promise<Uint8Array> {
+  const doc = await loadDocument(buffer);
+  const { retypeLines } = await import('@/lib/edit/retype/document');
+  try {
+    await retypeLines(doc, pages, fonts, onProgress);
+  } catch (error) {
+    throw new Error(`E_RETYPE:${error instanceof Error ? error.message : error}`);
+  }
+  doc.setProducer('NusaPDF');
+  return doc.save({ useObjectStreams: true });
+}
+
+/** The document last looked through, as a page is seldom the only one. */
+let looked: { key: string; doc: PDFDocument } | null = null;
+
+/** Which letters of a page can be replaced. Null when the document has to be sent along first. */
+async function findLetters(key: string, buffer: ArrayBuffer | null, index: number, letters: RetypedPage['take']): Promise<boolean[] | null> {
+  if (buffer) looked = { key, doc: await loadDocument(buffer) };
+  if (looked?.key !== key) return null;
+  const { lettersWithin } = await import('@/lib/edit/retype/document');
+  try {
+    return await lettersWithin(looked.doc, index, letters);
+  } catch {
+    // The page cannot be read with certainty.
+    return letters.map(() => false);
+  }
+}
+
+async function forgetLetters(): Promise<void> {
+  looked = null;
+}
+
 /* ==========================================================================
    Inspect (page count without a full pdf.js load — used for queue rows)
    ========================================================================== */
@@ -477,13 +511,13 @@ async function countPages(buffer: ArrayBuffer): Promise<number> {
   return doc.getPageCount();
 }
 
-const api = { merge, split, compress, imagesToPdf, addTextLayer, edit, erase, countPages };
+const api = { merge, split, compress, imagesToPdf, addTextLayer, edit, erase, retype, findLetters, forgetLetters, countPages };
 
 export type PdfWorkerApi = typeof api;
 
 // Named exports let the pure document operations be exercised directly from
 // Node in tests, without a Worker or a DOM.
-export { merge, split, compress, imagesToPdf, addTextLayer, edit, erase, countPages };
+export { merge, split, compress, imagesToPdf, addTextLayer, edit, erase, retype, findLetters, countPages };
 
 // Only wire up Comlink when actually running inside a worker. Importing this
 // module in Node (tests, tooling) would otherwise throw on the missing

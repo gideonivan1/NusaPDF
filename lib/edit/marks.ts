@@ -6,6 +6,8 @@
  * here knows about the screen or about PDF, so it runs in tests as it is.
  */
 
+import type { Hold, TextLine } from './retype/lines';
+
 export type FontName = 'sans' | 'serif' | 'mono' | 'carlito';
 export type Align = 'left' | 'center' | 'right';
 
@@ -61,6 +63,14 @@ export interface EraseMark extends Placed, Box {
   color: string;
 }
 
+/** Other words for a line that is in the PDF already. `x` and `y` are how far it was moved. */
+export interface RetypeMark extends Placed, Point {
+  kind: 'retype';
+  line: TextLine;
+  text: string;
+  hold: Hold;
+}
+
 export interface LineMark extends Placed {
   kind: 'line' | 'arrow';
   from: Point;
@@ -76,7 +86,7 @@ export interface InkMark extends Placed {
   width: number;
 }
 
-export type Mark = TextMark | ImageMark | ShapeMark | HighlightMark | EraseMark | LineMark | InkMark;
+export type Mark = TextMark | ImageMark | ShapeMark | HighlightMark | EraseMark | RetypeMark | LineMark | InkMark;
 export type MarkKind = Mark['kind'];
 export type Handle = 'nw' | 'ne' | 'sw' | 'se' | 'e' | 'from' | 'to';
 
@@ -144,6 +154,8 @@ export function resizeMark(mark: Mark, box: Box, handle: Handle, dx: number, dy:
       const end = { x: mark[handle].x + dx, y: mark[handle].y + dy };
       return { ...mark, [handle]: square ? straight(mark[handle === 'from' ? 'to' : 'from'], end) : end };
     }
+    case 'retype':
+      return mark;
     case 'image':
       return { ...mark, ...pull(mark, handle, dx, dy, mark.w / mark.h) };
     case 'ink': {
@@ -166,13 +178,18 @@ export function straight(from: Point, to: Point): Point {
 
 /**
  * What was erased lies below everything added, so nothing added can end up
- * under a cover, where it would still be in the file.
+ * under a cover, where it would still be in the file. Changed lines are the
+ * page's own, and are erased like the rest of it.
  */
-export const stacked = (marks: Mark[]): Mark[] => [...marks.filter((mark) => mark.kind === 'erase'), ...marks.filter((mark) => mark.kind !== 'erase')];
+export function stacked(marks: Mark[]): Mark[] {
+  const level = (mark: Mark) => (mark.kind === 'retype' ? 0 : mark.kind === 'erase' ? 1 : 2);
+  return [...marks].sort((one, other) => level(one) - level(other));
+}
 
 /** Whether there is anything of it to see in the PDF. */
 export function isVisible(mark: Mark): boolean {
   if (mark.kind === 'text') return mark.text.trim() !== '';
+  if (mark.kind === 'retype') return mark.x !== 0 || mark.y !== 0 || mark.text !== mark.line.units.map((unit) => unit.text).join('');
   if (mark.kind === 'rect' || mark.kind === 'ellipse') return mark.stroke !== null || mark.fill !== null;
   return true;
 }

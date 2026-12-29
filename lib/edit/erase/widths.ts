@@ -21,6 +21,8 @@ export interface FontReader {
   /** Whether the widths are its own, and not a guess. */
   sure: boolean;
   read: (text: Uint8Array) => Glyph[];
+  /** The bytes that a letter's number stands for in a string; null if it has none. */
+  spell: (code: number) => number[] | null;
 }
 
 export function fontReader(font: PDFObject | undefined): FontReader {
@@ -35,7 +37,10 @@ const oneByOne = (sure: boolean, widthOf: (code: number) => number): FontReader 
   vertical: false,
   sure,
   read: (text) => Array.from(text, (code) => ({ bytes: 1, advance: widthOf(code), core: coreOf(widthOf(code)), space: code === 32 })),
+  spell: oneByte,
 });
+
+const oneByte = (code: number) => (code >= 0 && code < 256 ? [code] : null);
 
 const guess = oneByOne(false, () => 0.5);
 
@@ -94,6 +99,7 @@ function drawn(font: PDFDict): FontReader {
         const [bottom, top] = tall ? [tall * 0.05, tall * 0.6] : [low + (high - low) * 0.25, low + (high - low) * 0.6];
         return { bytes: 1, advance: width, core: [core[0], Math.min(bottom, top), core[2], Math.max(bottom, top)], space: code === 32 };
       }),
+    spell: oneByte,
   };
 }
 
@@ -111,6 +117,13 @@ function composite(font: PDFDict): FontReader {
   return {
     vertical,
     sure: map !== null,
+    spell: (code) => {
+      for (let bytes = 1; map && bytes <= 4; bytes++) {
+        const spelled = Array.from({ length: bytes }, (_, index) => Math.floor(code / 256 ** (bytes - 1 - index)) % 256);
+        if (code < 256 ** bytes && map(Uint8Array.from(spelled), 0).bytes === bytes) return spelled;
+      }
+      return null;
+    },
     read: (text) => {
       const out: Glyph[] = [];
       for (let i = 0; i < text.length; ) {

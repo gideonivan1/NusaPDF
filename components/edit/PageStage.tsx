@@ -1,11 +1,13 @@
 'use client';
 
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { nanoid } from 'nanoid';
 import { familyOf, metricsOf } from '@/lib/edit/fonts';
 import { isImage } from '@/lib/edit/images';
 import { boxOf, fontFile, type Ink, layoutText, LINE_HEIGHT, toInk } from '@/lib/edit/ink';
-import { type Box, type Handle, type InkMark, keepOnPage, type Mark, moveMark, type Point, resizeMark, textTag, type TextMark } from '@/lib/edit/marks';
+import { type Box, type Handle, type InkMark, keepOnPage, type Mark, moveMark, type Point, resizeMark, type RetypeMark, textTag, type TextMark } from '@/lib/edit/marks';
+import { compose } from '@/lib/edit/retype/compose';
+import { spokenParts, type TextLine, textOf } from '@/lib/edit/retype/lines';
 import { drawn, type EditTool, newText, ordinary, type Pen } from '@/lib/edit/pen';
 import type { PageGeometry } from '@/lib/edit/geometry';
 import { renderPage } from '@/lib/pdf/render';
@@ -19,6 +21,8 @@ interface Props {
   zoom: number;
   /** The marks on this page, lowest first. */
   marks: Mark[];
+  /** Those the page has itself, and that can be changed. */
+  lines: TextLine[];
   imageUrl: (image: string) => string | undefined;
   tool: EditTool;
   pen: Pen;
@@ -32,6 +36,14 @@ interface Props {
   /** Leaves a text; one without letters goes. */
   onLeaveText: (id: string) => void;
   onDropImages: (files: File[], at: Point) => void;
+  onRetype: (line: TextLine) => void;
+}
+
+/** The page as a picture, without the lines that are drawn over it. */
+interface Picture {
+  key: string;
+  without: string;
+  url: string;
 }
 
 interface Drag {
@@ -50,13 +62,15 @@ interface Drag {
 const STRAY = 4;
 
 export function PageStage(props: Props) {
-  const { localId, page, geometry, zoom, marks, imageUrl, tool, pen, selected, editing } = props;
+  const { localId, page, geometry, zoom, marks, lines, imageUrl, tool, pen, selected, editing } = props;
   const { width, height } = geometry;
 
   const frame = useRef<HTMLDivElement>(null);
   const svg = useRef<SVGSVGElement>(null);
   const [room, setRoom] = useState(0);
-  const [picture, setPicture] = useState<{ key: string; url: string } | null>(null);
+  const [pictures, setPictures] = useState<Picture[]>([]);
+  // A press that ends the typing does nothing else.
+  const wasTyping = useRef(false);
 
   const drag = useRef<Drag | null>(null);
   const [draft, setDraft] = useState<{ from: Point; mark: Mark } | null>(null);
@@ -87,19 +101,28 @@ export function PageStage(props: Props) {
   const wide = Math.round(room * zoom);
   const scale = wide / width;
   const key = `${localId}/${page}`;
+  // The lines that were changed are drawn like marks, and are no longer in the picture.
+  const changed = marks.filter((mark): mark is RetypeMark => mark.kind === 'retype');
+  const without = [...new Set(changed.flatMap(({ line }) => line.ops))].sort((a, b) => a - b).join(' ');
+  const leads = [...new Set(changed.flatMap(({ line }) => (line.leads ? line.ops : [])))].sort((a, b) => a - b).join(' ');
+  const picture = pictures.find((one) => one.key === key && one.without === without) ?? pictures.findLast((one) => one.key === key);
 
   useEffect(() => {
     if (wide === 0) return;
     const abort = new AbortController();
     // Waits out a window being resized.
     const timer = window.setTimeout(() => {
-      renderPage(localId, page + 1, { width: wide, signal: abort.signal })
+      const numbers = (list: string) => new Set(list ? list.split(' ').map(Number) : []);
+      renderPage(localId, page + 1, { width: wide, signal: abort.signal, without: { ops: numbers(without), leads: numbers(leads) } })
         .then((blob) => {
           if (abort.signal.aborted) return;
           const url = URL.createObjectURL(blob);
-          setPicture((old) => {
-            if (old) URL.revokeObjectURL(old.url);
-            return { key: `${localId}/${page}`, url };
+          setPictures((old) => {
+            const made = { key: `${localId}/${page}`, without, url };
+            // The whole page stays at hand, for when a line is left as it was.
+            const kept = old.filter((one) => one.key === made.key && one.without === '' && without !== '');
+            for (const one of old) if (!kept.includes(one)) URL.revokeObjectURL(one.url);
+            return [...kept, made];
           });
         })
         .catch(() => {
@@ -110,7 +133,7 @@ export function PageStage(props: Props) {
       window.clearTimeout(timer);
       abort.abort();
     };
-  }, [localId, page, wide]);
+  }, [localId, page, wide, without, leads]);
 
   /* -------------------------------------------------------- the pointer */
 
@@ -129,12 +152,16 @@ export function PageStage(props: Props) {
 
   const onPointerDown = (event: React.PointerEvent) => {
     if (event.button !== 0) return;
+    wasTyping.current = editing !== null;
     const from = pointAt(event);
     if (tool === 'select') {
       props.onSelect(null);
       return;
     }
-    if (tool === 'text') return;
+    if (tool === 'text') {
+      if (editing || selected) props.onSelect(null);
+      return;
+    }
     svg.current?.setPointerCapture(event.pointerId);
     props.onSelect(null);
     const id = nanoid(8);
@@ -187,10 +214,10 @@ export function PageStage(props: Props) {
     const current = drag.current;
     drag.current = null;
     if (current) {
-      if (!current.moved && !current.handle && current.mark.kind === 'text' && (current.again || tool === 'text')) props.onEdit(current.mark.id);
+      if (!current.moved && !current.handle && isWords(current.mark) && (current.again || tool === 'text')) props.onEdit(current.mark.id);
       return;
     }
-    if (tool === 'text' && event.button === 0 && !editing) addText(pointAt(event));
+    if (tool === 'text' && event.button === 0 && !editing && !wasTyping.current) addText(pointAt(event));
   };
 
   const addText = (at: Point) => {
@@ -234,14 +261,15 @@ export function PageStage(props: Props) {
       event.preventDefault();
       props.onRemove(mark.id);
       svg.current?.focus();
-    } else if (event.key === 'Enter' && mark.kind === 'text') {
+    } else if (event.key === 'Enter' && isWords(mark)) {
       event.preventDefault();
       props.onEdit(mark.id);
     }
   };
 
   const chosen = marks.find((mark) => mark.id === selected) ?? null;
-  const typed = marks.find((mark): mark is TextMark => mark.id === editing && mark.kind === 'text') ?? null;
+  const typed = marks.filter(isWords).find((mark) => mark.id === editing) ?? null;
+  const parts = useMemo(() => lines.map((line) => ({ line, spoken: spokenParts(line) })), [lines]);
 
   return (
     <div ref={frame} className="overflow-x-auto rounded-micro">
@@ -271,10 +299,45 @@ export function PageStage(props: Props) {
           }}
         >
           {/* Within the drawing, so that highlighting mixes with it as it will on paper. */}
-          {picture?.key === key && <image href={picture.url} width={width} height={height} preserveAspectRatio="none" />}
+          {picture && <image href={picture.url} width={width} height={height} preserveAspectRatio="none" />}
+
+          {tool === 'text' &&
+            parts.map(({ line, spoken }) => (
+              <g
+                key={line.id}
+                data-line={line.id}
+                role="button"
+                tabIndex={0}
+                aria-label={`Ubah: ${textOf(line).slice(0, 60)}`}
+                transform={`matrix(${line.along[0]} ${line.along[1]} ${-line.along[1]} ${line.along[0]} ${line.start[0]} ${line.start[1]})`}
+                className="group cursor-text outline-none"
+                onPointerDown={(event) => event.stopPropagation()}
+                onPointerUp={(event) => event.stopPropagation()}
+                onClick={() => props.onRetype(line)}
+                onKeyDown={(event) => {
+                  if (event.key !== 'Enter') return;
+                  event.preventDefault();
+                  event.stopPropagation();
+                  props.onRetype(line);
+                }}
+              >
+                {spoken.map(([from, to]) => (
+                  <rect
+                    key={from}
+                    x={from - 1.5}
+                    y={-line.size * 0.85}
+                    width={to - from + 3}
+                    height={line.size * 1.15}
+                    rx={1.5}
+                    strokeWidth={1 / scale}
+                    className="fill-signal-light/0 stroke-signal-light/35 transition-colors group-hover:fill-signal-light/15 group-hover:stroke-signal-light group-focus-visible:fill-signal-light/15 group-focus-visible:stroke-signal"
+                  />
+                ))}
+              </g>
+            ))}
 
           {marks.map((mark) => {
-            const open = tool === 'select' || (tool === 'text' && mark.kind === 'text');
+            const open = tool === 'select' || (tool === 'text' && isWords(mark));
             return (
               <g
                 key={mark.id}
@@ -305,11 +368,12 @@ export function PageStage(props: Props) {
         </svg>
 
         {typed && scale > 0 && (
-          <TextField
+          <Field
             key={typed.id}
-            mark={typed}
-            scale={scale}
-            onText={(text) => props.onUpdate(typed.id, (mark) => ({ ...(mark as TextMark), text }), textTag(typed.id))}
+            text={typed.text}
+            oneLine={typed.kind === 'retype'}
+            style={typed.kind === 'retype' ? placeOfLine(typed, scale) : placeOfText(typed, scale)}
+            onText={(text) => props.onUpdate(typed.id, (mark) => ({ ...(mark as TextMark | RetypeMark), text }), textTag(typed.id))}
             onLeave={() => props.onLeaveText(typed.id)}
           />
         )}
@@ -334,6 +398,32 @@ function Drawing({ ink, imageUrl }: { ink: Ink[]; imageUrl: (image: string) => s
           strokeLinejoin={item.round ? 'round' : 'miter'}
           style={item.multiply ? { mixBlendMode: 'multiply' } : undefined}
         />
+      );
+    }
+    if (item.op === 'letters') {
+      return (
+        <text
+          key={index}
+          transform={`matrix(${item.matrix.join(' ')})`}
+          fill={item.color ?? 'none'}
+          stroke={item.stroke ?? undefined}
+          strokeWidth={item.stroke ? item.width : undefined}
+          opacity={item.alpha}
+          fontSize={item.size}
+          style={{
+            // Exactly as pdf.js sets it, or in one of ours.
+            fontFamily: item.file ? familyOf(item.file) : item.family,
+            fontWeight: item.file ? 400 : item.weight,
+            fontStyle: item.file ? 'normal' : item.slant,
+            whiteSpace: 'pre', fontKerning: 'none', fontVariantLigatures: 'none', letterSpacing: 0, textRendering: 'geometricPrecision',
+          }}
+        >
+          {item.letters.map(({ char, x }, at) => (
+            <tspan key={at} x={x} y={0}>
+              {char}
+            </tspan>
+          ))}
+        </text>
       );
     }
     return item.lines.map((line, at) => (
@@ -364,10 +454,12 @@ function Grip({ mark, slack }: { mark: Mark; slack: number }) {
 
 function Selection({ mark, scale, onTake }: { mark: Mark; scale: number; onTake: (event: React.PointerEvent, mark: Mark, handle: Handle) => void }) {
   const box = boxOf(mark, metricsOf);
-  const gap = 3 / scale;
+  const gap = (mark.kind === 'retype' ? 1 : 3) / scale;
   const [left, top, right, bottom] = [box.x, box.y, box.x + box.w, box.y + box.h];
   const handles: [Handle, number, number, string][] =
-    mark.kind === 'text'
+    mark.kind === 'retype'
+      ? []
+      : mark.kind === 'text'
       ? [['e', right + gap, (top + bottom) / 2, 'cursor-ew-resize']]
       : mark.kind === 'line' || mark.kind === 'arrow'
         ? [
@@ -405,10 +497,61 @@ function Selection({ mark, scale, onTake }: { mark: Mark; scale: number; onTake:
   );
 }
 
-/** Typing happens in a field of the browser's own, laid over where the text is. */
-function TextField({ mark, scale, onText, onLeave }: { mark: TextMark; scale: number; onText: (text: string) => void; onLeave: () => void }) {
-  const field = useRef<HTMLTextAreaElement>(null);
+const isWords = (mark: Mark): mark is TextMark | RetypeMark => mark.kind === 'text' || mark.kind === 'retype';
+
+const PLAIN: React.CSSProperties = { fontWeight: 400, fontKerning: 'none', fontVariantLigatures: 'none' };
+
+function placeOfText(mark: TextMark, scale: number): React.CSSProperties {
   const layout = layoutText(mark, metricsOf(fontFile(mark)));
+  return {
+    ...PLAIN,
+    left: mark.x * scale,
+    top: mark.y * scale,
+    // Room for the next letter, which is drawn before the width follows it.
+    width: layout.w * scale + (mark.w === null && mark.align === 'left' ? mark.size * scale : 2),
+    height: layout.h * scale,
+    fontFamily: familyOf(fontFile(mark)),
+    fontSize: mark.size * scale,
+    lineHeight: LINE_HEIGHT,
+    letterSpacing: 0,
+    whiteSpace: mark.w === null ? 'pre' : 'pre-wrap',
+    textAlign: mark.align,
+    color: mark.color,
+  };
+}
+
+/** In one of our fonts while it is typed, spread to be as wide as it will be. */
+function placeOfLine(mark: RetypeMark, scale: number): React.CSSProperties {
+  const { line, text, hold } = mark;
+  const { from, width } = compose(line, text, hold, metricsOf);
+  const style = line.styles[line.units[0].style];
+  const { file } = line.fonts[style.font];
+  const metrics = metricsOf(file);
+  const size = Math.hypot(style.shape[2], style.shape[3]);
+  const count = [...text].length;
+  const spread = count > 1 ? (width - metrics.width(text) * size) / count : 0;
+  const high = LINE_HEIGHT * size;
+  const base = (high - (metrics.ascent + metrics.descent) * size) / 2 + metrics.ascent * size;
+  return {
+    ...PLAIN,
+    left: (line.start[0] + mark.x) * scale,
+    top: (line.start[1] + mark.y) * scale,
+    width: (Math.max(width, size) + size) * scale,
+    height: high * scale,
+    transformOrigin: '0 0',
+    transform: `rotate(${Math.atan2(line.along[1], line.along[0])}rad) translate(${from * scale}px, ${-base * scale}px)`,
+    fontFamily: familyOf(file),
+    fontSize: size * scale,
+    lineHeight: LINE_HEIGHT,
+    letterSpacing: Math.max(-0.12 * size, Math.min(0.5 * size, spread)) * scale,
+    whiteSpace: 'pre',
+    color: style.color,
+  };
+}
+
+/** Typing happens in a field of the browser's own, laid over where the text is. */
+function Field({ text, oneLine, style, onText, onLeave }: { text: string; oneLine: boolean; style: React.CSSProperties; onText: (text: string) => void; onLeave: () => void }) {
+  const field = useRef<HTMLTextAreaElement>(null);
 
   useEffect(() => {
     const element = field.current;
@@ -420,11 +563,11 @@ function TextField({ mark, scale, onText, onLeave }: { mark: TextMark; scale: nu
   return (
     <textarea
       ref={field}
-      value={mark.text}
-      onChange={(event) => onText(event.target.value)}
+      value={text}
+      onChange={(event) => onText(oneLine ? event.target.value.replace(/\s*\n\s*/g, ' ') : event.target.value)}
       onBlur={onLeave}
       onKeyDown={(event) => {
-        if (event.key === 'Escape') {
+        if (event.key === 'Escape' || (oneLine && event.key === 'Enter' && !event.nativeEvent.isComposing)) {
           event.preventDefault();
           field.current?.blur();
         }
@@ -432,24 +575,9 @@ function TextField({ mark, scale, onText, onLeave }: { mark: TextMark; scale: nu
       aria-label="Isi teks"
       spellCheck={false}
       rows={1}
-      className="absolute m-0 resize-none overflow-hidden border-0 bg-transparent p-0 outline-2 outline-offset-4 outline-signal-light outline-dashed"
-      style={{
-        left: mark.x * scale,
-        top: mark.y * scale,
-        // Room for the next letter, which is drawn before the width follows it.
-        width: layout.w * scale + (mark.w === null && mark.align === 'left' ? mark.size * scale : 2),
-        height: layout.h * scale,
-        fontFamily: familyOf(fontFile(mark)),
-        fontSize: mark.size * scale,
-        fontWeight: 400,
-        lineHeight: LINE_HEIGHT,
-        letterSpacing: 0,
-        fontKerning: 'none',
-        fontVariantLigatures: 'none',
-        whiteSpace: mark.w === null ? 'pre' : 'pre-wrap',
-        textAlign: mark.align,
-        color: mark.color,
-      }}
+      // Lines of the page stand close together, and the next ones have to stay readable.
+      className={cn('absolute m-0 resize-none overflow-hidden border-0 bg-transparent p-0 outline-2 outline-signal-light outline-dashed', oneLine ? 'outline-offset-0' : 'outline-offset-4')}
+      style={style}
     />
   );
 }
@@ -458,6 +586,8 @@ export function nameOf(mark: Mark): string {
   switch (mark.kind) {
     case 'text':
       return `Teks: ${mark.text.trim().slice(0, 40) || 'kosong'}`;
+    case 'retype':
+      return `Teks asli: ${mark.text.trim().slice(0, 40) || 'dihapus'}`;
     case 'image':
       return 'Gambar';
     case 'rect':

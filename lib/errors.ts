@@ -16,6 +16,7 @@ export type ErrorCode =
   | 'E_AI_MODEL'
   | 'E_NETWORK'
   | 'E_CANCELED'
+  | 'E_RETYPE'
   | 'E_UNKNOWN';
 
 export interface ErrorCopy {
@@ -107,6 +108,12 @@ export const ERROR_COPY: Record<ErrorCode, ErrorCopy> = {
   E_CANCELED: {
     title: 'Proses dibatalkan.',
     action: 'Tidak ada berkas yang berubah. Anda bisa mengatur ulang lalu menjalankannya kembali.',
+  },
+  E_RETYPE: {
+    title: 'Ada tulisan asli yang tidak bisa diubah di PDF ini.',
+    action: 'Kembalikan baris itu ke aslinya lalu simpan lagi, atau ubah isinya lewat PDF to Word.',
+    href: '/pdf-to-word',
+    hrefLabel: 'Buka PDF to Word',
   },
   E_UNKNOWN: {
     title: 'Terjadi kendala yang tidak terduga.',
